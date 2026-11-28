@@ -4,7 +4,7 @@ Every store ends with a status, which the CLI lists when a store fails and the [
 
 ## Store statuses
 
-`status` is the label the CLI and the status file show; `code` is the matching `StoreStatus` value from the Python API.
+`status` is the label the CLI and the status file show; `code` is the matching `StoreStatus` value from the Python API, except `invalid_url`, which only the status file writes.
 
 | `status` | `code` | Meaning |
 |---|---|---|
@@ -15,12 +15,12 @@ Every store ends with a status, which the CLI lists when a store fails and the [
 | `403 Forbidden` | `forbidden` | The store returned 403s and no successful response, also after switching browser profile (see [Retries and identities](#retries-and-identities)), or answered with a challenge page that only a real browser can pass |
 | `404 Not Found` | `not_found` | The store returned 404s and no successful response; check the URL and `--platform` |
 | `blocked by robots.txt` | `robots_blocked` | robots.txt forbade the store's requests, through its `shopify-spy` group (else `*`), or a custom `--user-agent`'s group (see [For site owners](site-owners.md)); `--ignore-robots` ignores it, at your own risk. For a Magento store whose robots.txt disallows URLs with query strings, the store's hint says so (see [Magento stores](#magento-stores)) |
-| `rate limited (429)` | `rate_limited` | The store answered 429 (Too Many Requests) after retries, or with a `Retry-After` longer than 60 s, and no successful response, or a 429 its retries didn't get past held it until `--bail` fired with no items; retry later with a lower `--concurrent` (see [Rate limiting](#rate-limiting)) |
+| `rate limited (429)` | `rate_limited` | The store answered 429 (Too Many Requests) after retries, or with a `Retry-After` longer than 60 s, and no successful response, or a 429 its retries didn't get past held it until `--bail` fired with no items; retry later, or with a higher `--min-delay` (see [Rate limiting](#rate-limiting)) |
 | `unavailable (5xx)` | `unavailable` | The store answered 5xx server errors (often an outage or maintenance) and no successful response; retry later |
 | `TLS error` | `tls_error` | The certificate failed verification; try `--insecure`, or behind a company proxy point `SSL_CERT_FILE` or `SSL_CERT_DIR` at its CA (`REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` work too; see [Network](cli.md#network)) |
 | `no response` | `no_response` | The store never answered (DNS, connection or network failure), a proxy refused the request (407), or the store's own address was refused (see the `Refused request to` warning and [Refused requests to non-public addresses](#refused-requests-to-non-public-addresses)); with a proxy in use, the store's hint says to check it (see [Proxies](cli.md#proxies)) |
 | `failed` | `error` | An unexpected error, a Shopify store whose sitemap listed products but none could be read, a Magento store whose `/graphql` answered without products, a BigCommerce store without a Storefront API token on its homepage or whose `/graphql` answered without products, a generic store whose pages had no Product data or whose sitemaps weren't found or couldn't be read, or a Squarespace store whose sitemap listed no product page or, with `--ignore-robots`, whose collections and product pages both gave no product (the reason is in the [log file](#log-files) and `StoreResult.errors`; see [Magento stores](#magento-stores), [BigCommerce stores](#bigcommerce-stores), [generic stores](#generic-stores) and [Squarespace stores](#squarespace-stores)) |
-| `stopped` | `stopped` | Interrupted (Ctrl-C) before producing anything |
+| `stopped` | `stopped` | Interrupted (Ctrl-C), or closed early in the library (`break`, `close()`, leaving a `with` block), before producing anything |
 | `invalid URL` | `invalid_url` | The URL was malformed and skipped before scraping |
 
 `partial` isn't a failure: the store's items were kept. In the library, `strict=True` counts it as one.
@@ -50,9 +50,9 @@ Each run except `--peek` writes a status file to `<output>/status/`, with each U
 }
 ```
 
-`products_from` is `null` unless a store's products came from another host, such as the `myshopify.com` domain of a [headless store](#headless-shopify-stores). `identity_changes` counts the store's switches to another browser profile after a refusal; see [Retries and identities](#retries-and-identities). `hint` is the store's hint, the same text as `StoreResult.hint`, such as `looks like WooCommerce; pass platform='woocommerce'`, and `null` when there is none.
+`products_from` is `null` unless a store's products came from another host, such as the `myshopify.com` domain of a [headless store](#headless-shopify-stores). `identity_changes` counts the store's switches to another browser profile after a refusal; see [Retries and identities](#retries-and-identities). `hint` is the store's hint, the same text as `StoreResult.hint`, such as `looks like WooCommerce; use the woocommerce platform`, and `null` when there is none.
 
-`finish_reason` summarizes the run: `finished`, `item_limit` (a store reached `--limit`), `bail` (a store hit the `--bail` timeout; a generic store stopped there after checking pages reports `failed` with the pages checked), `crawler_failed` (a store failed with an error: unexpected, a Shopify store whose listed products all failed, a Magento or BigCommerce answer without products, a BigCommerce homepage without a token, or a generic store without Product data), or `shutdown` (interrupted). `items_written` is how many items the data file holds. A crash or a killed process writes no status file.
+`finish_reason` summarizes the run: `finished`, `item_limit` (a store reached `--limit`), `bail` (a store hit the `--bail` timeout; a generic store stopped there after checking pages reports `failed` with the pages checked), `crawler_failed` (a store failed with an error: unexpected, a Shopify store whose listed products all failed, a Magento or BigCommerce answer without products, a BigCommerce homepage without a token, a generic store without Product data, or a Squarespace store without products), or `shutdown` (interrupted). `items_written` is how many items the data file holds. A crash or a killed process writes no status file.
 
 `output_error` is `null` unless writing the data file failed, in any format (such as a full disk or an unwritable directory). Then it holds the error, and the command exits with status 1.
 
@@ -65,13 +65,13 @@ Detailed logs go to a log file rather than the terminal, in the platform's state
 
 ## Rate limiting
 
-Stores usually rate-limit by IP address: past some request rate they answer 429 (Too Many Requests). A store that stays rate-limited ends as `rate_limited`; retry it later, with a lower `--concurrent` and throttling on.
+Stores usually rate-limit by IP address: past some request rate they answer 429 (Too Many Requests). A store that stays rate-limited ends as `rate_limited`; retry it later, with throttling on and, if it keeps happening, a higher `--min-delay`.
 
 - **Throttling:** auto-throttling is on by default. Each host is slowed to match its response times, never to less than 1 second between page and API requests (`--min-delay`, at most 1 per second) or 0.25 seconds between image downloads (`--image-delay`, at most 4 per second). A robots.txt `Crawl-delay` spaces that host's requests too, capped at the throttle's `max_delay` (60 seconds). A 429 or 503 pauses that host for its full `Retry-After` time, even when it is longer than 60 seconds, and such a request isn't retried early. `--no-throttle` drops the adaptive delay and both minimums, but `Crawl-delay` and `Retry-After` pauses still apply. The [config file](cli.md#configuration)'s `throttle` settings adjust the rest.
 - **Identities:** some stores rate-limit by user agent, so a 429 may be retried as another browser; see [Retries and identities](#retries-and-identities). Shopify answers 429 to every request from a plain Linux browser user agent (`X11; Linux x86_64`, as Chrome on Linux and headless Chrome send), so none of the browser profiles uses one. Avoid that token in a custom `--user-agent`.
 - **Bail and waits:** waiting out a `Retry-After` of up to 60 seconds doesn't count against `--bail`, and waits are excused for each request. So a store limited by IP can wait (retries + 1) × up to 60 seconds for every request it makes before its first item. That has no fixed bound: a Shopify store that answers 429 with `Retry-After` to each of the thousands of products its sitemap lists can run for hours before it fails. A longer `Retry-After` isn't excused from `--bail`. Once a store has produced its first item, though, `--bail` no longer applies, so a long `Retry-After` on its host (for example during Shopify's collections or sitemap fallback) holds that store for the whole pause. The log file then has a `Pausing requests to ...` warning giving the length of the pause, and Ctrl-C stops the run with what it has.
 - **Images:** the same holds for an image host, which every store in the run shares. A long `Retry-After` from the image CDN pauses image downloads for every store, and since images are fetched as each item is delivered, each `--images` store stalls until the pause ends (`--no-images` or Ctrl-C ends it sooner).
-- **Proxies** don't get around rate limits; see [Proxies](cli.md#proxies).
+- **Proxies** change the address a store sees, not the pace; see [Proxies](cli.md#proxies).
 
 ## Retries and identities
 
