@@ -2131,6 +2131,15 @@ def test_invalid_cli_value_with_a_valid_config_is_a_usage_error(cli, tmp_path):
     ]
 
 
+def test_invalid_cli_value_and_config_value_are_both_reported(cli, tmp_path):
+    config = config_with(tmp_path, "network:\n  concurrent_requests: 0\n")
+    run = cli(shop("store.com", 3), "-c", config, "--limit", "0", "store.com")
+    assert run.exit_code == 2
+    assert "Error: Invalid value for --limit" in run.stderr
+    assert "Error: Invalid config file:" in run.stderr
+    assert "concurrent_requests" in run.stderr
+
+
 @pytest.mark.parametrize("text", ["- a\n", "shop.com other.com\n"])
 @pytest.mark.parametrize("extra", [[], ["--limit", "1"]])
 def test_non_mapping_config_file_is_a_config_error(cli, tmp_path, text, extra):

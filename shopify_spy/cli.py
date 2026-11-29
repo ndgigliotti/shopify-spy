@@ -575,12 +575,13 @@ def _validated(data: Any, cli_locs: dict[tuple[str, str], str]) -> Config:
     try:
         return validate_config(data, cli_locs)
     except ConfigError as exc:
-        if exc.cli_errors:
-            for line in exc.cli_errors:
-                err_console.print(f"[red]Error: {escape(line)}[/red]", soft_wrap=True)
-            raise typer.Exit(2) from None
-        err_console.print(f"[red]Error: Invalid config file: {escape(str(exc.file_error))}[/red]")
-        raise typer.Exit(1) from None
+        for line in exc.cli_errors:
+            err_console.print(f"[red]Error: {escape(line)}[/red]", soft_wrap=True)
+        if exc.file_error is not None:
+            err_console.print(
+                f"[red]Error: Invalid config file: {escape(str(exc.file_error))}[/red]"
+            )
+        raise typer.Exit(2 if exc.cli_errors else 1) from None
 
 
 def _warn_shopify_only(config: Config, *, products: bool | None, collections: bool | None) -> None:
