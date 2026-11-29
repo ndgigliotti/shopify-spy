@@ -1498,7 +1498,8 @@ def test_diagnose_tls_error_hints_insecure(cli):
 
 
 def test_proxy_that_refuses_gets_proxy_hint(cli, tmp_path, monkeypatch, recording_proxy):
-    """#81: with a proxy in use, an unreachable store points at the proxy (real transport)."""
+    """#81, #127: a proxy answering 407 to CONNECT gets the credentials hint (real
+    transport)."""
     proxy = recording_proxy(reject_connect=True)
     config_file = tmp_path / "config.yaml"
     config_file.write_text("network:\n  retries: 0\n")
@@ -1513,10 +1514,11 @@ def test_proxy_that_refuses_gets_proxy_hint(cli, tmp_path, monkeypatch, recordin
 
     assert run.exit_code == 1
     assert run.status()["urls"][0]["code"] == "no_response"
-    hint = "requests went through a proxy; check that it is reachable"
+    hint = "the proxy refused its credentials (407); check the proxy URL"
     assert f"store.test: {hint}" in run.stdout
     assert run.status()["urls"][0]["hint"] == hint
     assert "No responses received" not in run.stdout
+    assert "robots.txt couldn't be fetched" not in run.stdout
 
 
 def _failed_store(host, status, *, via_proxy=False, by_status=None):

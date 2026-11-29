@@ -30,6 +30,7 @@ from shopify_spy._fetch import (
     Fetcher,
     FetchError,
     FetchInvalidURL,
+    FetchProxyAuthError,
     FetchTLSError,
     FetchTooLarge,
     FetchUndecodable,
@@ -523,6 +524,10 @@ class StoreSession:
         if kind.counted:
             self.stats.transport_errors[type(error).__name__] += 1
             self.stats.tls_errors += isinstance(error, FetchTLSError)
+            # Counted like a plain-HTTP proxy's 407 response, which diagnose() and
+            # StoreResult.hint already explain
+            if isinstance(error, FetchProxyAuthError):
+                self.stats.by_status[407] += 1
 
     def _ends_request(
         self,
@@ -675,8 +680,16 @@ class StoreSession:
                     name = type(error).__name__
                     self._count_error(error, kind)
                     logger.debug("Error fetching %s: %s", url, error)
+                    # New proxy credentials won't arrive on a retry
                     retryable = not isinstance(
-                        error, (FetchTLSError, FetchTooLarge, FetchInvalidURL, FetchUndecodable)
+                        error,
+                        (
+                            FetchTLSError,
+                            FetchProxyAuthError,
+                            FetchTooLarge,
+                            FetchInvalidURL,
+                            FetchUndecodable,
+                        ),
                     )
                     if not (retryable and attempt < self.retry.retries):
                         raise RequestFailed(url, error) from error

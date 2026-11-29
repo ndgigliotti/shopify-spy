@@ -120,6 +120,10 @@ class FetchTLSError(FetchConnectionError):
     """Certificate verification failed."""
 
 
+class FetchProxyAuthError(FetchConnectionError):
+    """The proxy refused the request's credentials (407 to CONNECT)."""
+
+
 class FetchTooLarge(FetchError):
     pass
 
@@ -821,6 +825,9 @@ class CurlCffiFetcher:
         )
 
 
+_CONNECT_407 = re.compile(r"CONNECT tunnel failed, response 407\b")
+
+
 def _map_curl_error(exc: Any, *, received: bool, raw: bool, proxy: str | None) -> Exception:
     """The Fetch* error (or _UndecodableBody) for a curl_cffi RequestException."""
     from curl_cffi.const import CurlECode
@@ -840,6 +847,10 @@ def _map_curl_error(exc: Any, *, received: bool, raw: bool, proxy: str | None) -
     incomplete = (cx.IncompleteRead, cx.ChunkedEncodingError, cx.ContentDecodingError)
     if received or code == CurlECode.PARTIAL_FILE or isinstance(exc, incomplete):
         return FetchIncomplete(message)
+    # libcurl reports a refused CONNECT only in its message: the exception's
+    # response.status_code is 0
+    if proxy and _CONNECT_407.search(message):
+        return FetchProxyAuthError(message)
     return FetchConnectionError(message)
 
 
