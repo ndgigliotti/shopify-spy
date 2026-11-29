@@ -624,6 +624,18 @@ def test_collection_product_without_a_handle_is_emitted_once_by_id(capped):
     ]
 
 
+def test_collection_product_without_an_id_is_left_to_the_sitemap(capped):
+    routes = {
+        **capped,
+        collection_url("all", 1): {"products": [{"handle": "widget"}]},
+        # Enough missing products that the collection is paged instead of skipped
+        SITEMAP: urlset(f"{STORE}/products/widget", *(f"{STORE}/products/x{i}" for i in range(9))),
+        f"{STORE}/products/widget.json": {"product": {"id": 970, "handle": "widget"}},
+    }
+    items, _, _ = scrape(routes)
+    assert {"id": 970, "handle": "widget"} in [i["product"] for i in items]
+
+
 def test_collections_all_at_the_limit_goes_on_to_the_collection_list(capped):
     routes = {
         **capped,

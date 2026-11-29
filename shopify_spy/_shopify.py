@@ -378,7 +378,13 @@ async def _page_products(
             return done(products)
         full_page = len(products) >= BULK_PAGE_SIZE
         products = [p for p in products if isinstance(p, dict)]
-        handles = {str(p["handle"]).lower() for p in products if p.get("handle")}
+        # A collection doesn't emit ID-less products, so their handles stay unseen
+        # and the sitemap fetches them
+        handles = {
+            str(p["handle"]).lower()
+            for p in products
+            if p.get("handle") and (not overlapping or _product_id(p) is not None)
+        }
         page_ids = {pid for p in products if (pid := _product_id(p)) is not None}
         new = page_ids - seen.ids
         logger.info(
