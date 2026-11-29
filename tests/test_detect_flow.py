@@ -558,7 +558,9 @@ async def test_homepage_is_capped_at_half_the_bail():
         return await real_fetch(request)
 
     fetcher.fetch = fetch
-    run = spy.scrape_async(STORE, platform="auto", fetcher_factory=lambda: fetcher, bail=2, **FAST)
+    run = spy.scrape_async(
+        STORE, fetcher_factory=lambda: fetcher, bail=2, **{**FAST, "platform": "auto"}
+    )
     items = [item async for item in run]
     assert len(items) == 2
     assert 0.9 < arrivals[STORE_API_PROBE] < 1.5
@@ -582,7 +584,7 @@ def test_bail_during_step_3_after_a_homepage_404_times_out():
 
 async def shut_down_during(routes, after=0.1):
     fetcher = FakeFetcher(routes)
-    run = spy.scrape_async(STORE, platform="auto", fetcher_factory=lambda: fetcher, **FAST)
+    run = spy.scrape_async(STORE, fetcher_factory=lambda: fetcher, **{**FAST, "platform": "auto"})
     asyncio.get_running_loop().call_later(after, run.request_shutdown)
     async with asyncio.timeout(5):
         items = [item async for item in run]
@@ -612,10 +614,9 @@ def test_store_stopped_before_it_starts():
     routes = {bulk_url(1): products(250), bulk_url(2): hang()}
     run = spy.scrape(
         [STORE, other],
-        platform="auto",
         fetcher_factory=lambda: FakeFetcher(routes),
         max_concurrent_stores=1,
-        **FAST,
+        **{**FAST, "platform": "auto"},
     )
     with run:
         for _ in run:

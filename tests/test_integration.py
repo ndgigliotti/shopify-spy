@@ -8,7 +8,7 @@ pytestmark = pytest.mark.integration
 
 
 def test_shopify_store_live():
-    item = spy.scrape("https://www.snowdevil.ca", max_items_per_store=1).first()
+    item = spy.scrape("https://www.snowdevil.ca", platform="shopify", max_items_per_store=1).first()
     assert item["product"]["handle"]
     assert item["store"] == "www.snowdevil.ca"
     assert item["url"].endswith(".json")
@@ -16,7 +16,11 @@ def test_shopify_store_live():
 
 def test_shopify_collections_live():
     result = spy.scrape(
-        "https://www.snowdevil.ca", products=False, collections=True, max_items_per_store=1
+        "https://www.snowdevil.ca",
+        platform="shopify",
+        products=False,
+        collections=True,
+        max_items_per_store=1,
     ).collect()
     (item,) = result.items
     handle = item["collection"]["handle"]

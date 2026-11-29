@@ -119,7 +119,7 @@ def _scrape_xlsx(tmp_path, url, *args):
 
 
 def test_shopify_store_to_xlsx(tmp_path, store):
-    sheet, rows = _scrape_xlsx(tmp_path, store)
+    sheet, rows = _scrape_xlsx(tmp_path, store, "-p", "shopify")
 
     # Two variant rows for the hat, one row for the gift card without variants
     assert len(rows) == 3
@@ -156,7 +156,7 @@ def test_shopify_store_to_xlsx(tmp_path, store):
 def test_shopify_store_to_csv_has_the_price_range(tmp_path, store):
     result = subprocess.run(
         [sys.executable, "-m", "shopify_spy.cli", "scrape", store, "-F", "csv",
-         "--output", str(tmp_path), "--quiet", *NO_THROTTLE_FLOORS],
+         "--output", str(tmp_path), "--quiet", "-p", "shopify", *NO_THROTTLE_FLOORS],
         capture_output=True, text=True, timeout=120, cwd=tmp_path,
     )  # fmt: skip
     assert result.returncode == 0, result.stdout + result.stderr

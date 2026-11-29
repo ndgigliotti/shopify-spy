@@ -106,7 +106,7 @@ A config file looks like this, and `spy init` writes one to start from:
 ```yaml
 # shopify-spy.yaml
 scrape:
-  platform: shopify   # Platform: shopify, woocommerce, magento, bigcommerce, generic, squarespace
+  platform: auto  # Platform: auto, shopify, woocommerce, magento, bigcommerce, generic, squarespace
   products: true      # Scrape product data (Shopify only)
   collections: false  # Scrape collection data (Shopify only)
   images: false       # Download product images

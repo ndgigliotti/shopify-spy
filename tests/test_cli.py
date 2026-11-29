@@ -165,6 +165,9 @@ def _isolate(monkeypatch):
     )
 
 
+_PLATFORM_ARGS = {"--platform", "-p", "--config", "-c"}
+
+
 @pytest.fixture
 def cli(tmp_path, monkeypatch):
     log_dir = tmp_path / "logs"
@@ -182,6 +185,9 @@ def cli(tmp_path, monkeypatch):
 
         monkeypatch.setattr(cli_module, "FETCHER_FACTORY", factory)
         argv = ["scrape", *([] if throttle else ["--no-throttle"]), *args]
+        # A config file's platform must still apply, and CLI args beat the config
+        if not _PLATFORM_ARGS & {str(a).split("=", 1)[0] for a in args}:
+            argv += ["--platform", "shopify"]
         if output:
             argv += ["-o", str(out)]
         result = runner.invoke(app, argv)
@@ -333,7 +339,7 @@ def test_cli_scrape_warns_shopify_only_flags_squarespace(flag, warning):
 def test_cli_init_lists_platforms(tmp_path):
     config_file = tmp_path / "test-config.yaml"
     runner.invoke(app, ["init", str(config_file)])
-    platforms = "# Platform: shopify, woocommerce, magento, bigcommerce, generic, squarespace"
+    platforms = "# Platform: auto, shopify, woocommerce, magento, bigcommerce, generic, squarespace"
     assert platforms in config_file.read_text()
 
 
@@ -429,7 +435,7 @@ def test_apply_cli_overrides():
 
 def test_apply_cli_overrides_none_values():
     overridden = _overrides()
-    assert overridden.scrape.platform == "shopify"  # default
+    assert overridden.scrape.platform == "auto"  # default
     assert overridden.scrape.products is True
     assert overridden.scrape.collections is False
     assert overridden.scrape.limit is None

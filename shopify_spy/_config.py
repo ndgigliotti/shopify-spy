@@ -38,7 +38,7 @@ class _Section(BaseModel):
 class ScrapeConfig(_Section):
     """Configuration for what to scrape."""
 
-    platform: Platform = Platform.shopify
+    platform: Platform = Platform.auto
     products: bool = True
     collections: bool = False
     images: bool = False
@@ -151,7 +151,7 @@ DEFAULT_CONFIG_YAML = """\
 # See https://github.com/ndgigliotti/shopify-spy for documentation
 
 scrape:
-  platform: shopify   # Platform: shopify, woocommerce, magento, bigcommerce, generic, squarespace
+  platform: auto  # Platform: auto, shopify, woocommerce, magento, bigcommerce, generic, squarespace
   products: true      # Scrape product data (Shopify only)
   collections: false  # Scrape collection data (Shopify only)
   images: false       # Download product images

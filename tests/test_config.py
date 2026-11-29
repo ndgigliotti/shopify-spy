@@ -22,7 +22,7 @@ from shopify_spy._config import (
 
 def test_config_defaults():
     config = Config()
-    assert config.scrape.platform == "shopify"
+    assert config.scrape.platform == "auto"
     assert config.scrape.products is True
     assert config.scrape.collections is False
     assert config.scrape.images is False

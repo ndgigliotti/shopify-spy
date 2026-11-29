@@ -64,7 +64,7 @@ class ScrapeOptions(BaseModel):
 
     platform: Literal[
         "auto", "shopify", "woocommerce", "magento", "bigcommerce", "generic", "squarespace"
-    ] = "shopify"
+    ] = "auto"
     products: bool = True
     collections: bool = False
     images: bool = False
