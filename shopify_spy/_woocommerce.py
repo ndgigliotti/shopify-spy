@@ -580,28 +580,9 @@ def _variations(
     """
     if form is None:
         return {}
-    variations = []
-    for record in dicts(form.records):
-        values = record.get("attributes")
-        if not isinstance(values, dict):
-            continue
-        stock = record.get("is_in_stock")
-        own = _variation_prices(record, currency)
-        variations.append(
-            {
-                "id": record.get("variation_id"),
-                "attributes": [
-                    {"name": _escape(form.name(field)), "value": value}
-                    for field, value in values.items()
-                    if isinstance(value, str)
-                ],
-                # Without its own price, a variation sells at the product's
-                "prices": own or product_prices,
-                "on_sale": own["sale_price"] != own["regular_price"] if own else None,
-                "sku": jsonld.text(record.get("sku")) or None,
-                "is_in_stock": stock if isinstance(stock, bool) else None,
-            }
-        )
+    variations = [
+        v for r in dicts(form.records) if (v := _variation(form, r, currency, product_prices))
+    ]
     if not variations:
         return {}
     attributes = [
@@ -613,6 +594,33 @@ def _variations(
         for found in form.fields.values()
     ]
     return {"attributes": attributes, "variations": variations}
+
+
+def _variation(
+    form: jsonld.VariationForm,
+    record: dict[str, Any],
+    currency: str | None,
+    product_prices: dict[str, Any],
+) -> dict[str, Any] | None:
+    """A Store API variation from a variation form record; None without attributes."""
+    values = record.get("attributes")
+    if not isinstance(values, dict):
+        return None
+    stock = record.get("is_in_stock")
+    own = _variation_prices(record, currency)
+    return {
+        "id": record.get("variation_id"),
+        "attributes": [
+            {"name": _escape(form.name(field)), "value": value}
+            for field, value in values.items()
+            if isinstance(value, str)
+        ],
+        # Without its own price, a variation sells at the product's
+        "prices": own or product_prices,
+        "on_sale": own["sale_price"] != own["regular_price"] if own else None,
+        "sku": jsonld.text(record.get("sku")) or None,
+        "is_in_stock": stock if isinstance(stock, bool) else None,
+    }
 
 
 def _name(name: str | None, site: str | None) -> str | None:
