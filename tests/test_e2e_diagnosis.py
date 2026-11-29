@@ -646,6 +646,8 @@ def test_headless_store_products_come_from_its_myshopify_domain(tmp_path, stores
             "items": 3,
             "status": "ok",
             "code": "ok",
+            "platform": "shopify",
+            "detection": None,
             "products_from": "acme.myshopify.com",
             "identity_changes": 0,
             "hint": (
