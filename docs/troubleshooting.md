@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Every store ends with a status, which the CLI lists when a store fails and the [status file](#the-status-file) records for every store. When the whole run produces no items, the CLI also explains the likely cause of each status and suggests flags to try. Some stores also get a hint of their own, such as the platform a store looks like it runs on, or the proxy when one was in use; the CLI prints it for each store that failed or produced nothing, and the status file and `StoreResult.hint` carry it. Start with the store's status below. [Platforms](platforms.md) describes how each platform is read; the platform sections below cover what to do when one fails.
+Every store ends with a status, which the CLI lists when a store fails and the [status file](#the-status-file) records for every store. When the whole run produces no items, the CLI also explains the likely cause of each status and suggests flags to try. Some stores also get a hint of their own, such as the platform a store looks like it runs on, that no platform was detected for an `auto` store read as `generic`, or the proxy when one was in use; the CLI prints it for each store that failed or produced nothing, and the status file and `StoreResult.hint` carry it. Start with the store's status below. [Platforms](platforms.md) describes how each platform is read; the platform sections below cover what to do when one fails.
 
 ## Store statuses
 
@@ -41,9 +41,10 @@ Each run except `--peek` writes a status file to `<output>/status/`, with each U
   "items_written": 47,
   "data_file": "/home/user/output/data/shopify_spider_2024-01-15T10-30-00+00-00.jsonl",
   "urls": [
-    {"url": "https://store.com", "items": 47, "status": "ok", "code": "ok", "products_from": null,
-     "identity_changes": 0, "hint": null, "complete": true, "finish_reason": "finished",
-     "suggested_platform": null, "robots_unreachable": []}
+    {"url": "https://store.com", "items": 47, "status": "ok", "code": "ok", "platform": "shopify",
+     "detection": null, "products_from": null, "identity_changes": 0, "hint": null,
+     "complete": true, "finish_reason": "finished", "suggested_platform": null,
+     "robots_unreachable": []}
   ],
   "finish_reason": "finished",
   "duration_seconds": 12.3,
@@ -52,7 +53,7 @@ Each run except `--peek` writes a status file to `<output>/status/`, with each U
 }
 ```
 
-`products_from` is `null` unless a store's products came from another host, such as the `myshopify.com` domain of a [headless store](#headless-shopify-stores). `identity_changes` counts the store's switches to another browser profile after a refusal; see [Retries and identities](#retries-and-identities). `hint` is the store's hint, the same text as `StoreResult.hint`, such as `looks like WooCommerce; use the woocommerce platform`, and `null` when there is none. `complete`, `finish_reason` and `suggested_platform` are the store's own `StoreResult` fields: whether it produced its whole catalog, why it stopped (`finished`, `item_limit`, `bail`, `shutdown`, `closed` or `error`), and the platform it looks like when it seems to be the wrong one (else `null`). `robots_unreachable` lists the origins whose robots.txt [couldn't be fetched](#robotstxt-that-couldnt-be-fetched). A skipped `invalid_url` entry has `complete: false`, `finish_reason: null`, `suggested_platform: null` and `robots_unreachable: []`. `data_file` is the data file's absolute path, or `null` when none was written.
+`platform` is the adapter that read the store, or `auto` when [platform detection](#platform-detection) reached no verdict. `detection` is `null` when the platform was given, and with `--platform auto` it is `detected`, `not_detected` (no platform detected, so the store was read as `generic`) or `failed` (detection was refused, failed or stopped first, and the status says why). Both are `null` for an invalid URL. `products_from` is `null` unless a store's products came from another host, such as the `myshopify.com` domain of a [headless store](#headless-shopify-stores). `identity_changes` counts the store's switches to another browser profile after a refusal; see [Retries and identities](#retries-and-identities). `hint` is the store's hint, the same text as `StoreResult.hint`, such as `looks like WooCommerce; use the woocommerce platform` or, for a `not_detected` store that failed or produced nothing, `no platform detected; read as a generic store`, and `null` when there is none. `complete`, `finish_reason` and `suggested_platform` are the store's own `StoreResult` fields: whether it produced its whole catalog, why it stopped (`finished`, `item_limit`, `bail`, `shutdown`, `closed` or `error`), and the platform it looks like when it seems to be the wrong one (else `null`). `robots_unreachable` lists the origins whose robots.txt [couldn't be fetched](#robotstxt-that-couldnt-be-fetched). A skipped `invalid_url` entry has `complete: false`, `finish_reason: null`, `suggested_platform: null` and `robots_unreachable: []`. `data_file` is the data file's absolute path, or `null` when none was written.
 
 The top-level `finish_reason` summarizes the run: `finished`, `item_limit` (a store reached `--limit`), `bail` (a store hit the `--bail` timeout; a generic store stopped there after checking pages reports `failed` with the pages checked), `crawler_failed` (a store failed with an error: unexpected, a Shopify store whose listed products all failed, a Magento or BigCommerce answer without products, a BigCommerce homepage without a token, a generic store without Product data, or a Squarespace store without products), or `shutdown` (interrupted). `items_written` is how many items the data file holds. A crash or a killed process writes no status file.
 
@@ -102,6 +103,15 @@ A store whose own URL is on a non-public address, such as `http://127.0.0.1:8000
 - **Custom transports:** with the library's `fetcher_factory`, hostnames aren't resolved for the check; literal IPs and `localhost` names still are.
 - **Local DNS that answers with fake or blocking addresses:** some tools answer public names with addresses that aren't public, such as the 198.18.0.0/15 fake-IP range of TUN-mode proxy tools, or `0.0.0.0` from ad-blocking DNS. Those answers show up as refusals, or exempt a store whose every name gets one. Point the scraper at that tool's proxy with `--proxy` instead.
 - **What it doesn't cover:** the check runs before each request, so a name whose DNS answer changes between the check and the connection isn't caught.
+
+## Platform detection
+
+With `--platform auto` (`platform="auto"`), each store's platform is detected before it is scraped, from `/products.json`, then the homepage's markers, then the WooCommerce and Magento endpoints when the markers are missing or conflict ([Auto](platforms.md#auto) gives the order). The end-of-run summary names the detected platform, as `Platform: woocommerce (detected)` for a single store or a `(woocommerce)` after a store's count in a multi-store run, and the [status file](#the-status-file)'s `platform` and `detection` keys record it for every store.
+
+- **No platform detected:** a store whose homepage carries no markers and whose endpoints confirm nothing is read as `generic`, one request per product page, and the summary says `No platform detected; read as generic.` (`generic: no platform detected` beside its count in a multi-store run). When it fails or produces nothing, its hint says so beside the status's own advice, such as `--ignore-robots` for a sitemap robots.txt disallows or `--platform` for a 404. A store you know the platform of is better read with `--platform`, since `generic` reads far less (see [Generic stores](#generic-stores)).
+- **Detection failed:** a detection request that robots.txt blocks, or that the store answers with a 403, 429 or 5xx, or never answers, ends the store with that request's usual status (`blocked by robots.txt`, `403 Forbidden`, `rate limited (429)`, `unavailable (5xx)`, `no response`, or `timed out` at `--bail`), with `platform` `auto` and `detection` `failed`. No adapter runs, so nothing more is sent to a store that refused.
+- **A homepage behind a challenge:** a store that answers its homepage with a 403 or a bot challenge is probed through the WooCommerce Store API and Magento's GraphQL when `/products.json` answered, since such stores often still serve their JSON APIs. When neither confirms a platform, detection fails with the homepage's 403, and the store needs an explicit `--platform` (a BigCommerce or Squarespace store can't be detected without its homepage).
+- **The wrong platform:** an explicit `--platform` skips detection, for a store whose markers mislead it.
 
 ## Large Shopify catalogs
 

@@ -50,7 +50,13 @@ from shopify_spy._fetch import (
     validate_proxy,
 )
 from shopify_spy._flatten import default_columns
-from shopify_spy._results import _PLATFORM_NAMES, RunResult, StoreResult, StoreStatus
+from shopify_spy._results import (
+    _PLATFORM_NAMES,
+    NOT_DETECTED_HINT,
+    RunResult,
+    StoreResult,
+    StoreStatus,
+)
 from shopify_spy._utils import (
     blank_to_none,
     is_valid_url,
@@ -271,14 +277,18 @@ def scrape(
             "--platform",
             "-p",
             help="The store's platform "
-            f"(default: {_DEFAULTS.scrape.platform.value}). shopify, woocommerce, magento and "
+            f"(default: {_DEFAULTS.scrape.platform.value}). auto detects each store's platform "
+            "before scraping it: a /products.json products list means Shopify, else the "
+            "homepage's markers name the platform, else the WooCommerce Store API and Magento's "
+            "GraphQL are probed; a store with none detected is read as generic, and one whose "
+            "detection requests fail keeps their status. shopify, woocommerce, magento and "
             "bigcommerce read the platform's own API. squarespace reads a Squarespace store's "
             "product pages, or with --ignore-robots its collections' ?format=json data. "
             "generic is for any other store (Wix, custom sites): it reads schema.org product "
             "data (JSON-LD or microdata) from each product page the sitemaps list, one request "
             "per product, so it's slow; use --limit for a sample. A store that fails because it "
             "looks like Shopify, WooCommerce or Magento gets a hint naming that platform, in the "
-            "end-of-run summary and the status file.",
+            "end-of-run summary and the status file (not with auto, which already chose).",
             rich_help_panel=SCRAPE_PANEL,
         ),
     ] = None,
@@ -600,8 +610,9 @@ def _validated(data: Any, cli_locs: dict[tuple[str, str], str]) -> Config:
 
 
 def _warn_shopify_only(config: Config, *, products: bool | None, collections: bool | None) -> None:
-    """Warn about Shopify-only flags used with another platform."""
-    if config.scrape.platform == Platform.shopify:
+    """Warn about Shopify-only flags used with another platform; auto warns per store,
+    in the log, when it detects one."""
+    if config.scrape.platform in (Platform.shopify, Platform.auto):
         return
     name = _PLATFORM_NAMES[config.scrape.platform.value]
     if collections is True:
@@ -986,7 +997,7 @@ def _prepare_files(config: Config, output_dir: Path) -> tuple[ItemWriter, Path, 
 def _print_settings(stores: int, config: Config, output_dir: Path) -> None:
     console.print(f"[bold]Scraping {stores} store(s)...[/bold]")
     console.print(f"  Platform: {config.scrape.platform.value}")
-    if config.scrape.platform == Platform.shopify:
+    if config.scrape.platform in (Platform.shopify, Platform.auto):
         console.print(f"  Products: {config.scrape.products}")
         console.print(f"  Collections: {config.scrape.collections}")
     console.print(f"  Images: {config.scrape.images}")
@@ -1201,8 +1212,13 @@ def _print_done(
         console.print("[green]Done![/green]")
     else:
         console.print(f"[green]Done! Scraped {total} item(s).[/green]")
-    if not multi and stores and stores[0].products_from:
-        console.print(f"  Products came from {escape(stores[0].products_from)}.")
+    if not multi and stores:
+        if stores[0].detection == "detected":
+            console.print(f"  Platform: {stores[0].platform} (detected)")
+        elif stores[0].detection == "not_detected":
+            console.print("  No platform detected; read as generic.")
+        if stores[0].products_from:
+            console.print(f"  Products came from {escape(stores[0].products_from)}.")
     for line in paths:
         console.print(f"  {line}", soft_wrap=True)
     if multi:
@@ -1225,13 +1241,20 @@ def _print_store_warnings(out: Console, stores: list[StoreResult]) -> None:
 
 
 def _display_status(store: StoreResult) -> str:
-    """Per-store summary text: the item count, or why there were none."""
+    """Per-store summary text: the item count, or why there were none, then the
+    platform when it was detected."""
     if store.status == StoreStatus.error:
-        return "failed"
-    if store.items > 0:
+        text = "failed"
+    elif store.items > 0:
         source = f" (from {store.products_from})" if store.products_from else ""
-        return f"{store.items} items{escape(source)}"
-    return store.status.label
+        text = f"{store.items} items{escape(source)}"
+    else:
+        text = store.status.label
+    if store.detection == "detected":
+        return f"{text} ({store.platform})"
+    if store.detection == "not_detected":
+        return f"{text} (generic: no platform detected)"
+    return text
 
 
 def _store_hints(stores: list[StoreResult]) -> list[str]:
@@ -1252,10 +1275,11 @@ def summary_hints(stores: list[StoreResult], config: Config) -> list[str]:
     store's own hint.
 
     A store with its own hint is left out of the status hints, so that a proxy that
-    failed, for one, isn't also blamed on the network or a certificate.
+    failed, for one, isn't also blamed on the network or a certificate. The
+    no-platform-detected note names no cause, so its store keeps the status's advice.
     """
     store_hints = _store_hints(stores)
-    stores = [s for s in stores if s.hint is None]
+    stores = [s for s in stores if s.hint is None or s.hint == NOT_DETECTED_HINT]
 
     def total(status: StoreStatus, codes: Container[int]) -> int:
         return sum(

@@ -1,9 +1,10 @@
 # Platforms
 
-Each store is read by the adapter for its platform, chosen with `--platform` (`platform=` in the library). Shopify is the default; every other platform has to be named. This page says how each adapter reads a store, what it returns, and where it stops. [Output](output.md) lists the fields, and [Troubleshooting](troubleshooting.md) covers what to do when a store fails.
+Each store is read by the adapter for its platform, chosen with `--platform` (`platform=` in the library). Shopify is the default; every other platform has to be named, or detected per store with `auto`. This page says how each adapter reads a store, what it returns, and where it stops. [Output](output.md) lists the fields, and [Troubleshooting](troubleshooting.md) covers what to do when a store fails.
 
 | Platform | Reads | Products per request | Variants | Stock | GTIN/MPN | Ratings | Collections |
 |---|---|---|---|---|---|---|---|
+| `auto` | `/products.json`, then the homepage, then the detected platform's adapter | the detected platform's | the detected platform's | the detected platform's | the detected platform's | the detected platform's | Shopify only |
 | `shopify` | `/products.json`, then the sitemap | 250 | yes | yes | no | no | yes |
 | `woocommerce` | the Store API, then product pages | 100 | yes | yes | product pages only | yes | no |
 | `magento` | storefront GraphQL | 100 | yes | yes | no | no | no |
@@ -15,13 +16,27 @@ Each store is read by the adapter for its platform, chosen with `--platform` (`p
 
 ## Choosing a platform
 
-Pass the platform the store runs on: its own adapter reads far more than `generic`, in far fewer requests. A store read with the wrong platform usually fails with a 404. When a store yields nothing and its site answers like Shopify, WooCommerce or Magento, its hint names that platform, in the CLI's end-of-run summary, the [status file](troubleshooting.md#the-status-file) and `StoreResult.hint`. `generic` is for everything else: Wix, PrestaShop, Shopware, custom sites, and BigCommerce stores whose theme doesn't expose a token.
+Pass the platform the store runs on, or `auto` to have each store's detected (see [Auto](#auto)): its own adapter reads far more than `generic`, in far fewer requests. A store read with the wrong platform usually fails with a 404. When a store yields nothing and its site answers like Shopify, WooCommerce or Magento, its hint names that platform, in the CLI's end-of-run summary, the [status file](troubleshooting.md#the-status-file) and `StoreResult.hint`. `generic` is for everything else: Wix, PrestaShop, Shopware, custom sites, and BigCommerce stores whose theme doesn't expose a token.
 
 Every adapter obeys robots.txt by default, matched against the `shopify-spy` token's group (see [For site owners](site-owners.md)), and keeps to the throttle: at least one second between requests to a host, longer when the host slows down or asks for a `Crawl-delay` or `Request-rate`.
 
 ## Completeness
 
 A store that produced items ends `ok`, or `partial` when part of its catalog was missed: a page of results or a listed product that failed, a list cut short, or a product a platform's API reported it couldn't return. The items read are kept either way, and `StoreResult.complete` is `False` for a partial store. A page that answers 404 or 410, or redirects to another path, is a product that no longer exists and doesn't count against the store. A store that produced nothing ends with the status that explains why (see [Store statuses](troubleshooting.md#store-statuses)).
+
+## Auto
+
+`auto` detects each store's platform before scraping it, so one run can mix platforms. Detection costs a Shopify store no extra request and most other stores one, and every detection request keeps to robots.txt, retries and the throttle, as the adapters' do.
+
+1. **`/products.json`:** an answer with a `products` list means Shopify, and that response is the bulk pass's first page.
+2. **The homepage:** otherwise one homepage request is read for each platform's markers: `Shopify.theme` or `cdn.shopify.com` (Shopify), a `woocommerce` body class, a `wc-…-js` script or the WooCommerce plugin's path (WooCommerce), `Magento_` module paths, `mage/` scripts or `data-mage-init` (Magento), the `bigcommerce.stencil` platform meta tag (BigCommerce) and `static1.squarespace.com` (Squarespace). One platform's markers settle it, and BigCommerce takes its token from that same response. `cdn.shopify.com` alone counts only when no other platform's markers are there, since any page can embed a file hosted by Shopify.
+3. **Endpoint probes:** only when the homepage has no markers, or several platforms' markers, are the WooCommerce Store API (`/wp-json/wc/store/v1/products?per_page=1`, which must answer a JSON list) and Magento's GraphQL `storeConfig` query tried, in that order; with several platforms' markers, only theirs. The first that answers like its platform wins, and with markers but no confirming probe, the first marked platform in the order Shopify, WooCommerce, Magento, BigCommerce, Squarespace wins. A homepage that answers 403, fails or is slow (with `--bail`, it gets half the store's remaining bail time) while `/products.json` answered gets the WooCommerce and Magento probes too.
+
+A store with no platform detected is read as `generic`, at one request per product page, so `--limit` (`max_items_per_store`) or an explicit platform bounds it. A detection request that robots.txt blocks, or that the store answers with a 403, 429 or 5xx, or never answers, ends the store with that request's usual [status](troubleshooting.md#store-statuses) rather than a guess, and a store that refuses or challenges its homepage while its endpoints confirm nothing needs an explicit `--platform` (see [Platform detection](troubleshooting.md#platform-detection)). The [status file](troubleshooting.md#the-status-file)'s `platform` and `detection` keys (`StoreResult.platform` and `StoreResult.detection`) say which adapter ran and how it was chosen, and each item's `platform` is that adapter's, never `auto`.
+
+- **Shopify-only options:** `--collections` and `--no-products` apply to stores detected as Shopify; a store detected as another platform is scraped for its products, with a warning in the log.
+- **No platform hints:** the wrong-platform hints of [Choosing a platform](#choosing-a-platform) aren't given, since detection already chose.
+- **An explicit platform** skips detection and sends the same requests as before `auto` existed.
 
 ## Shopify
 

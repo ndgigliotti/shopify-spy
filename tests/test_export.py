@@ -386,6 +386,8 @@ def test_status_file(tmp_path):
             "items": 0,
             "status": "403 Forbidden",
             "code": "forbidden",
+            "platform": "shopify",
+            "detection": None,
             "products_from": None,
             "identity_changes": 0,
             "hint": None,
@@ -399,6 +401,8 @@ def test_status_file(tmp_path):
             "items": 0,
             "status": "invalid URL",
             "code": "invalid_url",
+            "platform": None,
+            "detection": None,
             "products_from": None,
             "identity_changes": 0,
             "hint": None,
@@ -412,6 +416,32 @@ def test_status_file(tmp_path):
     assert data["output_error"] is None
     assert data["items_written"] is None
     assert data["data_file"] is None
+
+
+@pytest.mark.parametrize(
+    ("platform", "detection", "hint"),
+    [
+        ("woocommerce", "detected", None),
+        ("generic", "not_detected", "no platform detected; read as a generic store"),
+        ("auto", "failed", None),
+    ],
+)
+def test_status_file_records_platform_and_detection(tmp_path, platform, detection, hint):
+    store = StoreResult(
+        input_url="a.com",
+        url="https://a.com",
+        store="a.com",
+        platform=platform,
+        items=0,
+        status=StoreStatus.not_found,
+        complete=True,
+        finish_reason="finished",
+        detection=detection,
+    )
+    path = tmp_path / "s.json"
+    write_status(path, [store], finish_reason="finished", duration=0, log_file=None)
+    [entry] = json.loads(path.read_text(encoding="utf-8"))["urls"]
+    assert (entry["platform"], entry["detection"], entry["hint"]) == (platform, detection, hint)
 
 
 def test_csv_description_keeps_inline_markup_together(tmp_path):

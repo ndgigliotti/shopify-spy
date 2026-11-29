@@ -21,6 +21,7 @@ OutputSchema = Literal["native", "unified"]
 
 
 class Platform(StrEnum):
+    auto = "auto"
     shopify = "shopify"
     woocommerce = "woocommerce"
     magento = "magento"

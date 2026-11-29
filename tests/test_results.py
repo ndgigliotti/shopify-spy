@@ -4,7 +4,7 @@ from collections import Counter
 
 import pytest
 
-from shopify_spy._results import StoreResult, StoreStatus, diagnose
+from shopify_spy._results import NOT_DETECTED_HINT, StoreResult, StoreStatus, diagnose
 from shopify_spy._session import StoreStats
 
 
@@ -78,3 +78,40 @@ def test_products_from_hint_names_the_host():
     assert result.hint == (
         "products came from acme.myshopify.com; the store's own /products.json was not found"
     )
+
+
+def _auto_result(status, items=0, detection="not_detected", **kwargs):
+    return StoreResult(
+        input_url="a.com",
+        url="https://a.com",
+        store="a.com",
+        platform="generic",
+        items=items,
+        status=status,
+        complete=True,
+        finish_reason="finished",
+        detection=detection,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "items"),
+    [(StoreStatus.robots_blocked, 0), (StoreStatus.empty, 0), (StoreStatus.error, 3)],
+)
+def test_not_detected_hint_on_a_failed_or_empty_store(status, items):
+    assert _auto_result(status, items).hint == NOT_DETECTED_HINT
+
+
+def test_no_not_detected_hint_once_a_generic_store_has_items():
+    assert _auto_result(StoreStatus.ok, items=3).hint is None
+
+
+@pytest.mark.parametrize("detection", [None, "detected", "failed"])
+def test_not_detected_hint_only_when_read_as_generic(detection):
+    assert _auto_result(StoreStatus.not_found, detection=detection).hint is None
+
+
+def test_proxy_hint_wins_over_not_detected_hint():
+    result = _auto_result(StoreStatus.no_response, via_proxy=True)
+    assert result.hint.startswith("requests went through a proxy")

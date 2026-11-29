@@ -46,6 +46,8 @@ class StoreStatus(StrEnum):
         return _LABELS[self]
 
 
+NOT_DETECTED_HINT = "no platform detected; read as a generic store"
+
 _PLATFORM_NAMES = {
     "auto": "automatic detection",
     "shopify": "Shopify",
@@ -141,6 +143,9 @@ class StoreResult:
                 f"products came from {self.products_from}; "
                 "the store's own /products.json was not found"
             )
+        # A generic store that worked needs no note; one that didn't may not be generic
+        if self.detection == "not_detected" and (self.failed or self.items == 0):
+            return NOT_DETECTED_HINT
         return None
 
 
