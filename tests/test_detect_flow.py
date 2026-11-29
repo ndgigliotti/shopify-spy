@@ -10,7 +10,7 @@ import logging
 import pytest
 
 import shopify_spy as spy
-from shopify_spy import _detect
+from shopify_spy import _detect, _runner
 from shopify_spy._fetch import DEFAULT_IMPERSONATE, FakeFetcher, FetchConnectionError, Seq
 from shopify_spy._generic import SITEMAP_PATHS
 from shopify_spy._magento import STORE_CONFIG_PATH
@@ -723,6 +723,63 @@ def test_exception_in_detect_is_an_error(monkeypatch):
     _, result, _ = auto({HOME: html("<body></body>")})
     [s] = result.stores
     assert (s.status, s.platform, s.detection) == ("error", "auto", "failed")
+
+
+@pytest.mark.parametrize(
+    ("routes", "platform"),
+    [
+        (lambda: woo_store(), "woocommerce"),
+        (lambda: {HOME: MAGENTO_HOMES["module path"], magento_url(1): mg_page(1)}, "magento"),
+        (lambda: {**sq_store(), HOME: SQUARESPACE_HOME}, "squarespace"),
+        (lambda: {HOME: html("<body></body>")}, "generic"),
+        (lambda: {bulk_url(1): products(1), bulk_url(2): products(0)}, "shopify"),
+        (
+            lambda: {
+                HOME: bc_homepage(TOKEN),
+                ("POST", bigcommerce_api()): GraphQL({None: bc_page(1)}),
+            },
+            "bigcommerce",
+        ),
+    ],
+    ids=["woocommerce", "magento", "squarespace", "generic", "shopify", "bigcommerce"],
+)
+def test_finished_store_keeps_no_prefetched_response(monkeypatch, routes, platform):
+    contexts: list[StoreContext] = []
+    real_detect = _detect.detect
+
+    async def recording_detect(ctx):
+        contexts.append(ctx)
+        return await real_detect(ctx)
+
+    monkeypatch.setattr(_detect, "detect", recording_detect)
+    _, result, _ = auto(routes())
+    [s] = result.stores
+    assert (s.platform, s.detection) == (
+        platform,
+        "detected" if platform != "generic" else "not_detected",
+    )
+    [ctx] = contexts
+    assert ctx._prefetched == {}
+
+
+def test_failed_adapter_keeps_no_prefetched_response(monkeypatch):
+    contexts: list[StoreContext] = []
+    real_detect = _detect.detect
+
+    async def recording_detect(ctx):
+        contexts.append(ctx)
+        return await real_detect(ctx)
+
+    async def broken(ctx, emit):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(_detect, "detect", recording_detect)
+    monkeypatch.setitem(_runner.ADAPTERS, "woocommerce", broken)
+    _, result, _ = auto(woo_store())
+    [s] = result.stores
+    assert s.status == "error"
+    [ctx] = contexts
+    assert ctx._prefetched == {}
 
 
 def test_explicit_platform_has_no_detection():

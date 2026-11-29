@@ -65,23 +65,33 @@ ADAPTERS: dict[str, Callable[[StoreContext, Emit], Awaitable[bool]]] = {
 }
 
 
+# The adapters that take a detection response (StoreContext.take_prefetched)
+_REUSES_PREFETCHED = frozenset({"shopify", "bigcommerce"})
+
+
 async def _auto(ctx: StoreContext, emit: Emit) -> bool:
     """Detect the store's platform, then run its adapter (as its own adapter task, so
     under --bail, shutdown and the store's error handling)."""
     # Kept if detect() is cancelled or raises: None would mean the platform was given
     ctx.detection = "failed"
-    platform = await detect.detect(ctx)
-    if platform is None:
-        return False  # diagnose() reports the detection requests' counts
-    ctx.platform = platform
-    if platform != "shopify" and (ctx.collections or not ctx.products):
-        logger.warning(
-            "%s was detected as %s, where products=False and collections=True have no "
-            "effect; scraping its products",
-            ctx.url,
-            _PLATFORM_NAMES[platform],
-        )
-    return await ADAPTERS[platform](ctx, emit)
+    try:
+        platform = await detect.detect(ctx)
+        if platform is None:
+            return False  # diagnose() reports the detection requests' counts
+        ctx.platform = platform
+        if platform != "shopify" and (ctx.collections or not ctx.products):
+            logger.warning(
+                "%s was detected as %s, where products=False and collections=True have no "
+                "effect; scraping its products",
+                ctx.url,
+                _PLATFORM_NAMES[platform],
+            )
+        if platform not in _REUSES_PREFETCHED:
+            ctx.drop_prefetched()
+        return await ADAPTERS[platform](ctx, emit)
+    finally:
+        # Runner.states keeps every finished store's context for the whole run
+        ctx.drop_prefetched()
 
 
 ADAPTERS["auto"] = _auto

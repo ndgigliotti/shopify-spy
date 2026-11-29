@@ -378,6 +378,11 @@ class StoreContext:
         """Keep a response for an adapter that would request ``url`` itself."""
         self._prefetched[url] = (response, stats)
 
+    def drop_prefetched(self) -> None:
+        """Forget the prefetched responses no adapter took, which would otherwise stay in
+        memory for the rest of the run."""
+        self._prefetched.clear()
+
     def take_prefetched(self, url: str, *, count: bool, success: bool = False) -> Response | None:
         """Pop the response prefetched for ``url``, or None.
 
