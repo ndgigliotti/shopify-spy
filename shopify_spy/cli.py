@@ -971,12 +971,13 @@ def _exit_on_output_error(
 ) -> NoReturn:
     """Report that the data file couldn't be written and exit 1."""
     err_console.print(
-        f"[red]Error: Could not write {escape(str(writer.path))}: {escape(output_error)}[/red]"
+        f"[red]Error: Could not write {escape(str(writer.path))}: {escape(output_error)}[/red]",
+        soft_wrap=True,
     )
     if closed and writer.count:
         err_console.print(f"  The {writer.count} item(s) written before it are kept.")
     if log_file:
-        err_console.print(f"  Log: {escape(str(log_file))}")
+        err_console.print(f"  Log: {escape(str(log_file))}", soft_wrap=True)
     raise typer.Exit(1)
 
 
@@ -993,7 +994,7 @@ def _exit_on_zero_items(
     for note in _robots_notes(stores):
         out.print(f"  [yellow]{note}[/yellow]")
     for line in paths:
-        out.print(f"  {line}")
+        out.print(f"  {line}", soft_wrap=True)
     raise typer.Exit(1)
 
 

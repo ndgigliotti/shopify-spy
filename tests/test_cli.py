@@ -2280,6 +2280,16 @@ def test_run_prints_the_exact_paths_of_its_files(cli):
     assert run.status()["data_file"] == str(data)
 
 
+@pytest.mark.parametrize("routes", [shop("store.com", 2), forbidden("store.com")])
+def test_run_paths_stay_on_one_line_in_a_narrow_console(cli, monkeypatch, routes):
+    monkeypatch.setattr(cli_module, "console", Console(width=40))
+    run = cli(routes, "store.com")
+    [status] = run.out.glob("status/*_status.json")
+    [log] = run.log_dir.glob("*.log")
+    assert f"Status: {status}" in run.stdout
+    assert f"Log: {log}" in run.stdout
+
+
 def test_runs_in_the_same_second_get_distinct_files(cli, monkeypatch):
     class FrozenTime:
         @staticmethod
