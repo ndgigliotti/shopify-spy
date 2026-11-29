@@ -17,6 +17,13 @@
 - A Shopify bulk page that repeats products from an earlier page no longer emits
   them again, so they don't count toward `--limit` (`max_items_per_store`)
   ([#125](https://github.com/ndgigliotti/shopify-spy/issues/125)).
+- A Shopify store read from its sitemap (past the 25,000-product bulk limit, after
+  bulk paging fails, or a headless store) fetches and emits each product once.
+  A sitemap that lists the catalog again for each locale (`/en-ca/products/...`,
+  as Shopify Markets does) used to fetch and emit every copy: a 24-locale store
+  gave each product about 21 times, in 3,781 requests instead of 205. A copy under
+  a translated handle is still fetched once but isn't emitted again
+  ([#125](https://github.com/ndgigliotti/shopify-spy/issues/125)).
 - An image URL an item lists twice (a Shopify product's `image` is also the first
   of its `images`) gets one `scraped_images` record, and a Shopify item lists it
   once in `image_urls`

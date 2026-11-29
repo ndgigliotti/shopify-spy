@@ -164,7 +164,7 @@ def test_sitemap_index_children_followed():
         SITEMAP: sitemapindex(child),
         child: urlset(f"{STORE}/products/a", f"{STORE}/products/b"),
         f"{STORE}/products/a.json": {"product": {"id": 1, "handle": "a"}},
-        f"{STORE}/products/b.json": {"product": {"id": 1, "handle": "b"}},
+        f"{STORE}/products/b.json": {"product": {"id": 2, "handle": "b"}},
     }
     items, _, _ = scrape(routes)
     assert sorted(i["product"]["handle"] for i in items) == ["a", "b"]
@@ -296,7 +296,7 @@ def test_partial_bulk_fetches_only_unseen_handles():
             f"{STORE}/products/p4?variant=1",  # query
             *(f"{STORE}/products/{h}" for h in unseen),
         ),
-        **{f"{STORE}/products/{h}.json": {"product": {"id": 1, "handle": h}} for h in unseen},
+        **{f"{STORE}/products/{h}.json": {"product": {"id": h, "handle": h}} for h in unseen},
     }
     items, _, fetcher = scrape(routes)
     fetched = [u for u in requested(fetcher) if u.endswith(".json") and "/products/" in u]
@@ -337,8 +337,8 @@ def test_capped_bulk_pages_collections_then_sitemap(capped):
         collection_url("big", 2): products(50, 750),  # 50 new, then the end
         collection_url("small", 1): products(3, 800),
         SITEMAP: urlset(*(f"{STORE}/products/p{i}" for i in range(805))),
-        f"{STORE}/products/p803.json": {"product": {"id": 1, "handle": "p803"}},
-        f"{STORE}/products/p804.json": {"product": {"id": 1, "handle": "p804"}},
+        f"{STORE}/products/p803.json": {"product": {"id": 803, "handle": "p803"}},
+        f"{STORE}/products/p804.json": {"product": {"id": 804, "handle": "p804"}},
     }
     items, result, fetcher = scrape(routes)
     handles = [i["product"]["handle"] for i in items]
@@ -368,7 +368,7 @@ def test_few_missing_products_are_fetched_one_by_one_instead(capped):
         **capped,
         SITEMAP: urlset(*(f"{STORE}/products/p{i}" for i in range(752))),
         **{
-            f"{STORE}/products/p{i}.json": {"product": {"id": 1, "handle": f"p{i}"}}
+            f"{STORE}/products/p{i}.json": {"product": {"id": i, "handle": f"p{i}"}}
             for i in (750, 751)
         },
     }
@@ -603,7 +603,7 @@ def test_max_items_per_store_sitemap_stops_exactly():
     routes = {
         bulk_url(1): (404, ""),
         SITEMAP: urlset(*(f"{STORE}/products/{h}" for h in handles)),
-        **{f"{STORE}/products/{h}.json": {"product": {"id": 1, "handle": h}} for h in handles},
+        **{f"{STORE}/products/{h}.json": {"product": {"id": h, "handle": h}} for h in handles},
     }
     items, result, _ = scrape(routes, max_items_per_store=2)
     assert len(items) == 2
@@ -619,7 +619,7 @@ def test_capped_store_with_collections_reads_the_list_once(capped):
             *(f"{STORE}/products/p{i}" for i in range(755)), f"{STORE}/collections/small"
         ),
         **{
-            f"{STORE}/products/p{i}.json": {"product": {"id": 1, "handle": f"p{i}"}}
+            f"{STORE}/products/p{i}.json": {"product": {"id": i, "handle": f"p{i}"}}
             for i in (753, 754)
         },
     }
@@ -638,7 +638,7 @@ def test_capped_store_reads_the_list_for_items_when_paging_skipped_it(capped):
         **capped,
         COLLECTIONS: collection_list(("c", 5)),
         SITEMAP: urlset(*(f"{STORE}/products/p{i}" for i in range(751))),
-        f"{STORE}/products/p750.json": {"product": {"id": 1, "handle": "p750"}},
+        f"{STORE}/products/p750.json": {"product": {"id": 750, "handle": "p750"}},
     }
     items, _, fetcher = scrape(routes, collections=True)
     assert fetcher.count(collection_url("all", 1)) == 0
@@ -665,7 +665,7 @@ def headless(**extra):
         HOMEPAGE: homepage("ACME.myshopify.com", "acme.myshopify.com"),
         bulk_url(1, ACME): products(3),
         SITEMAP: urlset(f"{STORE}/products/hat"),
-        HAT: {"product": {"id": 7, "handle": "hat"}},
+        HAT: {"product": {"id": 9000, "handle": "hat"}},
         **extra,
     }
 
@@ -954,6 +954,91 @@ def test_repeated_bulk_page_falls_back_to_the_sitemap():
     items, result, fetcher = scrape(routes)
     assert fetcher.count(bulk_url(3)) == 0
     assert len(items) == 251
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_locale_copies_in_the_sitemap_are_fetched_once():
+    # Shopify Markets lists every product again in each locale's child sitemap
+    locales = ["", "/en-ca", "/en-gb"]
+    children = [f"{STORE}{loc}/sitemap_products_1.xml" for loc in locales]
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): (500, "boom"),
+        SITEMAP: sitemapindex(*children),
+        **{
+            child: urlset(*(f"{STORE}{loc}/products/p{i}" for i in range(248, 253)))
+            for child, loc in zip(children, locales, strict=True)
+        },
+        **{
+            f"{STORE}{loc}/products/p{i}.json": {"product": product(i)}
+            for loc in locales
+            for i in (250, 251, 252)
+        },
+    }
+    items, result, fetcher = scrape(routes)
+    fetched = [u for u in requested(fetcher) if "/products/" in u]
+    assert sorted(fetched) == [f"{STORE}/products/p{i}.json" for i in (250, 251, 252)]
+    ids = [i["product"]["id"] for i in items]
+    assert sorted(ids) == list(range(253))
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_another_locale_copy_is_tried_when_the_first_fails():
+    # Each locale's copies are in their own child sitemap, read after the last's fetches
+    locales = ["", "/en-ca", "/en-gb"]
+    children = [f"{STORE}{loc}/sitemap_products_1.xml" for loc in locales]
+
+    def later(body):
+        async def answer(_request):
+            await asyncio.sleep(0.05)
+            return body
+
+        return answer
+
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): (500, "boom"),
+        SITEMAP: sitemapindex(*children),
+        children[0]: urlset(f"{STORE}/products/p250"),
+        **{
+            child: later(urlset(f"{STORE}{loc}/products/p250"))
+            for child, loc in zip(children[1:], locales[1:], strict=True)
+        },
+        f"{STORE}/products/p250.json": (503, "busy"),
+        f"{STORE}/en-ca/products/p250.json": {"product": product(250)},
+        f"{STORE}/en-gb/products/p250.json": {"product": product(250)},
+    }
+    items, result, fetcher = scrape(routes, retries=0)
+    assert fetcher.count(f"{STORE}/en-gb/products/p250.json") == 0
+    assert sorted(i["product"]["id"] for i in items) == list(range(251))
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_product_whose_every_copy_fails_makes_the_store_partial():
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): (500, "boom"),
+        SITEMAP: urlset(f"{STORE}/products/p250", f"{STORE}/en-ca/products/p250"),
+        f"{STORE}/products/p250.json": (503, "busy"),
+        f"{STORE}/en-ca/products/p250.json": (503, "busy"),
+    }
+    items, result, _ = scrape(routes, retries=0)
+    assert len(items) == 250
+    store = result.stores[0]
+    assert (store.status, store.complete) == (spy.StoreStatus.partial, False)
+
+
+def test_translated_copy_of_a_product_already_read_is_not_emitted():
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): (500, "boom"),
+        SITEMAP: urlset(f"{STORE}/fr/products/produit-5", f"{STORE}/products/p250"),
+        f"{STORE}/fr/products/produit-5.json": {"product": product(5, handle="produit-5")},
+        f"{STORE}/products/p250.json": {"product": product(250)},
+    }
+    items, result, fetcher = scrape(routes)
+    assert fetcher.count(f"{STORE}/fr/products/produit-5.json") == 1
+    assert sorted(i["product"]["id"] for i in items) == list(range(251))
     assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
 
 
