@@ -789,12 +789,24 @@ def test_crawl_delay_falls_back_to_star():
 
 @pytest.mark.parametrize(
     ("rate", "gap"),
-    [("1/5", 5.0), ("1/5s", 5.0), ("2/10", 5.0), ("1/1m", 60.0), ("1/5 0600-0845", 5.0)],
-    ids=["bare", "seconds", "two-per", "minute", "window-ignored"],
+    [
+        ("1/5", 5.0),
+        ("1/5s", 5.0),
+        ("2/10", 5.0),
+        ("1/1m", 60.0),
+        ("1/5 0600-0845", 5.0),
+        ("1/30#be gentle", 30.0),
+    ],
+    ids=["bare", "seconds", "two-per", "minute", "window-ignored", "comment"],
 )
 def test_request_rate_is_a_gap(rate, gap):
     rules = RobotsRules(f"User-agent: *\nRequest-rate: {rate}\n")
     assert rules.crawl_delay(policy.ROBOTS_TOKEN) == gap
+
+
+def test_request_rate_spelled_with_a_space():
+    rules = RobotsRules("User-agent: *\nRequest rate: 1/30\n")
+    assert rules.crawl_delay(policy.ROBOTS_TOKEN) == 30.0
 
 
 def test_longer_of_crawl_delay_and_request_rate_wins():

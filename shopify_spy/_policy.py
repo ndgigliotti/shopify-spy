@@ -317,7 +317,7 @@ class IdentityPool:
 
 
 # Protego reads `Request-rate: 1/5s` but not the common unitless `1/5` (seconds)
-_BARE_REQUEST_RATE = re.compile(r"(?im)^(\s*request-rate\s*:\s*\d+\s*/\s*\d+)(?=\s|$)")
+_BARE_REQUEST_RATE = re.compile(r"(?im)^(\s*request[- ]rate\s*:\s*\d+\s*/\s*\d+)(?=[\s#]|$)")
 
 
 class RobotsRules:
