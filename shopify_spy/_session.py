@@ -215,14 +215,14 @@ class HostRegistry:
         applied = min(requested, self.throttle.max_delay)
         if applied < requested:
             logger.warning(
-                "robots.txt Crawl-delay of %gs for %s is over the %gs maximum; using %gs",
+                "robots.txt delay of %gs for %s is over the %gs maximum; using %gs",
                 requested,
                 key,
                 self.throttle.max_delay,
                 applied,
             )
         else:
-            logger.info("Using robots.txt Crawl-delay of %gs for %s", applied, key)
+            logger.info("Using robots.txt delay of %gs for %s", applied, key)
         self._crawl_delays[key] = applied
 
     async def resolved(self, url: str, timeout: float) -> list[IPAddress]:

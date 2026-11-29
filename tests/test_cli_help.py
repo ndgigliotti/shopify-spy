@@ -159,7 +159,10 @@ def test_scrape_doc_defaults_come_from_scrape_options():
 
 def test_no_throttle_help_says_crawl_delay_still_applies():
     helps = {p.name: " ".join((p.help or "").split()) for p in _scrape_command().params}
-    assert "robots.txt Crawl-delay and Retry-After pauses still apply" in helps["throttle"]
+    assert (
+        "robots.txt Crawl-delay or Request-rate and Retry-After pauses still apply"
+        in helps["throttle"]
+    )
     assert "--image-delay" in helps["images"]
 
 

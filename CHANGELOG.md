@@ -2,6 +2,12 @@
 
 ## 0.6.1 (unreleased)
 
+### Added
+
+- A robots.txt `Request-rate` (`1/5`, `1/5s`, `1/1m`) is honored like `Crawl-delay`,
+  as a minimum gap between requests to the host; the longer of the two is used
+  ([#138](https://github.com/ndgigliotti/shopify-spy/issues/138)).
+
 ### Fixed
 
 - Generic and Squarespace product-page rows keep each offer's own currency, so

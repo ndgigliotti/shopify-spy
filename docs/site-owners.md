@@ -29,7 +29,7 @@ User-agent: shopify-spy
 Crawl-delay: 10
 ```
 
-`Crawl-delay` works in the `shopify-spy` group or in `*`. It is applied per host as the minimum gap, in seconds, between the starts of two requests, capped at the throttle's maximum delay (60 seconds by default). It applies even when the person running the tool turns its own throttling off.
+`Crawl-delay` works in the `shopify-spy` group or in `*`. It is applied per host as the minimum gap, in seconds, between the starts of two requests, capped at the throttle's maximum delay (60 seconds by default). It applies even when the person running the tool turns its own throttling off. `Request-rate: 1/5` (one request per 5 seconds; `1/5s`, `1/1m` and `1/1h` work too) is read the same way, as a gap of 5 seconds, and the longer of the two is used. Its time window (`1/5 0600-0845`) and `Visit-time` are ignored.
 
 ## What it does by default
 

@@ -6,6 +6,7 @@ import asyncio
 import email.utils
 import math
 import random
+import re
 import time
 from collections.abc import Collection
 from dataclasses import dataclass, field
@@ -315,11 +316,15 @@ class IdentityPool:
         return False
 
 
+# Protego reads `Request-rate: 1/5s` but not the common unitless `1/5` (seconds)
+_BARE_REQUEST_RATE = re.compile(r"(?im)^(\s*request[- ]rate\s*:\s*\d+\s*/\s*\d+)(?=[\s#]|$)")
+
+
 class RobotsRules:
     """Parsed robots.txt rules for one origin."""
 
     def __init__(self, text: str | None) -> None:
-        self._parser = Protego.parse(text) if text else None
+        self._parser = Protego.parse(_BARE_REQUEST_RATE.sub(r"\1s", text)) if text else None
 
     def allowed(self, url: str, *agents: str) -> bool:
         """Whether every agent's group (each falling back to ``*``) allows the URL."""
@@ -336,9 +341,16 @@ class RobotsRules:
 
     def crawl_delay(self, *agents: str) -> float | None:
         """The longest gap between requests that the agents' groups (each falling back
-        to ``*``) ask for; None without a usable positive value."""
+        to ``*``) ask for, through ``Crawl-delay`` or ``Request-rate`` (``1/5`` is one
+        request per 5 seconds; its time window is ignored); None without a usable
+        positive value."""
         if self._parser is None:
             return None
-        delays = [self._parser.crawl_delay(agent) for agent in agents]
+        delays: list[float | None] = []
+        for agent in agents:
+            delays.append(self._parser.crawl_delay(agent))
+            rate = self._parser.request_rate(agent)
+            if rate is not None and rate.requests > 0:
+                delays.append(rate.seconds / rate.requests)
         usable = [d for d in delays if d is not None and math.isfinite(d) and d > 0]
         return float(max(usable)) if usable else None
