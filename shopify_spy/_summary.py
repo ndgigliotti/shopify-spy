@@ -233,7 +233,10 @@ def generic_prices(item: dict[str, Any]) -> tuple[Decimal | None, Decimal | None
         return None, None, None
     # An offer set without a price of its own (an AggregateOffer) gives its bounds
     amounts = [a for o in found for a in (o.current or o.bounds)]
-    currency = next((o.currency for o in found if o.currency), None)
+    # The amounts' code, else the first named (with no amounts, or unlabelled ones)
+    currency = next((c for o in found for c in o.currencies), None) or next(
+        (o.currency for o in found if o.currency), None
+    )
     if not amounts:
         return None, None, currency
     return min(amounts), max(amounts), currency

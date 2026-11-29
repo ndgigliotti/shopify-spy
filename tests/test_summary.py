@@ -486,6 +486,16 @@ def test_generic_currency_without_an_amount_is_not_mixed():
     assert _range({"offers": aggregate}) == (Decimal("12.50"), Decimal(20), "USD")
 
 
+def test_generic_currency_is_the_amounts_not_one_without_an_amount():
+    variant = {"@type": "Product", "offers": JPY}
+    no_price = {"priceCurrency": "USD"}
+    assert _range({"offers": no_price, "hasVariant": [variant]}) == (
+        Decimal(1200),
+        Decimal(1200),
+        "JPY",
+    )
+
+
 def test_generic_currencies_differing_in_case_keep_the_range():
     lower = {"price": "12", "priceCurrency": "usd"}
     assert _range({"offers": [lower, USD]}) == (Decimal(10), Decimal(12), "usd")

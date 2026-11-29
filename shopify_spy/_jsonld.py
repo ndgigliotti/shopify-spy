@@ -480,6 +480,12 @@ class Offers:
         if code and code.casefold() not in {c.casefold() for c in self.currencies}:
             self.currencies.append(code)
 
+    @property
+    def amounts_currency(self) -> str | None:
+        """The code labelling the amounts, else the first one the offers name (an
+        AggregateOffer's inner offers', say, when its own bounds were read)."""
+        return next(iter(self.currencies), None) or self.currency
+
 
 def mixed_currencies(*found: Offers) -> bool:
     """Whether the amounts in ``found`` are in more than one currency (ignoring case)."""

@@ -1146,3 +1146,17 @@ def test_listed_product_redirected_to_a_listing_is_not_a_missed_product():
     items, result, _ = scrape_woo(routes)
     assert [i["slug"] for i in items] == ["hat"]
     assert result.stores[0].status == "ok"
+
+
+def test_page_item_currency_is_the_amounts():
+    spec = {"price": "10", "priceCurrency": "USD"}
+    item = page_item(
+        {
+            "@type": "Product",
+            "name": "Hat",
+            "offers": offer(priceCurrency="EUR", priceSpecification=spec),
+        },
+        STORE,
+        3,
+    )
+    assert (item["prices"]["price"], item["prices"]["currency_code"]) == ("10", "USD")

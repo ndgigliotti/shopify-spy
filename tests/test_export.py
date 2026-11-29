@@ -1702,6 +1702,14 @@ def test_generic_variant_fallback_keeps_its_currency_when_the_product_is_mixed()
     assert _prices(rows) == [(Decimal(1200), "JPY", None, None), (Decimal(10), "USD", None, None)]
 
 
+def test_generic_variant_priced_by_aggregate_bounds_takes_its_inner_currency():
+    inner = {"@type": "AggregateOffer", "lowPrice": "5", "highPrice": "10"}
+    inner["offers"] = [_offer("5", "EUR")]
+    item = _generic(_offer("10", "USD"), [_variant("S", inner)])
+    (row,) = flatten(item)
+    assert (row["price"], row["currency"]) == (Decimal(5), "EUR")
+
+
 def test_generic_variant_whose_own_offers_mix_currencies_has_no_price():
     variant = _variant("S", [_offer("10", "USD"), _offer("1200", "JPY")])
     (row,) = flatten(_generic(_offer("10", "USD"), [variant]))

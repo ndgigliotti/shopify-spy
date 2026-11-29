@@ -480,7 +480,7 @@ def _jsonld_offer(
     offer = {
         "price": price,
         "compare_at_price": listed if _below(price, listed) else None,
-        "currency": next(iter(found.currencies), None) or currency,
+        "currency": found.amounts_currency or currency,
         "available": available,
     }
     if price is None and fallback is not None:

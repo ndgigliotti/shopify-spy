@@ -526,7 +526,8 @@ def page_item(
     marks the item as partial and ``json_ld`` keeps the original.
     """
     found, in_stock = _page_offers(product)
-    prices = _prices(found.current, found.listed, found.bounds, found.currency)
+    currency = found.amounts_currency
+    prices = _prices(found.current, found.listed, found.bounds, currency)
     return {
         "id": post_id,
         "name": _name(jsonld.text(product.get("name")), site),
@@ -543,7 +544,7 @@ def page_item(
             prices["sale_price"] != prices["regular_price"] if prices["price"] is not None else None
         ),
         "is_in_stock": in_stock,
-        **_variations(form, found.currency, prices),
+        **_variations(form, currency, prices),
         "source": PAGE_SOURCE,
         "json_ld": product,
     }
