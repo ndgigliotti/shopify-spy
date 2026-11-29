@@ -152,6 +152,10 @@ class Seen:
     ids: set[str] = field(default_factory=set)  # every product emitted
     handles: set[str] = field(default_factory=set)  # lowercased, named by a product list
 
+    def empty(self) -> bool:
+        """Whether no source has read a product yet."""
+        return not (self.ids or self.handles)
+
 
 def _product_id(product: dict[str, Any]) -> str | None:
     """A product's ID as a string, so ``7`` from a list and ``"7"`` from a document match."""
@@ -324,7 +328,7 @@ async def _past_bulk(
         collections = await _collections(ctx, listing_emit, seen, paged.origin, None, kind=kind)
     walk = _sitemap_walk(ctx)
     # Taken before the sitemap's own documents are added to ``seen``
-    none_listed = not (seen.ids or seen.handles)
+    none_listed = seen.empty()
     failed = await _fetch_documents(ctx, emit, _product_locs(walk), seen)
     _raise_if_none_read(ctx, failed)
     return (none_listed or walk.root_ok) and not walk.unread and not failed, collections
