@@ -17,7 +17,7 @@ Each store is read by the adapter for its platform, chosen with `--platform` (`p
 
 Pass the platform the store runs on: its own adapter reads far more than `generic`, in far fewer requests. A store read with the wrong platform usually fails with a 404. When a store yields nothing and its site answers like Shopify, WooCommerce or Magento, its hint names that platform, in the CLI's end-of-run summary, the [status file](troubleshooting.md#the-status-file) and `StoreResult.hint`. `generic` is for everything else: Wix, PrestaShop, Shopware, custom sites, and BigCommerce stores whose theme doesn't expose a token.
 
-Every adapter obeys robots.txt by default, matched against the `shopify-spy` token's group (see [For site owners](site-owners.md)), and keeps to the throttle: at least one second between requests to a host, longer when the host slows down or asks for a `Crawl-delay`.
+Every adapter obeys robots.txt by default, matched against the `shopify-spy` token's group (see [For site owners](site-owners.md)), and keeps to the throttle: at least one second between requests to a host, longer when the host slows down or asks for a `Crawl-delay` or `Request-rate`.
 
 ## Completeness
 

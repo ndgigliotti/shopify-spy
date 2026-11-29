@@ -374,8 +374,8 @@ def scrape(
         typer.Option(
             "--throttle/--no-throttle",
             help="Auto-throttle requests; --no-throttle drops the adaptive delay, "
-            "--min-delay and --image-delay, but robots.txt Crawl-delay and Retry-After "
-            "pauses still apply "
+            "--min-delay and --image-delay, but robots.txt Crawl-delay or Request-rate "
+            "and Retry-After pauses still apply "
             f"(default: {_on_off(_DEFAULTS.throttle.enabled)}).",
             rich_help_panel=NETWORK_PANEL,
         ),
