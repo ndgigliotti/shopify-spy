@@ -378,14 +378,7 @@ async def _page_products(
             return done(products)
         full_page = len(products) >= BULK_PAGE_SIZE
         products = [p for p in products if isinstance(p, dict)]
-        # A collection doesn't emit ID-less products, so their handles stay unseen
-        # and the sitemap fetches them
-        handles = {
-            str(p["handle"]).lower()
-            for p in products
-            if p.get("handle") and (not overlapping or _product_id(p) is not None)
-        }
-        page_ids = {pid for p in products if (pid := _product_id(p)) is not None}
+        handles, page_ids = _page_keys(products, overlapping=overlapping)
         new = page_ids - seen.ids
         logger.info(
             "%s: %d products (%d new) from %s", label, len(products), len(new), response.url
@@ -411,6 +404,21 @@ async def _page_products(
             logger.info("%s reached Shopify's 100-page limit at %s", label, response.url)
             return done(Paging.CAPPED)
         url = next_page_url(response.url)
+
+
+def _page_keys(products: list[dict[str, Any]], *, overlapping: bool) -> tuple[set[str], set[str]]:
+    """A list page's lowercased handles and its product IDs.
+
+    A collection (``overlapping``) doesn't emit ID-less products, so their handles
+    are left out, to stay unseen and be fetched from the sitemap.
+    """
+    handles = {
+        str(p["handle"]).lower()
+        for p in products
+        if p.get("handle") and (not overlapping or _product_id(p) is not None)
+    }
+    page_ids = {pid for p in products if (pid := _product_id(p)) is not None}
+    return handles, page_ids
 
 
 def _listed_products(response: Response, label: str, url: str, first: bool) -> list[Any] | Paging:
