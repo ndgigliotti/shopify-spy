@@ -148,6 +148,7 @@ class StoreState:
             errors=list(self.errors),
             duration=duration,
             via_proxy=via_proxy,
+            robots_unreachable=sorted(stats.robots_unreachable),
         )
 
 

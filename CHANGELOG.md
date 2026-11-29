@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Command-line options are merged with the config file before anything is
+  checked, so `--limit 1` (or `--peek`) overrides a file's invalid `limit: 0`.
+  An invalid option value, such as `--limit 0`, `--concurrent 0` or `--bail -1`,
+  now prints one line naming the option and exits with status 2 instead of a
+  traceback; an invalid file value that no option overrides still exits 1
+  ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+- A malformed URL argument, such as `https://[bad`, is an error (exit status 2)
+  instead of being skipped. Malformed `--url-file` lines are still skipped and
+  recorded. URL arguments given with `--url-file` are now scraped too, before the
+  file's, where they used to replace it ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+- A `--url-file` that isn't UTF-8 text or can't be read prints one line and exits
+  with status 2, instead of a traceback ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+- The end-of-run summary prints the exact paths of the data, status and log files.
+  The status file gains a top-level `data_file`, and each store entry gains
+  `complete`, `finish_reason`, `suggested_platform` and `robots_unreachable`; the
+  run-level `finish_reason` and the exit codes are unchanged ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+- A run started in the same second as another one with the same log directory
+  gets file names ending `-2` (then `-3`, ...) instead of sharing files
+  ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+- A robots.txt that couldn't be fetched (no answer, or a final 5xx or 429 with no
+  rules in its body) is still treated as allowing everything, but is now reported
+  apart from a missing one: a WARNING in the log, `StoreResult.robots_unreachable`,
+  the status file and a note in the summary ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+
+### Fixed
+
+- `--quiet` prints nothing on a successful run: no banner, settings, summary or
+  log path. Warnings and errors still print ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+- `--peek --verbose` works, logging debug output to stderr, instead of failing
+  with `Cannot use both --verbose and --quiet` ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+- `<output>/images` is only created with `--images`, so a file of that name no
+  longer stops a run without images. A directory that can't be created prints one
+  line and exits 1 ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+- A proxy that answers 407 to `CONNECT` gets the credentials hint (`the proxy
+  refused its credentials (407); check the proxy URL`) in the summary, the status
+  file and `StoreResult.hint`, and isn't retried ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+
 ## 0.6.1
 
 ### Added

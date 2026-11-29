@@ -30,6 +30,7 @@ from shopify_spy._fetch import (
     Fetcher,
     FetchError,
     FetchInvalidURL,
+    FetchProxyAuthError,
     FetchTLSError,
     FetchTooLarge,
     FetchUndecodable,
@@ -198,10 +199,20 @@ class HostRegistry:
 
         async def fetch() -> RobotsRules:
             rules = await _fetch_robots(key, session, robots_kind)
+            # Once per origin; the generic adapter reads robots.txt for its sitemaps
+            # even when its rules are ignored
+            if rules.unreachable and self.respect_robots_txt:
+                logger.warning(
+                    "robots.txt for %s couldn't be fetched (%s); its rules weren't applied",
+                    key,
+                    rules.unreachable,
+                )
             self._note_crawl_delay(key, rules, session.robots_agents)
             return rules
 
         rules = await self._robots.get(key, fetch)
+        if rules.unreachable and self.respect_robots_txt:
+            session.stats.robots_unreachable.add(key)
         if (delay := self._crawl_delays.get(key)) is not None:
             self.slot(key, kind.slot).set_crawl_delay(delay)
         return rules
@@ -251,10 +262,17 @@ async def _fetch_robots(key: str, session: StoreSession, kind: RequestKind) -> R
         response = await session.get(f"{key}/robots.txt", kind=kind)
     except (RequestFailed, FetchError) as exc:
         logger.debug("robots.txt unavailable for %s: %s", key, exc)
+        return RobotsRules(None, unreachable=str(exc))
+    if response is None:
         return RobotsRules(None)
     # Scrapy parses any body it gets back, even an error page (which has no rules,
     # so everything is allowed)
-    return RobotsRules(response.text if response is not None else None)
+    rules = RobotsRules(response.text)
+    # A server error or rate limit with no rules in its body means robots.txt wasn't
+    # read; one that carries rules (say, a CDN's stale copy) is applied as fetched
+    if (response.status >= 500 or response.status == 429) and not rules.has_groups:
+        return RobotsRules(response.text, unreachable=f"HTTP {response.status}")
+    return rules
 
 
 def _redirect_target(url: str, location: str | None) -> str | None:
@@ -286,6 +304,8 @@ class StoreStats:
     tls_errors: int = 0
     images_failed: int = 0
     identity_changes: int = 0  # browser profile switches, any kind
+    # Origins whose robots.txt couldn't be fetched, so their rules weren't applied
+    robots_unreachable: set[str] = field(default_factory=set)
 
 
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
@@ -523,6 +543,10 @@ class StoreSession:
         if kind.counted:
             self.stats.transport_errors[type(error).__name__] += 1
             self.stats.tls_errors += isinstance(error, FetchTLSError)
+            # Counted like a plain-HTTP proxy's 407 response, which diagnose() and
+            # StoreResult.hint already explain
+            if isinstance(error, FetchProxyAuthError):
+                self.stats.by_status[407] += 1
 
     def _ends_request(
         self,
@@ -675,8 +699,16 @@ class StoreSession:
                     name = type(error).__name__
                     self._count_error(error, kind)
                     logger.debug("Error fetching %s: %s", url, error)
+                    # New proxy credentials won't arrive on a retry
                     retryable = not isinstance(
-                        error, (FetchTLSError, FetchTooLarge, FetchInvalidURL, FetchUndecodable)
+                        error,
+                        (
+                            FetchTLSError,
+                            FetchProxyAuthError,
+                            FetchTooLarge,
+                            FetchInvalidURL,
+                            FetchUndecodable,
+                        ),
                     )
                     if not (retryable and attempt < self.retry.retries):
                         raise RequestFailed(url, error) from error

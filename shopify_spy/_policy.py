@@ -321,10 +321,21 @@ _BARE_REQUEST_RATE = re.compile(r"(?im)^(\s*request[- ]rate\s*:\s*\d+\s*/\s*\d+)
 
 
 class RobotsRules:
-    """Parsed robots.txt rules for one origin."""
+    """Parsed robots.txt rules for one origin.
 
-    def __init__(self, text: str | None) -> None:
+    ``unreachable`` is why robots.txt couldn't be fetched (its rules then aren't
+    applied), or None when it was fetched or is missing.
+    """
+
+    def __init__(self, text: str | None, unreachable: str | None = None) -> None:
         self._parser = Protego.parse(_BARE_REQUEST_RATE.sub(r"\1s", text)) if text else None
+        self.unreachable = unreachable
+
+    @property
+    def has_groups(self) -> bool:
+        """Whether the body holds at least one ``User-agent`` group."""
+        # Protego has no public accessor; tests/test_policy.py pins this
+        return self._parser is not None and bool(self._parser._user_agents)
 
     def allowed(self, url: str, *agents: str) -> bool:
         """Whether every agent's group (each falling back to ``*``) allows the URL."""

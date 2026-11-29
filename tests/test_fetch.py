@@ -21,6 +21,7 @@ from shopify_spy._fetch import (
     FetchConnectionError,
     FetchIncomplete,
     FetchInvalidURL,
+    FetchProxyAuthError,
     FetchTimeout,
     FetchTLSError,
     FetchTooLarge,
@@ -715,8 +716,9 @@ async def test_proxy_407_on_connect_hides_credentials(clean_proxy_env, recording
     url = f"http://u:secret@127.0.0.1:{proxy.port}"
     async with asyncio.timeout(5):
         async with CurlCffiFetcher(None, proxy=url) as fetcher:
-            with pytest.raises(FetchConnectionError) as info:
+            with pytest.raises(FetchProxyAuthError) as info:
                 await fetcher.fetch(make_request("https://shop.test/"))
+    assert isinstance(info.value, FetchConnectionError)
     assert "407" in str(info.value)
     assert "secret" not in str(info.value)
     [(command, _, auth)] = proxy.records

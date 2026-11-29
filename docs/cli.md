@@ -8,7 +8,7 @@ The CLI has two commands: `scrape`, which does the work, and `init`, which write
 spy scrape [URL...] [OPTIONS]
 ```
 
-Give one or more store URLs, or a file of them with `--url-file`. Malformed URLs are skipped with a warning and recorded in the [status file](troubleshooting.md#the-status-file). Results go to `./output` as JSONL unless you say otherwise; [Output](output.md) describes the files.
+Give one or more store URLs, a file of them with `--url-file`, or both: URL arguments are scraped first, then the file's. A malformed URL argument, such as `https://[bad`, is an error (exit status 2) and nothing is scraped, while a malformed line in a `--url-file` is skipped with a warning and recorded in the [status file](troubleshooting.md#the-status-file), so one bad line doesn't stop a long list. Blank arguments, such as an empty shell variable, are dropped. Results go to `./output` as JSONL unless you say otherwise; [Output](output.md) describes the files.
 
 ```bash
 # Scrape a Shopify store (the default platform)
@@ -46,7 +46,7 @@ spy scrape --peek https://www.example.com 2>/dev/null | jq '.product.title'
 ### What to scrape
 
 - `URL...`: one or more store URLs (optional with `--url-file`).
-- `--url-file, -f FILE`: a file of URLs, one per line; lines starting with `#` are comments.
+- `--url-file, -f FILE`: a file of URLs, one per line; lines starting with `#` are comments. The file must be UTF-8 text; one that isn't, or can't be read, is an error (exit status 2).
 - `--platform, -p PLATFORM`: `shopify` (the default), `woocommerce`, `magento`, `bigcommerce`, `generic` or `squarespace`. `shopify`, `woocommerce`, `magento` and `bigcommerce` read the platform's own API. `squarespace` reads a Squarespace store's product pages, one request per product, since its robots.txt disallows the `?format=json` collection data; with `--ignore-robots` it reads that data instead, with every variant and its stock. See [Squarespace stores](troubleshooting.md#squarespace-stores). `generic` is for any other store (Wix, a custom site): it reads the schema.org Product data (JSON-LD or microdata) on each product page a store's sitemaps list. It is a best-effort fallback at one request per product, so it's slow; use `--limit` for a sample, and see [Generic stores](troubleshooting.md#generic-stores). A store that fails because it looks like Shopify, WooCommerce or Magento gets a hint naming that platform, in the end-of-run summary, the [status file](troubleshooting.md#the-status-file) and the library's `StoreResult.hint`.
 - `--products / --no-products`: scrape products (default: yes; Shopify only).
 - `--collections / --no-collections`: scrape collections (default: no; Shopify only).
@@ -58,7 +58,7 @@ spy scrape --peek https://www.example.com 2>/dev/null | jq '.product.title'
 - `--output, -o PATH`: the output directory (default: `./output`).
 - `--format, -F FORMAT`: `jsonl` (the default), `json`, `csv`, `xlsx` or `xml`. `xlsx` needs the `excel` extra; see [Excel output](output.md#excel-output).
 - `--schema SCHEMA`: `native` (items as scraped, the default) or `unified` (a row per variant). CSV and XLSX are always unified. See [Schemas](output.md#schemas).
-- `--peek`: print one item to stdout as JSONL and exit, creating no files or directories. With `--schema unified`, it prints that item's unified rows. Warnings, errors and the prompt for a URL go to stderr, so stdout stays valid JSONL.
+- `--peek`: print one item to stdout as JSONL and exit, creating no files or directories. With `--schema unified`, it prints that item's unified rows. Warnings, errors and the prompt for a URL go to stderr, so stdout stays valid JSONL. With `--verbose`, debug logs go to stderr too.
 
 ### Network
 
@@ -79,7 +79,7 @@ spy scrape --peek https://www.example.com 2>/dev/null | jq '.product.title'
 - `--bail INT`: abort a store if it scrapes no items within N seconds (default: 30; 0 turns it off). Time spent waiting out a server's `Retry-After` doesn't count, so a rate-limited store can take much longer to fail; see [Rate limiting](troubleshooting.md#rate-limiting).
 - `--config, -c FILE`: a YAML config file; see [Configuration](#configuration).
 - `--verbose, -v`: show debug output, logging to both the log file and the terminal.
-- `--quiet, -q`: show only warnings and errors, with no live item counter. The log file still gets the details.
+- `--quiet, -q`: show only warnings and errors: a run that succeeds prints nothing, with no banner, settings, item counter, summary or file paths. Warnings such as a store that failed or produced no items (with its status and hints), a run with no items (with its hints and log path) or a [robots.txt that couldn't be fetched](troubleshooting.md#robotstxt-that-couldnt-be-fetched) still print. The log file still gets the details.
 
 When a run ends, the CLI's [exit status](troubleshooting.md#exit-status) says whether any store produced items, and the [status file](troubleshooting.md#the-status-file) says how each store did.
 
@@ -93,7 +93,7 @@ spy init [PATH] [--force]
 
 ## Configuration
 
-A YAML config file sets defaults for `scrape`, and options on the command line override it. `--config` names the file, which must exist. Without it, the CLI reads the first of these that exists:
+A YAML config file sets defaults for `scrape`, and options on the command line override it. The settings are merged first, defaults then config file then command line, and checked once: an option overrides the file's value before that value is checked, so `--limit 1` runs even when the file says `limit: 0` (and so does `--peek`, which sets the limit to 1). An invalid option value, such as `--limit 0`, is an error that names the option, with exit status 2. An invalid value in the file that no option overrides is reported as an invalid config file, with exit status 1. `--config` names the file, which must exist. Without it, the CLI reads the first of these that exists:
 
 1. `./shopify-spy.yaml`
 2. `~/.config/shopify-spy/config.yaml`

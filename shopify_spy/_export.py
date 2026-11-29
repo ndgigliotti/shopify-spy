@@ -457,6 +457,7 @@ def write_status(
     skipped_urls: list[str] | None = None,
     output_error: str | None = None,
     items_written: int | None = None,
+    data_file: str | None = None,
 ) -> None:
     """Write the CLI's per-run status file, ``status/<name>_status.json`` (provisional API).
 
@@ -466,7 +467,10 @@ def write_status(
     ``items_scraped`` when a write failed. ``products_from`` names the host a store's
     products came from when its own /products.json was a 404 (None otherwise), and
     ``identity_changes`` how often the store switched browser profile after a refusal.
-    ``hint`` is ``StoreResult.hint`` (None when there is none).
+    ``hint`` is ``StoreResult.hint`` (None when there is none). ``complete``,
+    ``finish_reason``, ``suggested_platform`` and ``robots_unreachable`` are the
+    store's ``StoreResult`` fields. ``data_file`` is the data file's absolute path, or
+    None when none was written.
     """
     entries = [
         {
@@ -477,6 +481,10 @@ def write_status(
             "products_from": s.products_from,
             "identity_changes": s.identity_changes,
             "hint": s.hint,
+            "complete": s.complete,
+            "finish_reason": s.finish_reason,
+            "suggested_platform": s.suggested_platform,
+            "robots_unreachable": list(s.robots_unreachable),
         }
         for s in stores
     ]
@@ -489,12 +497,17 @@ def write_status(
             "products_from": None,
             "identity_changes": 0,
             "hint": None,
+            "complete": False,
+            "finish_reason": None,
+            "suggested_platform": None,
+            "robots_unreachable": [],
         }
         for u in skipped_urls or []
     ]
     data = {
         "items_scraped": sum(s.items for s in stores),
         "items_written": items_written,
+        "data_file": data_file,
         "urls": entries,
         "finish_reason": finish_reason,
         "duration_seconds": round(duration, 1),

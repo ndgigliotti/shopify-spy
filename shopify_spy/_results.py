@@ -106,6 +106,9 @@ class StoreResult:
     errors: list[str] = field(default_factory=list)
     duration: float = 0.0
     via_proxy: bool = False  # requests went through a proxy (proxy= or the environment)
+    # Origins whose robots.txt couldn't be fetched (no answer, or a 5xx or 429 with no
+    # rules in its body), so their rules weren't applied
+    robots_unreachable: list[str] = field(default_factory=list)
 
     @property
     def failed(self) -> bool:

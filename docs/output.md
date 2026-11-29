@@ -15,7 +15,9 @@ output/
       <image files>
 ```
 
-File names start with the platform and a UTC timestamp. `data/` holds the items, `status/` holds a [status file](troubleshooting.md#the-status-file) for each run, and `images/` holds the downloads from `--images`. `--peek` writes none of these.
+File names start with the platform and a UTC timestamp. When another run started in the same second already took that name, in this output directory or in the log directory, the name gets `-2` (then `-3`, and so on) after the timestamp. The name is reserved in the log directory, which the runs of one user share, so two runs that share an output directory but not a log directory (another user, or another `XDG_STATE_HOME`) can still pick the same name if they start together. `data/` holds the items, `status/` holds a [status file](troubleshooting.md#the-status-file) for each run, and `images/` holds the downloads from `--images`; it is only created with `--images`, so with images off a file of that name doesn't stop a run. `--peek` writes none of these.
+
+At the end of a run, the summary prints the exact paths of the data file (when one was written), the status file and the log file, as `Data: ...`, `Status: ...` and `Log: ...`. `--quiet` leaves them out of a successful run; the status file's `data_file` and `log_file` hold the same paths.
 
 XML files declare `UTF-8`. Characters XML 1.0 can't hold, such as control characters other than tab and newlines, become U+FFFD (`�`) there; the other formats keep them.
 

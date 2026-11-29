@@ -158,6 +158,75 @@ async def test_robots_not_counted_in_store_stats():
     assert session.stats.by_status == {200: 1}
 
 
+def unreachable_warnings(caplog):
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING" and "couldn't be fetched" in r.getMessage()
+    ]
+
+
+@pytest.mark.parametrize(
+    ("robots", "reason"),
+    [
+        (FetchConnectionError("refused"), "refused"),
+        (Seq([(503, "<html>down</html>")]), "HTTP 503"),
+        (Seq([(429, "<html>slow down</html>")]), "HTTP 429"),
+    ],
+)
+async def test_robots_that_fails_for_good_is_recorded_once_and_allows(robots, reason, caplog):
+    session, fetcher = make_session(
+        {f"{STORE}/robots.txt": robots, f"{STORE}/a": (200, "ok"), f"{STORE}/b": (200, "ok")}
+    )
+    assert (await get(session, f"{STORE}/a")).status == 200
+    assert (await get(session, f"{STORE}/b")).status == 200
+    assert fetcher.count(f"{STORE}/robots.txt") == 3  # retried, then given up
+    assert session.stats.robots_unreachable == {STORE}
+    [warning] = unreachable_warnings(caplog)
+    assert warning.startswith(f"robots.txt for {STORE} couldn't be fetched (")
+    assert reason in warning
+    assert warning.endswith("; its rules weren't applied")
+
+
+async def test_robots_redirect_to_a_refused_destination_is_recorded(caplog):
+    session, _ = make_session(
+        {
+            f"{PUBLIC_STORE}/robots.txt": (302, "", {"Location": METADATA}),
+            f"{PUBLIC_STORE}/p": (200, "ok"),
+        }
+    )
+    assert (await get(session, f"{PUBLIC_STORE}/p")).status == 200
+    assert session.stats.robots_unreachable == {PUBLIC_STORE}
+    [warning] = unreachable_warnings(caplog)
+    assert "refused" in warning
+
+
+async def test_robots_5xx_with_rules_in_its_body_is_applied_not_recorded(caplog):
+    session, _ = make_session({f"{STORE}/robots.txt": (503, "User-agent: *\nDisallow: /\n")})
+    assert await get(session, f"{STORE}/p") is None
+    assert session.stats.robots_unreachable == set()
+    assert unreachable_warnings(caplog) == []
+
+
+async def test_robots_404_is_missing_not_unreachable(caplog):
+    session, _ = make_session({f"{STORE}/robots.txt": (404, "<html>nope</html>")})
+    await get(session, f"{STORE}/p")
+    assert session.stats.robots_unreachable == set()
+    assert unreachable_warnings(caplog) == []
+
+
+async def test_robots_unreachable_not_recorded_when_ignored(caplog):
+    session, _ = make_session(
+        {f"{STORE}/robots.txt": FetchConnectionError("refused"), f"{STORE}/p": (200, "ok")},
+        robots=False,
+    )
+    await get(session, f"{STORE}/p")
+    # The generic adapter still reads robots.txt for its Sitemap: lines
+    await session.registry.robots(f"{STORE}/p", session)
+    assert session.stats.robots_unreachable == set()
+    assert unreachable_warnings(caplog) == []
+
+
 async def test_robots_keyed_by_origin_including_port():
     session, fetcher = make_session(
         {

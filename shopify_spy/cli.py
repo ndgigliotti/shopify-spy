@@ -12,11 +12,10 @@ import time
 from collections.abc import Callable, Container
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, NoReturn
 
 import platformdirs
 import typer
-from pydantic import ValidationError
 from rich.console import Console
 from rich.markup import escape
 from typer.core import MarkupMode, TyperCommand, TyperGroup
@@ -24,11 +23,14 @@ from typer.core import MarkupMode, TyperCommand, TyperGroup
 from shopify_spy._api import DOCS_URL, AsyncScrapeRun, scrape_async
 from shopify_spy._config import (
     Config,
+    ConfigError,
     OutputFormat,
     OutputSchema,
     Platform,
     create_default_config,
-    load_config,
+    find_config_file,
+    read_config_file,
+    validate_config,
 )
 from shopify_spy._export import (
     EXTENSIONS,
@@ -49,7 +51,13 @@ from shopify_spy._fetch import (
 )
 from shopify_spy._flatten import default_columns
 from shopify_spy._results import _PLATFORM_NAMES, RunResult, StoreResult, StoreStatus
-from shopify_spy._utils import blank_to_none, normalize_url, read_url_file, split_valid_urls
+from shopify_spy._utils import (
+    blank_to_none,
+    is_valid_url,
+    normalize_url,
+    read_url_file,
+    split_valid_urls,
+)
 from shopify_spy._xlsx import require_xlsxwriter
 
 if TYPE_CHECKING:
@@ -198,13 +206,16 @@ SCRAPE_EPILOG = "\n\n".join(
         f"store's status and item count) to <output>/status/, and images to {_IMAGES_DIR}. "
         "--peek writes nothing.",
         "Exit status: 0 when any store produced items (failed stores are listed); 1 when "
-        "none did, the output couldn't be written, or the input was invalid (no or "
-        "invalid URLs, a bad --proxy or --impersonate, --verbose with --quiet, a missing "
-        "excel extra, --impersonate with --user-agent); 2 "
-        "for a usage error such as an unknown option.",
+        "none did, the output couldn't be written, or the input was invalid (no URLs or "
+        "no valid --url-file lines, a bad --proxy or --impersonate, an invalid config "
+        "file, --verbose with --quiet, a missing excel extra, --impersonate with "
+        "--user-agent); 2 for a usage error: an unknown option, an option value out of "
+        "range such as --limit 0, a malformed URL argument, or a --url-file that can't "
+        "be read or isn't UTF-8.",
         "Config: without --config, ./shopify-spy.yaml or else "
         "~/.config/shopify-spy/config.yaml is read if it exists, and its values replace "
-        "the defaults shown above.",
+        "the defaults shown above; options replace the file's values before they are "
+        "checked.",
         LIBRARY_EPILOG,
         DOCS_EPILOG,
     ]
@@ -497,26 +508,27 @@ def scrape(
     quiet: Annotated[
         bool,
         typer.Option(
-            "--quiet", "-q", help="Show only warnings and errors.", rich_help_panel=RUN_PANEL
+            "--quiet",
+            "-q",
+            help="Show only warnings and errors; a successful run prints nothing.",
+            rich_help_panel=RUN_PANEL,
         ),
     ] = False,
 ) -> None:
     """Scrape products and collections from Shopify, WooCommerce, Magento, BigCommerce
     and other stores."""
-    try:
-        config = load_config(config_path)
-    except ValidationError as exc:
-        err_console.print(f"[red]Error: Invalid config file: {escape(str(exc))}[/red]")
-        raise typer.Exit(1) from None
+    config_file = find_config_file(config_path)
+    data = {} if config_file is None else _read_config(config_file)
 
-    # Checked before the overrides so a bad --proxy is a clean error, not a
-    # ValidationError traceback from Config()
+    # Checked before the merge so a bad --proxy is a clean error that hides the URL
     if proxy is not None:
         _exit_on_invalid(lambda: validate_proxy(proxy))
 
-    # Apply CLI overrides
-    config = apply_cli_overrides(
-        config,
+    # Defaults -> config file -> command line, validated once after merging, so an
+    # option overrides an invalid file value; --peek prints one item in total and
+    # downloads no images
+    data, cli_locs = apply_cli_overrides(
+        data,
         platform=platform,
         products=products,
         collections=collections,
@@ -537,14 +549,12 @@ def scrape(
         insecure=insecure,
         max_stores=max_stores,
         proxy=proxy,
+        peek=peek,
     )
+    config = _validated(data, cli_locs)
 
-    # --peek prints one item in total, logs quietly and downloads no images
-    if peek:
-        scrape_update = {"limit": 1, "images": False}
-        config = config.model_copy(
-            update={"scrape": config.scrape.model_copy(update=scrape_update)}
-        )
+    # --peek logs quietly, unless --verbose asks for debug logs on stderr
+    if peek and not verbose:
         quiet = True
 
     # Validate flag combinations
@@ -552,39 +562,87 @@ def scrape(
         err_console.print("[red]Error: Cannot use both --verbose and --quiet[/red]")
         raise typer.Exit(1)
     _exit_on_invalid(lambda: _check_options(config, peek))
+    _warn_shopify_only(config, products=products, collections=collections)
+    valid_urls, invalid_urls = _store_urls(urls, url_file)
+    run_scrape(
+        valid_urls, config, peek=peek, verbose=verbose, quiet=quiet, skipped_urls=invalid_urls
+    )
 
-    # Warn about Shopify-only flags used with another platform
-    if config.scrape.platform != Platform.shopify:
-        name = _PLATFORM_NAMES[config.scrape.platform.value]
-        if collections is True:
-            err_console.print(
-                f"[yellow]Warning: --collections has no effect with {name} "
-                "(collections are not supported).[/yellow]"
-            )
-        if products is False:
-            err_console.print(
-                f"[yellow]Warning: --no-products has no effect with {name} "
-                f"({name} always scrapes products).[/yellow]"
-            )
 
-    # Get URLs
+def _read_config(path: Path) -> Any:
+    """The config file's parsed YAML, or print why it can't be read and exit 1."""
+    import yaml
+
+    try:
+        return read_config_file(path)
+    except yaml.YAMLError as exc:
+        # The parser's message spans lines; it already names the file and position
+        reason = " ".join(str(exc).split())
+    except UnicodeDecodeError as exc:
+        reason = f"{path} is not UTF-8 text ({exc.reason} at byte {exc.start})"
+    except OSError as exc:
+        reason = f"could not read {path}: {exc.strerror or exc}"
+    _fail(f"Invalid config file: {reason}", 1)
+
+
+def _validated(data: Any, cli_locs: dict[tuple[str, str], str]) -> Config:
+    """The merged config, or exit: 2 for an invalid option value, 1 for the file's."""
+    try:
+        return validate_config(data, cli_locs)
+    except ConfigError as exc:
+        for line in exc.cli_errors:
+            err_console.print(f"[red]Error: {escape(line)}[/red]", soft_wrap=True)
+        if exc.file_error is not None:
+            err_console.print(
+                f"[red]Error: Invalid config file: {escape(str(exc.file_error))}[/red]"
+            )
+        raise typer.Exit(2 if exc.cli_errors else 1) from None
+
+
+def _warn_shopify_only(config: Config, *, products: bool | None, collections: bool | None) -> None:
+    """Warn about Shopify-only flags used with another platform."""
+    if config.scrape.platform == Platform.shopify:
+        return
+    name = _PLATFORM_NAMES[config.scrape.platform.value]
+    if collections is True:
+        err_console.print(
+            f"[yellow]Warning: --collections has no effect with {name} "
+            "(collections are not supported).[/yellow]"
+        )
+    if products is False:
+        err_console.print(
+            f"[yellow]Warning: --no-products has no effect with {name} "
+            f"({name} always scrapes products).[/yellow]"
+        )
+
+
+def _store_urls(urls: list[str] | None, url_file: Path | None) -> tuple[list[str], list[str]]:
+    """The valid store URLs to scrape and the skipped --url-file lines, or exit."""
+    # A malformed URL argument is a typo to fix; a long --url-file may hold a bad line
+    for u in _url_args(urls):
+        if not is_valid_url(u):
+            _fail(f"Invalid store URL: {u}", 2)
+
     all_urls = get_urls(urls, url_file)
     if not all_urls:
         err_console.print("[red]Error: No URLs provided.[/red]")
         err_console.print("Provide a URL argument, --url-file, or run interactively.")
         raise typer.Exit(1)
 
-    # Skip malformed URLs and record them in the status file
+    # Skip malformed --url-file lines and record them in the status file
     valid_urls, invalid_urls = split_valid_urls(all_urls)
     for u in invalid_urls:
         err_console.print(f"[yellow]Warning: Skipping invalid URL: {escape(u)}[/yellow]")
     if not valid_urls:
         err_console.print("[red]Error: No valid URLs provided.[/red]")
         raise typer.Exit(1)
+    return valid_urls, invalid_urls
 
-    run_scrape(
-        valid_urls, config, peek=peek, verbose=verbose, quiet=quiet, skipped_urls=invalid_urls
-    )
+
+def _fail(message: str, code: int) -> NoReturn:
+    """Print an error on one line and exit with ``code`` (2 for an input error)."""
+    err_console.print(f"[red]Error: {escape(message)}[/red]", soft_wrap=True)
+    raise typer.Exit(code)
 
 
 def _exit_on_invalid(check: Callable[[], object]) -> None:
@@ -644,12 +702,8 @@ def init(
     console.print(f"[green]Created config file: {escape(str(created))}[/green]")
 
 
-def _given(**values: Any) -> dict[str, Any]:
-    return {key: value for key, value in values.items() if value is not None}
-
-
 def apply_cli_overrides(
-    config: Config,
+    data: Any,
     *,
     platform: Platform | None,
     products: bool | None,
@@ -671,59 +725,105 @@ def apply_cli_overrides(
     proxy: str | None = None,
     min_delay: float | None = None,
     image_delay: float | None = None,
-) -> Config:
-    """Apply CLI argument overrides to config. ``None`` keeps the config value."""
+    peek: bool = False,
+) -> tuple[Any, dict[tuple[str, str], str]]:
+    """Merge CLI options into the config file's raw data. ``None`` keeps the file's
+    value.
+
+    Returns the merged data and the option that set each ``(section, key)``, for
+    ``validate_config`` to report errors against. Data whose top level or section
+    isn't a mapping is left as it is there, for validation to reject as the file's.
+    """
+    if not isinstance(data, dict):
+        return data, {}
     user_agent = blank_to_none(user_agent)
-    scrape_dict = config.scrape.model_dump() | _given(
-        platform=platform,
-        products=products,
-        collections=collections,
-        images=images,
-        limit=limit,
-        bail=bail,
-    )
-    output_dict = config.output.model_dump() | _given(dir=output, format=format, schema_=schema)
-    if schema is None and format in UNIFIED_ONLY_FORMATS and output_dict["schema_"] == "native":
-        # A config's native schema (meant for JSONL, say) doesn't block -F csv
-        output_dict["schema_"] = None
-    network_dict = config.network.model_dump() | _given(
-        concurrent_requests=concurrent,
-        max_concurrent_stores=max_stores,
-        user_agent=user_agent,
-        proxy=proxy,
-        impersonate=impersonate,
-        rotate=rotate,
-    )
+    given = [
+        ("scrape", "platform", "--platform", platform),
+        ("scrape", "products", "--products", products),
+        ("scrape", "collections", "--collections", collections),
+        ("scrape", "images", "--images", images),
+        ("scrape", "limit", "--limit", limit),
+        ("scrape", "bail", "--bail", bail),
+        ("output", "dir", "--output", output),
+        ("output", "format", "--format", format),
+        ("output", "schema", "--schema", schema),
+        ("network", "concurrent_requests", "--concurrent", concurrent),
+        ("network", "max_concurrent_stores", "--max-stores", max_stores),
+        ("network", "user_agent", "--user-agent", user_agent),
+        ("network", "proxy", "--proxy", proxy),
+        ("network", "impersonate", "--impersonate", impersonate),
+        ("network", "rotate", "--rotate", rotate),
+        ("network", "respect_robots_txt", "--ignore-robots", False if ignore_robots else None),
+        ("network", "verify_tls", "--insecure", False if insecure else None),
+        ("throttle", "enabled", "--throttle", throttle),
+        ("throttle", "min_delay", "--min-delay", min_delay),
+        ("throttle", "image_delay", "--image-delay", image_delay),
+    ]
+    sets = [entry for entry in given if entry[3] is not None]
     # The two pick the transport, so one given here replaces the config file's other
     if user_agent is not None and impersonate is None:
-        network_dict["impersonate"] = None
+        sets.append(("network", "impersonate", "--user-agent", None))
     if impersonate is not None and user_agent is None:
-        network_dict["user_agent"] = None
-    if ignore_robots:
-        network_dict["respect_robots_txt"] = False
-    if insecure:
-        network_dict["verify_tls"] = False
-    throttle_dict = config.throttle.model_dump() | _given(
-        enabled=throttle, min_delay=min_delay, image_delay=image_delay
-    )
+        sets.append(("network", "user_agent", "--impersonate", None))
+    if peek:
+        sets += [("scrape", "limit", "--peek", 1), ("scrape", "images", "--peek", False)]
+    merged, options = _merge_options(data, sets)
+    _settle_schema(merged, schema, format)
+    return merged, options
 
-    return Config(
-        scrape=scrape_dict,
-        output=output_dict,
-        network=network_dict,
-        throttle=throttle_dict,
-    )
+
+def _merge_options(
+    data: dict[str, Any], sets: list[tuple[str, str, str, Any]]
+) -> tuple[dict[str, Any], dict[tuple[str, str], str]]:
+    """Set each ``(section, key, option, value)`` in a copy of ``data``, skipping a
+    section that isn't a mapping; return it and the option that set each key."""
+    merged = dict(data)
+    options: dict[tuple[str, str], str] = {}
+    for section, key, option, value in sets:
+        current = merged.get(section, {})
+        if isinstance(current, dict):
+            merged[section] = {**current, key: value}
+            options[section, key] = option
+    return merged, options
+
+
+def _settle_schema(
+    data: dict[str, Any], schema: OutputSchema | None, format: OutputFormat | None
+) -> None:
+    """Drop the file's schema where the options replace or rule it out."""
+    if schema is None and format in UNIFIED_ONLY_FORMATS:
+        _drop_native_schema(data)
+    elif schema is not None and isinstance(out := data.get("output"), dict):
+        # The file may name the field schema_; --schema replaces it, set as schema
+        data["output"] = {k: v for k, v in out.items() if k != "schema_"}
+
+
+def _drop_native_schema(data: dict[str, Any]) -> None:
+    """Drop a config's native schema (meant for JSONL, say) so it doesn't block -F csv."""
+    out = data.get("output")
+    if isinstance(out, dict):
+        data["output"] = {
+            k: v for k, v in out.items() if not (k in ("schema", "schema_") and v == "native")
+        }
+
+
+def _url_args(urls: list[str] | None) -> list[str]:
+    """URL arguments, stripped; blank ones (e.g. an empty shell variable) dropped."""
+    return [u.strip() for u in urls or [] if u.strip()]
 
 
 def get_urls(urls: list[str] | None, url_file: Path | None) -> list[str]:
-    """Get URLs from arguments or file, with interactive fallback."""
-    # Blank arguments (e.g. an empty shell variable) fall through to --url-file
-    args = [u.strip() for u in urls or [] if u.strip()]
+    """URL arguments followed by --url-file's URLs, with an interactive fallback."""
+    args = _url_args(urls)
+    if url_file:
+        try:
+            return args + read_url_file(url_file)
+        except UnicodeDecodeError as exc:
+            _fail(f"--url-file {url_file} is not UTF-8 text ({exc.reason} at byte {exc.start})", 2)
+        except OSError as exc:
+            _fail(f"Could not read --url-file {url_file}: {exc.strerror or exc}", 2)
     if args:
         return args
-
-    if url_file:
-        return read_url_file(url_file)
 
     # Interactive prompt if stdin is a TTY
     if sys.stdin.isatty():
@@ -784,38 +884,20 @@ def run_scrape(
 
     skipped_urls are invalid inputs the caller dropped; they are recorded in the status file.
     """
-    timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H-%M-%S+00-00")
-    name = f"{config.scrape.platform.value}_spider"
-
     output_dir = config.output.dir.expanduser().resolve()
     log_file: Path | None = None
+    status_file: Path | None = None
     writer: ItemWriter | None = None
     if not peek:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        (output_dir / config.output.images_subdir).mkdir(parents=True, exist_ok=True)
-        log_file = _log_dir() / f"{name}_{timestamp}.log"
-        ext = EXTENSIONS[config.output.format]
-        writer = ItemWriter(
-            output_dir / "data" / f"{name}_{timestamp}{ext}",
-            config.output.format,
-            schema=config.output.schema_,
-        )
+        writer, status_file, log_file = _prepare_files(config, output_dir)
 
     kwargs: dict[str, Any] = config.to_kwargs()
     kwargs["on_failure"] = "ignore"
     if FETCHER_FACTORY is not None:
         kwargs["fetcher_factory"] = FETCHER_FACTORY
 
-    if not peek:
-        console.print(f"[bold]Scraping {len(urls)} store(s)...[/bold]")
-        console.print(f"  Platform: {config.scrape.platform.value}")
-        if config.scrape.platform == Platform.shopify:
-            console.print(f"  Products: {config.scrape.products}")
-            console.print(f"  Collections: {config.scrape.collections}")
-        console.print(f"  Images: {config.scrape.images}")
-        console.print(f"  Format: {config.output.format}")
-        console.print(f"  Schema: {schema_for(config.output.format, config.output.schema_)}")
-        console.print(f"  Output: {escape(str(output_dir))}")
+    if not peek and not quiet:
+        _print_settings(len(urls), config, output_dir)
 
     saved = (logger.level, logger.propagate)
     handlers = _setup_logging(log_file, verbose, quiet)
@@ -842,55 +924,161 @@ def run_scrape(
         print("\r" + " " * 40 + "\r", end="", flush=True)
 
     stores = result.stores
-    total = result.total_items
-    multi = len(urls) > 1
-    failures = sum(s.status == StoreStatus.error for s in stores)
-
-    if not peek:
-        # A failed write stops the run early, like Ctrl-C
-        finish_reason = "shutdown" if forced or write_error else result.finish_reason
+    data_file: Path | None = None
+    if writer is not None:
+        assert status_file is not None
+        if writer.count or writer.path.exists():
+            data_file = writer.path
         write_status(
-            output_dir / "status" / f"{name}_{timestamp}_status.json",
+            status_file,
             stores,
-            finish_reason=finish_reason,
+            # A failed write stops the run early, like Ctrl-C
+            finish_reason="shutdown" if forced or write_error else result.finish_reason,
             duration=result.duration,
             log_file=str(log_file) if log_file else None,
             skipped_urls=skipped_urls,
             output_error=output_error,
             items_written=writer.count,
+            data_file=str(data_file) if data_file else None,
         )
+        if output_error is not None:
+            _exit_on_output_error(writer, output_error, close_error is None, log_file)
 
-    if output_error is not None:
-        assert writer is not None
-        err_console.print(
-            f"[red]Error: Could not write {escape(str(writer.path))}: {escape(output_error)}[/red]"
-        )
-        if close_error is None and writer.count:
-            err_console.print(f"  The {writer.count} item(s) written before it are kept.")
-        if log_file:
-            err_console.print(f"  Log: {escape(str(log_file))}")
-        raise typer.Exit(1)
-
-    if total > 0:
-        if not peek:
-            _print_done(total, stores, show_counter=show_counter, multi=multi, log_file=log_file)
-        if failures:
-            (err_console if peek else console).print(
-                f"[yellow]Warning: {failures} store(s) failed with an error.[/yellow]"
-            )
-        return
-
-    # Diagnose why nothing was scraped; --peek reserves stdout for JSONL
+    # --peek reserves stdout for JSONL
     out = err_console if peek else console
+    paths = _run_paths(data_file, status_file, log_file)
+    multi = len(urls) > 1
+    if result.total_items > 0:
+        if not peek:
+            _print_done(
+                result.total_items,
+                stores,
+                show_counter=show_counter,
+                multi=multi,
+                paths=paths,
+                quiet=quiet,
+            )
+        if failures := sum(s.status == StoreStatus.error for s in stores):
+            out.print(f"[yellow]Warning: {failures} store(s) failed with an error.[/yellow]")
+        for note in _robots_notes(stores):
+            out.print(f"[yellow]{note}[/yellow]")
+        return
+    _exit_on_zero_items(out, stores, config, multi=multi, paths=paths)
+
+
+def _prepare_files(config: Config, output_dir: Path) -> tuple[ItemWriter, Path, Path]:
+    """Create the output directories and reserve the run's file names; return the data
+    writer and the status and log file paths."""
+    _make_dir(output_dir)
+    if config.scrape.images:
+        _make_dir(output_dir / config.output.images_subdir)
+    timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H-%M-%S+00-00")
+    name = f"{config.scrape.platform.value}_spider"
+    ext = EXTENSIONS[config.output.format]
+    log_dir = _log_dir()
+    stem = _reserve_stem(f"{name}_{timestamp}", output_dir, ext, log_dir)
+    writer = ItemWriter(
+        output_dir / "data" / f"{stem}{ext}", config.output.format, schema=config.output.schema_
+    )
+    return writer, output_dir / "status" / f"{stem}_status.json", log_dir / f"{stem}.log"
+
+
+def _print_settings(stores: int, config: Config, output_dir: Path) -> None:
+    console.print(f"[bold]Scraping {stores} store(s)...[/bold]")
+    console.print(f"  Platform: {config.scrape.platform.value}")
+    if config.scrape.platform == Platform.shopify:
+        console.print(f"  Products: {config.scrape.products}")
+        console.print(f"  Collections: {config.scrape.collections}")
+    console.print(f"  Images: {config.scrape.images}")
+    console.print(f"  Format: {config.output.format}")
+    console.print(f"  Schema: {schema_for(config.output.format, config.output.schema_)}")
+    console.print(f"  Output: {escape(str(output_dir))}")
+
+
+def _exit_on_output_error(
+    writer: ItemWriter, output_error: str, closed: bool, log_file: Path | None
+) -> NoReturn:
+    """Report that the data file couldn't be written and exit 1."""
+    err_console.print(
+        f"[red]Error: Could not write {escape(str(writer.path))}: {escape(output_error)}[/red]",
+        soft_wrap=True,
+    )
+    if closed and writer.count:
+        err_console.print(f"  The {writer.count} item(s) written before it are kept.")
+    if log_file:
+        err_console.print(f"  Log: {escape(str(log_file))}", soft_wrap=True)
+    raise typer.Exit(1)
+
+
+def _exit_on_zero_items(
+    out: Console, stores: list[StoreResult], config: Config, *, multi: bool, paths: list[str]
+) -> NoReturn:
+    """Diagnose why nothing was scraped and exit 1."""
     out.print("[yellow]Warning: Scraped 0 items.[/yellow]")
     if multi:
         for s in stores:
             out.print(f"  {escape(_host(s.input_url))}: {_display_status(s)}")
     for hint in summary_hints(stores, config):
         out.print(f"  {hint}")
-    if log_file:
-        out.print(f"  Log: {escape(str(log_file))}")
+    for note in _robots_notes(stores):
+        out.print(f"  [yellow]{note}[/yellow]")
+    for line in paths:
+        out.print(f"  {line}", soft_wrap=True)
     raise typer.Exit(1)
+
+
+def _make_dir(path: Path) -> None:
+    """Create an output directory, or print why it can't be and exit 1."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        _fail(f"Could not create {path}: {e.strerror or e}", 1)
+
+
+def _reserve_stem(base: str, output_dir: Path, ext: str, log_dir: Path) -> str:
+    """The first of ``base``, ``base-2``, ``base-3``, ... whose data, status and log
+    files don't exist yet, reserved by creating its log file.
+
+    The log directory is shared by every run, so creating the log file exclusively
+    keeps two runs started in the same second from writing to the same files.
+    """
+    n = 0
+    while True:
+        n += 1
+        stem = base if n == 1 else f"{base}-{n}"
+        data = output_dir / "data" / f"{stem}{ext}"
+        status = output_dir / "status" / f"{stem}_status.json"
+        if data.exists() or status.exists():
+            continue
+        try:
+            with open(log_dir / f"{stem}.log", "x", encoding="utf-8"):
+                pass
+        except FileExistsError:
+            continue
+        return stem
+
+
+def _run_paths(
+    data_file: Path | None, status_file: Path | None, log_file: Path | None
+) -> list[str]:
+    """The summary's lines naming the run's files (none for --peek)."""
+    named = [("Data", data_file), ("Status", status_file), ("Log", log_file)]
+    return [f"{label}: {escape(str(path))}" for label, path in named if path is not None]
+
+
+def _robots_notes(stores: list[StoreResult]) -> list[str]:
+    """A note for each origin whose robots.txt couldn't be fetched, by store.
+
+    Left out for a store that got no response (or failed its TLS handshake): its
+    robots.txt fetch failed with the rest, and its hint already says so.
+    """
+    return [
+        f"{escape(_host(s.input_url))}: robots.txt couldn't be fetched for "
+        f"{escape(origin)}; its rules weren't applied"
+        for s in stores
+        if s.status not in (StoreStatus.no_response, StoreStatus.tls_error)
+        for origin in s.robots_unreachable
+    ]
 
 
 async def _scrape(
@@ -996,22 +1184,44 @@ def _host(url: str) -> str:
 
 
 def _print_done(
-    total: int, stores: list[StoreResult], *, show_counter: bool, multi: bool, log_file: Path | None
+    total: int,
+    stores: list[StoreResult],
+    *,
+    show_counter: bool,
+    multi: bool,
+    paths: list[str],
+    quiet: bool = False,
 ) -> None:
-    """The end-of-run summary of a run that scraped items."""
+    """The end-of-run summary of a run that scraped items; with ``quiet``, only its
+    warnings."""
+    if quiet:
+        _print_store_warnings(console, stores)
+        return
     if show_counter:
         console.print("[green]Done![/green]")
     else:
         console.print(f"[green]Done! Scraped {total} item(s).[/green]")
     if not multi and stores and stores[0].products_from:
         console.print(f"  Products came from {escape(stores[0].products_from)}.")
-    if log_file:
-        console.print(f"  Log: {escape(str(log_file))}")
+    for line in paths:
+        console.print(f"  {line}", soft_wrap=True)
     if multi:
         for s in stores:
             console.print(f"  {escape(_host(s.input_url))}: {_display_status(s)}")
     for hint in _store_hints(stores):
         console.print(f"  {hint}")
+
+
+def _print_store_warnings(out: Console, stores: list[StoreResult]) -> None:
+    """--quiet's part of the summary: each store that failed or produced nothing, and
+    the stores' hints."""
+    for s in stores:
+        if s.failed or s.items == 0:
+            out.print(
+                f"[yellow]Warning: {escape(_host(s.input_url))}: {_display_status(s)}[/yellow]"
+            )
+    for hint in _store_hints(stores):
+        out.print(f"  {hint}")
 
 
 def _display_status(store: StoreResult) -> str:

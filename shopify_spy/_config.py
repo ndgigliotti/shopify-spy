@@ -5,6 +5,7 @@ with ``Config.to_kwargs()``.
 """
 
 import difflib
+from collections.abc import Mapping
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
@@ -185,15 +186,13 @@ throttle:
 """
 
 
-def load_config(config_path: Path | None = None) -> Config:
-    """Load configuration from YAML file.
+def find_config_file(config_path: Path | None = None) -> Path | None:
+    """The config file to read, or None if there is none.
 
     Search order:
     1. Explicit path (if provided)
     2. ./shopify-spy.yaml
     3. ~/.config/shopify-spy/config.yaml
-
-    Returns default config if no file found.
     """
     paths_to_check: list[Path] = []
 
@@ -204,9 +203,41 @@ def load_config(config_path: Path | None = None) -> Config:
     for path in paths_to_check:
         resolved = path.expanduser().resolve()
         if resolved.exists():
-            return load_config_from_file(resolved)
+            return resolved
+    return None
 
-    return Config()
+
+def read_config_file(path: Path) -> Any:
+    """The parsed YAML value of a config file ({} for an empty file).
+
+    Usually a mapping; a list or scalar is returned as it is, for ``validate_config``
+    to reject.
+    """
+    import yaml
+
+    # utf-8-sig also accepts the byte-order mark Windows editors may add
+    with open(path, encoding="utf-8-sig") as f:
+        data = yaml.safe_load(f)
+    return {} if data is None else data
+
+
+class ConfigError(Exception):
+    """Validation errors split by origin: ``cli_errors`` are readable lines for values
+    the command line set, ``file_error`` holds the rest (None if there are none)."""
+
+    def __init__(self, cli_errors: list[str], file_error: ValidationError | None) -> None:
+        super().__init__("\n".join([*cli_errors, *([str(file_error)] if file_error else [])]))
+        self.cli_errors = cli_errors
+        self.file_error = file_error
+
+
+def load_config(config_path: Path | None = None) -> Config:
+    """Load configuration from the first config file found (see ``find_config_file``).
+
+    Returns default config if no file found.
+    """
+    path = find_config_file(config_path)
+    return Config() if path is None else load_config_from_file(path)
 
 
 _PROXY_LOC = ("network", "proxy")
@@ -214,29 +245,42 @@ _PROXY_LOC = ("network", "proxy")
 
 def load_config_from_file(path: Path) -> Config:
     """Load and validate configuration from a specific file."""
-    import yaml
+    try:
+        return validate_config(read_config_file(path))
+    except ConfigError as exc:
+        assert exc.file_error is not None  # without CLI locs every error is the file's
+        raise exc.file_error from None
 
-    # utf-8-sig also accepts the byte-order mark Windows editors may add
-    with open(path, encoding="utf-8-sig") as f:
-        data = yaml.safe_load(f)
 
-    if data is None:
-        return Config()
+def validate_config(data: Any, cli_locs: Mapping[tuple[str, str], str] | None = None) -> Config:
+    """Validate merged config data; raise ConfigError on failure.
 
+    ``cli_locs`` maps each ``(section, key)`` the command line set to its option name
+    (``("scrape", "limit") -> "--limit"``); an error there is the command line's,
+    even if the file set that key too.
+    """
+    cli_locs = cli_locs or {}
     try:
         return Config.model_validate(data)
     except ValidationError as exc:
-        # network.proxy may hold credentials, so hide the input of any error at
-        # it or at a level that contains it (the whole file, or all of network)
-        line_errors = [
-            _unknown_key_error(error)
-            if error["type"] == "extra_forbidden"
-            else {**error, "input": "<hidden>"}
-            if _PROXY_LOC[: len(error["loc"])] == error["loc"]
-            else error
-            for error in exc.errors(include_url=False)
-        ]
-        raise ValidationError.from_exception_data(exc.title, line_errors) from None
+        cli_errors: list[str] = []
+        line_errors = []
+        for error in exc.errors(include_url=False):
+            option = cli_locs.get(tuple(map(str, error["loc"][:2])))
+            if option is not None:
+                cli_errors.append(f"Invalid value for {option}: {error['msg']}")
+            elif error["type"] == "extra_forbidden":
+                line_errors.append(_unknown_key_error(error))
+            # network.proxy may hold credentials, so hide the input of any error at
+            # it or at a level that contains it (the whole file, or all of network)
+            elif _PROXY_LOC[: len(error["loc"])] == error["loc"]:
+                line_errors.append({**error, "input": "<hidden>"})
+            else:
+                line_errors.append(error)
+        file_error = (
+            ValidationError.from_exception_data(exc.title, line_errors) if line_errors else None
+        )
+        raise ConfigError(cli_errors, file_error) from None
 
 
 def _unknown_key_error(error: Any) -> Any:
