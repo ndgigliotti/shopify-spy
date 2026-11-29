@@ -15,12 +15,14 @@ from shopify_spy._fetch import (
     FetchTimeout,
     FetchTLSError,
     FetchUndecodable,
+    Response,
     Seq,
 )
 from shopify_spy._policy import IdentityPool, RetryPolicy, ThrottleSettings, now
 from shopify_spy._results import StoreStatus, diagnose
 from shopify_spy._runner import _direct_resolver
 from shopify_spy._session import (
+    DETECT_PRODUCTS,
     IMAGE,
     MAX_REDIRECTS,
     MYSHOPIFY,
@@ -30,7 +32,9 @@ from shopify_spy._session import (
     RequestKind,
     ShutdownRequested,
     SingleFlight,
+    StoreContext,
     StoreSession,
+    StoreStats,
 )
 from shopify_spy._session import STORE as STORE_KIND
 from shopify_spy._woocommerce import VARIATIONS
@@ -1479,3 +1483,126 @@ async def test_store_requests_are_spaced_by_min_delay():
     await get(session, f"{STORE}/a")
     await get(session, f"{STORE}/b")
     assert now() - started >= 0.39
+
+
+# --- Per-request stats and prefetched responses -------------------------------------
+
+
+async def test_get_with_stats_routes_every_diagnosis_count_there():
+    session, fetcher = make_session(
+        {
+            f"{STORE}/robots.txt": (200, "User-agent: *\nDisallow: /private\n"),
+            f"{STORE}/a": (404, ""),
+            f"{STORE}/b": (429, ""),
+            f"{STORE}/c": FetchTLSError("bad cert"),
+            f"{STORE}/d": (200, "ok"),
+        },
+        retry=RetryPolicy(retries=0, backoff=False),
+    )
+    own = StoreStats()
+    assert await get(session, f"{STORE}/private", stats=own) is None
+    assert (await get(session, f"{STORE}/a", stats=own)).status == 404
+    assert (await get(session, f"{STORE}/b", stats=own)).status == 429
+    with pytest.raises(RequestFailed):
+        await get(session, f"{STORE}/c", stats=own)
+    assert (await get(session, f"{STORE}/d", stats=own)).status == 200
+    assert own.robots_disallowed == 1
+    assert own.responses == 3
+    assert own.by_status == {404: 1, 429: 1, 200: 1}
+    assert own.successes == 1
+    assert own.rate_limits == 1
+    assert own.transport_errors == {"FetchTLSError": 1}
+    assert own.tls_errors == 1
+    # The store keeps its requests; its diagnosis counts are untouched
+    assert session.stats.requests == len(fetcher.requests)
+    assert session.stats.responses == 0
+    assert session.stats.by_status == {}
+    assert session.stats.robots_disallowed == 0
+    assert session.stats.rate_limits == 0
+    assert session.stats.successes == 0
+
+
+def test_store_stats_add_adds_diagnosis_counts_only():
+    stats = StoreStats(requests=1, responses=1, successes=1, identity_changes=1)
+    stats.by_status[200] = 1
+    other = StoreStats(
+        requests=5,
+        responses=2,
+        successes=1,
+        robots_disallowed=1,
+        rate_limits=1,
+        tls_errors=1,
+        duplicates=3,
+        identity_changes=2,
+    )
+    other.by_status.update({200: 1, 429: 1})
+    other.transport_errors["FetchTLSError"] = 1
+    stats.add(other)
+    assert (stats.responses, stats.successes) == (3, 2)
+    assert stats.by_status == {200: 2, 429: 1}
+    assert (stats.robots_disallowed, stats.rate_limits, stats.tls_errors) == (1, 1, 1)
+    assert stats.transport_errors == {"FetchTLSError": 1}
+    assert (stats.requests, stats.duplicates, stats.identity_changes) == (1, 0, 1)
+
+
+@pytest.mark.parametrize(
+    ("status", "count", "success", "successes", "responses"),
+    [
+        (200, True, True, 1, 1),
+        (200, True, False, 0, 1),
+        (404, True, True, 0, 1),
+        (200, False, True, 0, 0),
+    ],
+)
+async def test_take_prefetched_counts_as_asked(status, count, success, successes, responses):
+    session, _ = make_session(robots=False)
+    ctx = StoreContext(session=session, url=STORE)
+    stats = StoreStats(responses=1)
+    stats.by_status[status] = 1
+    response = Response(f"{STORE}/x", status, {}, b"")
+    ctx.prefetch(f"{STORE}/x", response, stats)
+    assert ctx.take_prefetched(f"{STORE}/x", count=count, success=success) is response
+    assert session.stats.successes == successes
+    assert session.stats.responses == responses
+    # Taken once: a second consumer fetches for itself
+    assert ctx.take_prefetched(f"{STORE}/x", count=count) is None
+    assert session.stats.responses == responses
+
+
+async def test_probe_platform_does_nothing_under_detection():
+    session, fetcher = make_session({f"{STORE}/p": {"products": []}}, robots=False)
+    ctx = StoreContext(session=session, url=STORE)
+    ctx.detection = "detected"
+    await ctx.probe_platform("/p", lambda data: True, "shopify")
+    assert fetcher.requests == []
+    assert ctx.suggested_platform is None
+
+
+async def test_rotate_on_kind_switches_profile_on_429_only():
+    session, fetcher = make_session(
+        {
+            f"{STORE}/robots.txt": (404, ""),
+            f"{STORE}/p": Seq([(429, ""), (200, "ok")]),
+            f"{STORE}/q": Seq([(403, ""), (200, "ok")]),
+        },
+        identity=IdentityPool(profiles=PROFILES),
+    )
+    assert (await get(session, f"{STORE}/p", kind=DETECT_PRODUCTS)).status == 200
+    assert profiles_sent(fetcher, "/p") == ["chrome", "safari"]
+    # A 403 is final and keeps the profile
+    assert (await get(session, f"{STORE}/q", kind=DETECT_PRODUCTS)).status == 403
+    assert profiles_sent(fetcher, "/q") == ["safari"]
+    assert session.stats.identity_changes == 1
+
+
+@pytest.mark.parametrize("status", [403, 429])
+async def test_rotate_on_kind_leaves_its_robots_fetch_rotating(status):
+    session, fetcher = make_session(
+        {
+            f"{STORE}/robots.txt": Seq([(status, ""), (200, "")]),
+            f"{STORE}/p": (200, "ok"),
+        },
+        identity=IdentityPool(profiles=PROFILES),
+    )
+    assert (await get(session, f"{STORE}/p", kind=DETECT_PRODUCTS)).status == 200
+    assert profiles_sent(fetcher) == ["chrome", "safari", "safari"]

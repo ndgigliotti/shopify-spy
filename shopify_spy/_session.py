@@ -79,6 +79,13 @@ class RequestKind:
     slot: str | None = None
     # Spaced by the throttle's image_delay instead of min_delay
     image: bool = False
+    # The statuses that may switch the profile, narrowing the retry policy's (None
+    # keeps all of them); a 403 left out is final, as with rotate=False
+    rotate_on: frozenset[int] | None = None
+
+    def may_rotate_on(self, status: int) -> bool:
+        """Whether this kind may switch the browser profile on ``status``."""
+        return self.rotate and (self.rotate_on is None or status in self.rotate_on)
 
 
 STORE = RequestKind("store")
@@ -96,6 +103,17 @@ FALLBACK = RequestKind("fallback", counted=False)
 # hosts belong to Shopify, not the store: one run-wide slot keeps a run over many
 # stores from bursting at them, and a refusal there doesn't change the store's identity
 MYSHOPIFY = RequestKind("myshopify", counted=False, rotate=False, slot="*.myshopify.com")
+# Platform detection (_detect.py). Its own counts decide whether they join the store's
+# diagnosis, and a 2xx isn't a success: a catch-all 200 page on a non-Shopify store
+# must not turn the chosen adapter's failure into ``empty``. Not deduped, so adapters
+# can request the URLs again. The /products.json probe switches profile on a 429
+# (#62) but not a 403, which a WAF path rule on a non-Shopify store may send and which
+# would use up the store's one switch
+DETECT_PRODUCTS = RequestKind("detect", dedupe=False, success=False, rotate_on=frozenset({429}))
+DETECT_HOMEPAGE = RequestKind("detect", dedupe=False, success=False)
+# Optional endpoint checks, like PROBE, that never switch the profile before the
+# chosen adapter starts
+DETECT_PROBE = RequestKind("detect-probe", counted=False, dedupe=False, rotate=False)
 
 
 class RequestFailed(Exception):
@@ -307,6 +325,16 @@ class StoreStats:
     # Origins whose robots.txt couldn't be fetched, so their rules weren't applied
     robots_unreachable: set[str] = field(default_factory=set)
 
+    def add(self, other: StoreStats) -> None:
+        """Add ``other``'s diagnosis counts (not its requests or profile switches)."""
+        self.responses += other.responses
+        self.successes += other.successes
+        self.by_status.update(other.by_status)
+        self.robots_disallowed += other.robots_disallowed
+        self.rate_limits += other.rate_limits
+        self.transport_errors.update(other.transport_errors)
+        self.tls_errors += other.tls_errors
+
 
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -332,16 +360,48 @@ class StoreContext:
     products_from: str | None = None  # the host bulk products came from, if not the store's
     # robots.txt disallowed the platform's query URL but not its path (Magento's GraphQL)
     query_disallowed: bool = False
+    # With platform "auto": "detected", "not_detected" (read as generic) or "failed"
+    # (no verdict); None when the platform was given
+    detection: str | None = None
+    platform: str | None = None  # the adapter that ran, set by the runner
+    # Detection responses an adapter can reuse, with their request's counts
+    _prefetched: dict[str, tuple[Response, StoreStats]] = field(
+        default_factory=dict, init=False, repr=False
+    )
 
     @property
     def items_left(self) -> int | None:
         """Items still to emit before the item limit; None without a limit."""
         return None if self.item_limit is None else self.item_limit - self.items
 
+    def prefetch(self, url: str, response: Response, stats: StoreStats) -> None:
+        """Keep a response for an adapter that would request ``url`` itself."""
+        self._prefetched[url] = (response, stats)
+
+    def take_prefetched(self, url: str, *, count: bool, success: bool = False) -> Response | None:
+        """Pop the response prefetched for ``url``, or None.
+
+        With ``count``, its request's counts join the store's, as the consumer's own
+        request would have counted, and with ``success`` a 2xx counts as one.
+        """
+        entry = self._prefetched.pop(url, None)
+        if entry is None:
+            return None
+        response, stats = entry
+        if count:
+            self.session.stats.add(stats)
+            self.session.stats.successes += success and response.ok
+        return response
+
     async def probe_platform(
         self, path: str, looks_right: Callable[[Any], bool], platform: str
     ) -> None:
-        """Suggest ``platform`` if ``path`` answers 200 with JSON that ``looks_right``."""
+        """Suggest ``platform`` if ``path`` answers 200 with JSON that ``looks_right``.
+
+        Does nothing when the platform was detected: detection already chose.
+        """
+        if self.detection is not None:
+            return
         try:
             response = await self.session.get(f"{self.url}{path}", kind=PROBE)
         except RequestFailed:
@@ -391,18 +451,20 @@ class StoreSession:
         *,
         kind: RequestKind = STORE,
         follow_redirects: bool = True,
+        stats: StoreStats | None = None,
     ) -> Response | None:
         """Fetch a URL; return None if it was skipped (duplicate or robots.txt).
 
         Non-2xx responses are returned once retries are exhausted. Raises
         RequestFailed if no response could be obtained or redirects loop, and
         ShutdownRequested instead of starting a request after a graceful shutdown
-        was requested.
+        was requested. With ``stats``, the request's diagnosis counts go there
+        instead of the store's (requests and profile switches stay the store's).
         """
         if kind.dedupe and self._is_duplicate(url):
             return None
         for _ in range(MAX_REDIRECTS + 1):
-            response = await self._fetch_with_retries(url, kind)
+            response = await self._fetch_with_retries(url, kind, stats=stats)
             if response is None:
                 return None
             if not (follow_redirects and response.status in REDIRECT_STATUSES):
@@ -463,14 +525,14 @@ class StoreSession:
             logger.warning("Refused request to %s: %s", url, reason)
             raise RequestFailed(url, f"refused: {reason}")
 
-    async def _allowed(self, url: str, kind: RequestKind) -> bool:
+    async def _allowed(self, url: str, kind: RequestKind, stats: StoreStats) -> bool:
         if not kind.check_robots or not self.registry.respect_robots_txt:
             return True
         rules = await self.registry.robots(url, self, kind)
         if rules.allowed(url, *self.robots_agents):
             return True
         if kind.counted:
-            self.stats.robots_disallowed += 1
+            stats.robots_disallowed += 1
         logger.info("Forbidden by robots.txt: %s", url)
         return False
 
@@ -533,20 +595,22 @@ class StoreSession:
         delay = self.retry.delay(attempt, retry_after, cap, rate_limited)
         return delay, self._excuse_from_bail(delay) if excused else None
 
-    def _count_response(self, response: Response, kind: RequestKind) -> None:
+    @staticmethod
+    def _count_response(response: Response, kind: RequestKind, stats: StoreStats) -> None:
         if kind.counted:
-            self.stats.responses += 1
-            self.stats.by_status[response.status] += 1
-            self.stats.successes += response.ok and kind.success
+            stats.responses += 1
+            stats.by_status[response.status] += 1
+            stats.successes += response.ok and kind.success
 
-    def _count_error(self, error: FetchError, kind: RequestKind) -> None:
+    @staticmethod
+    def _count_error(error: FetchError, kind: RequestKind, stats: StoreStats) -> None:
         if kind.counted:
-            self.stats.transport_errors[type(error).__name__] += 1
-            self.stats.tls_errors += isinstance(error, FetchTLSError)
+            stats.transport_errors[type(error).__name__] += 1
+            stats.tls_errors += isinstance(error, FetchTLSError)
             # Counted like a plain-HTTP proxy's 407 response, which diagnose() and
             # StoreResult.hint already explain
             if isinstance(error, FetchProxyAuthError):
-                self.stats.by_status[407] += 1
+                stats.by_status[407] += 1
 
     def _ends_request(
         self,
@@ -588,14 +652,14 @@ class StoreSession:
             )
         return True
 
-    async def _cleared(self, url: str, kind: RequestKind) -> bool:
+    async def _cleared(self, url: str, kind: RequestKind, stats: StoreStats) -> bool:
         """Whether the request may be sent; False if robots.txt disallows it."""
         # Before the address lookup, which can wait up to request_timeout
         if self.registry.shutdown.is_set():
             raise ShutdownRequested
         # Before robots.txt, so a refused host isn't sent that request either
         await self._check_destination(url)
-        return await self._allowed(url, kind)
+        return await self._allowed(url, kind, stats)
 
     def _note_identity(
         self, url: str, kind: RequestKind, sent: Identity, status: int, challenge: bool
@@ -605,7 +669,7 @@ class StoreSession:
         if status < 400 or status == 404:
             self.identity.answered(sent)
             return False
-        if not kind.rotate or challenge or status not in self.retry.rotate_on:
+        if challenge or not kind.may_rotate_on(status) or status not in self.retry.rotate_on:
             return False
         self.registry.refused_identities(url, kind.slot).add(sent.name)
         self.identity.refused(sent)
@@ -632,8 +696,10 @@ class StoreSession:
         method: str = "GET",
         body: bytes | None = None,
         headers: Mapping[str, str] | None = None,
+        stats: StoreStats | None = None,
     ) -> Response | None:
-        if not await self._cleared(url, kind):
+        stats = self.stats if stats is None else stats
+        if not await self._cleared(url, kind, stats):
             return None
         slot = self.registry.slot(url, kind.slot)
         # Whether a 429 is this request's last word: retries used up, or a shutdown (or
@@ -665,7 +731,7 @@ class StoreSession:
                         error = exc
                 if response is not None:
                     slot.adjust(response.latency, response.status, sent_at)
-                    self._count_response(response, kind)
+                    self._count_response(response, kind, stats)
                     limited = response.status == 429
                     logger.debug(
                         "%s %s -> %d in %.2fs (attempt %d, %s)",
@@ -679,9 +745,9 @@ class StoreSession:
                     retry_after = parse_retry_after(response.headers.get("retry-after"))
                     rate_limited = response.status in RATE_LIMIT_STATUSES
                     challenge = is_challenge(response)
-                    # Whatever the transport rotates on, a 403 to such a kind is final,
-                    # and no retry gets past a challenge page
-                    refused = challenge or (not kind.rotate and response.status == 403)
+                    # Whatever the transport rotates on, a 403 to a kind that can't
+                    # rotate on it is final, and no retry gets past a challenge page
+                    refused = challenge or (response.status == 403 and not kind.may_rotate_on(403))
                     will_retry = not refused and self.retry.should_retry_status(
                         response.status, attempt
                     )
@@ -697,7 +763,7 @@ class StoreSession:
                     assert error is not None
                     limited = False
                     name = type(error).__name__
-                    self._count_error(error, kind)
+                    self._count_error(error, kind, stats)
                     logger.debug("Error fetching %s: %s", url, error)
                     # New proxy credentials won't arrive on a retry
                     retryable = not isinstance(
@@ -722,4 +788,4 @@ class StoreSession:
                 logger.info("Retrying %s (attempt %d, %s) in %.1fs", url, attempt, reason, delay)
                 await self._sleep_before_retry(delay, excused_until)
         finally:
-            self.stats.rate_limits += limited and kind.rate_limits
+            stats.rate_limits += limited and kind.rate_limits
