@@ -27,6 +27,7 @@ from shopify_spy._address import (
     non_public_reason,
 )
 from shopify_spy._fetch import (
+    FetchAddressMismatch,
     Fetcher,
     FetchError,
     FetchInvalidURL,
@@ -452,15 +453,21 @@ class StoreSession:
             self._store_is_private = is_private_host(hostname(url), resolved or [])
         return self._store_is_private
 
-    async def _check_destination(self, url: str) -> None:
-        """Raise RequestFailed for a non-public destination, unless the store is one."""
-        if await self._store_private():
-            return
+    async def _check_destination(self, url: str) -> tuple[str, ...] | None:
+        """The checked addresses to connect to (``Request.connect_to``); raise
+        RequestFailed for a non-public destination, unless the store is one.
+
+        A non-public store's hostnames are pinned too: the transport's DNS cache and
+        connection reuse are shared, so no request to a host may go unpinned.
+        """
+        exempt = await self._store_private()
         resolved = await self.registry.resolved(url, self.request_timeout)
-        reason = non_public_reason(hostname(url), resolved or [])
-        if reason is not None:
-            logger.warning("Refused request to %s: %s", url, reason)
-            raise RequestFailed(url, f"refused: {reason}")
+        if not exempt:
+            reason = non_public_reason(hostname(url), resolved or [])
+            if reason is not None:
+                logger.warning("Refused request to %s: %s", url, reason)
+                raise RequestFailed(url, f"refused: {reason}")
+        return None if resolved is None else tuple(str(ip) for ip in resolved)
 
     async def _allowed(self, url: str, kind: RequestKind) -> bool:
         if not kind.check_robots or not self.registry.respect_robots_txt:
@@ -583,14 +590,15 @@ class StoreSession:
             )
         return True
 
-    async def _cleared(self, url: str, kind: RequestKind) -> bool:
-        """Whether the request may be sent; False if robots.txt disallows it."""
+    async def _cleared(self, url: str, kind: RequestKind) -> tuple[bool, tuple[str, ...] | None]:
+        """Whether the request may be sent (False if robots.txt disallows it), and the
+        addresses to connect to."""
         # Before the address lookup, which can wait up to request_timeout
         if self.registry.shutdown.is_set():
             raise ShutdownRequested
         # Before robots.txt, so a refused host isn't sent that request either
-        await self._check_destination(url)
-        return await self._allowed(url, kind)
+        connect_to = await self._check_destination(url)
+        return await self._allowed(url, kind), connect_to
 
     def _note_identity(
         self, url: str, kind: RequestKind, sent: Identity, status: int, challenge: bool
@@ -628,7 +636,8 @@ class StoreSession:
         body: bytes | None = None,
         headers: Mapping[str, str] | None = None,
     ) -> Response | None:
-        if not await self._cleared(url, kind):
+        allowed, connect_to = await self._cleared(url, kind)
+        if not allowed:
             return None
         slot = self.registry.slot(url, kind.slot)
         # Whether a 429 is this request's last word: retries used up, or a shutdown (or
@@ -639,6 +648,10 @@ class StoreSession:
             while True:
                 if self.registry.shutdown.is_set():
                     raise ShutdownRequested
+                if attempt and connect_to == ():
+                    # The last lookup failed and isn't kept; outside the slots, since
+                    # a lookup can stall for request_timeout
+                    connect_to = await self._check_destination(url)
                 response: Response | None = None
                 error: FetchError | None = None
                 async with self._store_slots, slot.semaphore:
@@ -654,6 +667,7 @@ class StoreSession:
                                 timeout=self.request_timeout,
                                 headers=headers or {},
                                 body=body,
+                                connect_to=connect_to,
                             )
                         )
                     except FetchError as exc:
@@ -694,9 +708,16 @@ class StoreSession:
                     name = type(error).__name__
                     self._count_error(error, kind)
                     logger.debug("Error fetching %s: %s", url, error)
-                    retryable = not isinstance(
-                        error, (FetchTLSError, FetchTooLarge, FetchInvalidURL, FetchUndecodable)
+                    # A mismatch means pinning failed, and a retry would connect
+                    # to the unchecked address again
+                    final = (
+                        FetchTLSError,
+                        FetchTooLarge,
+                        FetchInvalidURL,
+                        FetchUndecodable,
+                        FetchAddressMismatch,
                     )
+                    retryable = not isinstance(error, final)
                     if not (retryable and attempt < self.retry.retries):
                         raise RequestFailed(url, error) from error
                     retry_after = None
