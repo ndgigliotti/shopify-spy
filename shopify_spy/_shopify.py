@@ -641,11 +641,10 @@ async def _fetch_documents(
     means the product no longer exists.
     """
     limiter = asyncio.Semaphore(FETCH_CONCURRENCY)
-    unread: set[str] = set()  # handles whose fetch failed and no other entry read
-    failed = 0  # failed entries without a handle
+    # Failed products no other entry read: by handle, or by URL for an entry without one
+    unread: set[str] = set()
 
-    async def fetch(url: str, handle: str | None) -> None:
-        nonlocal failed
+    async def fetch(url: str, key: str, handle: str | None) -> None:
         # The slot is held until the item is handed off, so a paused consumer
         # stops the fetching too
         try:
@@ -656,14 +655,12 @@ async def _fetch_documents(
         finally:
             limiter.release()
         if read is False:
-            if handle is None:
-                failed += 1
-            else:
+            unread.add(key)
+            if handle is not None:
                 # Released, so a later entry for the product (another locale's) is tried
                 seen.handles.discard(handle)
-                unread.add(handle)
-        elif read and handle is not None:
-            unread.discard(handle)
+        elif read:
+            unread.discard(key)
 
     async with asyncio.TaskGroup() as tg:
         async for loc in locs:
@@ -677,8 +674,8 @@ async def _fetch_documents(
             # Take the slot before creating the task, so a huge sitemap doesn't
             # queue one task per entry
             await limiter.acquire()
-            tg.create_task(fetch(loc + ".json", handle))
-    failed += len(unread)
+            tg.create_task(fetch(loc + ".json", handle or loc, handle))
+    failed = len(unread)
     if failed:
         logger.warning("%d listed products couldn't be read", failed)
     return failed
