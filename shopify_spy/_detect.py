@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any
 
 from shopify_spy import _bigcommerce as bigcommerce
 from shopify_spy import _magento as magento
@@ -224,7 +223,7 @@ class _Detection:
         """Whether the platform's endpoint answers like it. Shopify's was step 1, and
         BigCommerce and Squarespace have markers only."""
         if platform == "woocommerce":
-            path, looks_right = f"{woocommerce.API_PATH}?per_page=1", _is_list
+            path, looks_right = f"{woocommerce.API_PATH}?per_page=1", lambda d: isinstance(d, list)
         elif platform == "magento":
             path, looks_right = magento.STORE_CONFIG_PATH, magento.looks_like_magento
         else:
@@ -239,10 +238,6 @@ class _Detection:
         if response is None or not response.ok:
             return False
         return looks_right(response.json_or_none())
-
-
-def _is_list(data: Any) -> bool:
-    return isinstance(data, list)
 
 
 async def detect(ctx: StoreContext) -> str | None:
