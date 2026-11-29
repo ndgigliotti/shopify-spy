@@ -543,7 +543,9 @@ _SCRAPE_DOC = """
             Rules are matched against the "shopify-spy" token's group (else ``*``)
             whatever user agent is sent; with a ``user_agent``, that agent's group
             applies too, and the more restrictive wins (disallowed by either, the
-            longer Crawl-delay).
+            longer Crawl-delay). A robots.txt that can't be fetched (no answer, or
+            a final 5xx or 429 whose body holds no rules) applies no rules; it is
+            logged as a WARNING and listed in ``StoreResult.robots_unreachable``.
         verify_tls: Verify TLS certificates (default {verify_tls}), against certifi's
             bundle, or instead the CA file in SSL_CERT_FILE, else REQUESTS_CA_BUNDLE,
             else CURL_CA_BUNDLE, and the directory in SSL_CERT_DIR, read at run time;

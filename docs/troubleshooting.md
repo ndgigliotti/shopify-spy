@@ -28,8 +28,8 @@ Every store ends with a status, which the CLI lists when a store fails and the [
 ## Exit status
 
 - **0:** at least one store produced items. Stores that failed are listed with their statuses.
-- **1:** no store produced items, the output couldn't be written, or the input was invalid (no URLs or no valid ones, `--verbose` with `--quiet`, an option value the CLI rejects, such as a bad `--proxy` or an unknown `--impersonate` browser, a config file with an unknown key or a bad value, `--impersonate` with `--user-agent`, or `--format xlsx` without the `excel` extra, which `--peek` doesn't check). The CLI prints the reason.
-- **2:** a usage error, such as an unknown option.
+- **1:** no store produced items, the output couldn't be written (or an output directory couldn't be created), or the input was invalid (no URLs, or a `--url-file` with no valid ones, `--verbose` with `--quiet`, a bad `--proxy` or an unknown `--impersonate` browser, a config file with an unknown key or a bad value that no option overrides, `--impersonate` with `--user-agent`, or `--format xlsx` without the `excel` extra, which `--peek` doesn't check). The CLI prints the reason.
+- **2:** a usage error: an unknown option, an option value out of range (such as `--limit 0` or `--bail -1`, even when the config file has a valid value), a malformed URL argument, or a `--url-file` that can't be read or isn't UTF-8 text. The CLI prints the reason on one line.
 
 ## The status file
 
@@ -39,9 +39,11 @@ Each run except `--peek` writes a status file to `<output>/status/`, with each U
 {
   "items_scraped": 47,
   "items_written": 47,
+  "data_file": "/home/user/output/data/shopify_spider_2024-01-15T10-30-00+00-00.jsonl",
   "urls": [
     {"url": "https://store.com", "items": 47, "status": "ok", "code": "ok", "products_from": null,
-     "identity_changes": 0, "hint": null}
+     "identity_changes": 0, "hint": null, "complete": true, "finish_reason": "finished",
+     "suggested_platform": null, "robots_unreachable": []}
   ],
   "finish_reason": "finished",
   "duration_seconds": 12.3,
@@ -50,18 +52,24 @@ Each run except `--peek` writes a status file to `<output>/status/`, with each U
 }
 ```
 
-`products_from` is `null` unless a store's products came from another host, such as the `myshopify.com` domain of a [headless store](#headless-shopify-stores). `identity_changes` counts the store's switches to another browser profile after a refusal; see [Retries and identities](#retries-and-identities). `hint` is the store's hint, the same text as `StoreResult.hint`, such as `looks like WooCommerce; use the woocommerce platform`, and `null` when there is none.
+`products_from` is `null` unless a store's products came from another host, such as the `myshopify.com` domain of a [headless store](#headless-shopify-stores). `identity_changes` counts the store's switches to another browser profile after a refusal; see [Retries and identities](#retries-and-identities). `hint` is the store's hint, the same text as `StoreResult.hint`, such as `looks like WooCommerce; use the woocommerce platform`, and `null` when there is none. `complete`, `finish_reason` and `suggested_platform` are the store's own `StoreResult` fields: whether it produced its whole catalog, why it stopped (`finished`, `item_limit`, `bail`, `shutdown`, `closed` or `error`), and the platform it looks like when it seems to be the wrong one (else `null`). `robots_unreachable` lists the origins whose robots.txt [couldn't be fetched](#robotstxt-that-couldnt-be-fetched). A skipped `invalid_url` entry has `complete: false`, `finish_reason: null`, `suggested_platform: null` and `robots_unreachable: []`. `data_file` is the data file's absolute path, or `null` when none was written.
 
-`finish_reason` summarizes the run: `finished`, `item_limit` (a store reached `--limit`), `bail` (a store hit the `--bail` timeout; a generic store stopped there after checking pages reports `failed` with the pages checked), `crawler_failed` (a store failed with an error: unexpected, a Shopify store whose listed products all failed, a Magento or BigCommerce answer without products, a BigCommerce homepage without a token, a generic store without Product data, or a Squarespace store without products), or `shutdown` (interrupted). `items_written` is how many items the data file holds. A crash or a killed process writes no status file.
+The top-level `finish_reason` summarizes the run: `finished`, `item_limit` (a store reached `--limit`), `bail` (a store hit the `--bail` timeout; a generic store stopped there after checking pages reports `failed` with the pages checked), `crawler_failed` (a store failed with an error: unexpected, a Shopify store whose listed products all failed, a Magento or BigCommerce answer without products, a BigCommerce homepage without a token, a generic store without Product data, or a Squarespace store without products), or `shutdown` (interrupted). `items_written` is how many items the data file holds. A crash or a killed process writes no status file.
 
 `output_error` is `null` unless writing the data file failed, in any format (such as a full disk or an unwritable directory). Then it holds the error, and the command exits with status 1.
 
 - **An item failed to write:** the run stops early (`finish_reason` is `shutdown`), and the file keeps the whole items written before the error. A partly written item is cut off; in XLSX, rows of the failed item already handed to the workbook stay. `items_written` then falls short of `items_scraped`, which also counts the item that failed and any already fetched.
 - **Only finishing the file failed** (the closing bytes of JSON or XML, or building an XLSX workbook): the run itself finished, and `finish_reason` says how. An XLSX file is then removed and `items_written` is 0.
 
+## robots.txt that couldn't be fetched
+
+When a store's robots.txt can't be fetched for good, its rules aren't applied for the run, so every URL is allowed, the same as with no robots.txt. That covers no answer after the retries (a connection failure, a timeout, a refused address) and a final 5xx or 429 whose body holds no `User-agent` group, such as an error page. A 5xx or 429 whose body does hold rules, such as a CDN serving a stale copy, has them applied. A 404 or other 4xx means there is no robots.txt, and nothing is reported.
+
+Unlike a missing robots.txt, one that couldn't be fetched is reported: the log file gets a warning, `robots.txt for https://store.com couldn't be fetched (...); its rules weren't applied`, the status file's `robots_unreachable` and `StoreResult.robots_unreachable` list the origin, and the end-of-run summary notes it, under `--quiet` too. A store with no response at all gets no summary note, since its own status already says nothing answered. `--ignore-robots` reports nothing.
+
 ## Log files
 
-Detailed logs go to a log file rather than the terminal, in the platform's state directory (such as `~/.local/state/shopify-spy/logs/` on Linux). The status file's `log_file` names it, and the CLI prints its path at the end of a run. `--verbose` also prints the logs to the terminal.
+Detailed logs go to a log file rather than the terminal, in the platform's state directory (such as `~/.local/state/shopify-spy/logs/` on Linux). The status file's `log_file` names it, and the CLI prints its path at the end of a run (except a successful `--quiet` one). `--verbose` also prints the logs to the terminal.
 
 ## Rate limiting
 

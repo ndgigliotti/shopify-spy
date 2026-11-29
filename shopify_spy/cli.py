@@ -207,13 +207,16 @@ SCRAPE_EPILOG = "\n\n".join(
         f"store's status and item count) to <output>/status/, and images to {_IMAGES_DIR}. "
         "--peek writes nothing.",
         "Exit status: 0 when any store produced items (failed stores are listed); 1 when "
-        "none did, the output couldn't be written, or the input was invalid (no or "
-        "invalid URLs, a bad --proxy or --impersonate, --verbose with --quiet, a missing "
-        "excel extra, --impersonate with --user-agent); 2 "
-        "for a usage error such as an unknown option.",
+        "none did, the output couldn't be written, or the input was invalid (no URLs or "
+        "no valid --url-file lines, a bad --proxy or --impersonate, an invalid config "
+        "file, --verbose with --quiet, a missing excel extra, --impersonate with "
+        "--user-agent); 2 for a usage error: an unknown option, an option value out of "
+        "range such as --limit 0, a malformed URL argument, or a --url-file that can't "
+        "be read or isn't UTF-8.",
         "Config: without --config, ./shopify-spy.yaml or else "
         "~/.config/shopify-spy/config.yaml is read if it exists, and its values replace "
-        "the defaults shown above.",
+        "the defaults shown above; options replace the file's values before they are "
+        "checked.",
         LIBRARY_EPILOG,
         DOCS_EPILOG,
     ]
@@ -506,7 +509,10 @@ def scrape(
     quiet: Annotated[
         bool,
         typer.Option(
-            "--quiet", "-q", help="Show only warnings and errors.", rich_help_panel=RUN_PANEL
+            "--quiet",
+            "-q",
+            help="Show only warnings and errors; a successful run prints nothing.",
+            rich_help_panel=RUN_PANEL,
         ),
     ] = False,
 ) -> None:
