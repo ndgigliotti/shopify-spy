@@ -983,6 +983,51 @@ def test_locale_copies_in_the_sitemap_are_fetched_once():
     assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
 
 
+def test_another_locale_copy_is_tried_when_the_first_fails():
+    # Each locale's copies are in their own child sitemap, read after the last's fetches
+    locales = ["", "/en-ca", "/en-gb"]
+    children = [f"{STORE}{loc}/sitemap_products_1.xml" for loc in locales]
+
+    def later(body):
+        async def answer(_request):
+            await asyncio.sleep(0.05)
+            return body
+
+        return answer
+
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): (500, "boom"),
+        SITEMAP: sitemapindex(*children),
+        children[0]: urlset(f"{STORE}/products/p250"),
+        **{
+            child: later(urlset(f"{STORE}{loc}/products/p250"))
+            for child, loc in zip(children[1:], locales[1:], strict=True)
+        },
+        f"{STORE}/products/p250.json": (503, "busy"),
+        f"{STORE}/en-ca/products/p250.json": {"product": product(250)},
+        f"{STORE}/en-gb/products/p250.json": {"product": product(250)},
+    }
+    items, result, fetcher = scrape(routes, retries=0)
+    assert fetcher.count(f"{STORE}/en-gb/products/p250.json") == 0
+    assert sorted(i["product"]["id"] for i in items) == list(range(251))
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_product_whose_every_copy_fails_makes_the_store_partial():
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): (500, "boom"),
+        SITEMAP: urlset(f"{STORE}/products/p250", f"{STORE}/en-ca/products/p250"),
+        f"{STORE}/products/p250.json": (503, "busy"),
+        f"{STORE}/en-ca/products/p250.json": (503, "busy"),
+    }
+    items, result, _ = scrape(routes, retries=0)
+    assert len(items) == 250
+    store = result.stores[0]
+    assert (store.status, store.complete) == (spy.StoreStatus.partial, False)
+
+
 def test_translated_copy_of_a_product_already_read_is_not_emitted():
     routes = {
         bulk_url(1): products(250),

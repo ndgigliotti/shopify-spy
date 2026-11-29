@@ -388,13 +388,15 @@ async def _page_products(
             return done(Paging.COMPLETE if overlapping else Paging.FAILED)
         previous = handles
         seen.handles |= handles
-        seen.ids |= {str(p["id"]) for p in products if p.get("id") is not None}
         found += len(new)
         if remaining is not None:
             remaining -= new
         # Without a handle a collection's product can't be told apart from one already
         # emitted, so it's left to the bulk list, which emits its handle-less products
-        for product in _unemitted(products, new, handleless=not overlapping):
+        emitted = _unemitted(products, new, handleless=not overlapping)
+        # Only emitted products' IDs: one a collection leaves out is read from the sitemap
+        seen.ids |= {str(p["id"]) for p in emitted if p.get("id") is not None}
+        for product in emitted:
             handle = product.get("handle", "")
             await emit(
                 {
@@ -634,40 +636,33 @@ async def _fetch_documents(
     seen is skipped, and a document whose product ID was seen isn't emitted.
 
     Returns how many listed products failed: no response, an error status other
-    than 404 or 410, or an answer without a product. A 404, a 410 or a redirect
-    to another page means the product no longer exists.
+    than 404 or 410, or an answer without a product, unless another entry for the
+    product (another locale's) was read. A 404, a 410 or a redirect to another page
+    means the product no longer exists.
     """
     limiter = asyncio.Semaphore(FETCH_CONCURRENCY)
-    failed = 0
+    unread: set[str] = set()  # handles whose fetch failed and no other entry read
+    failed = 0  # failed entries without a handle
 
-    async def fetch(url: str) -> None:
+    async def fetch(url: str, handle: str | None) -> None:
         nonlocal failed
         # The slot is held until the item is handed off, so a paused consumer
         # stops the fetching too
         try:
-            response = await ctx.session.get(url)
-            if response is None:  # robots.txt, or a redirect target already fetched
-                return
-            data, missed = _listed_document(response, url)
-            if data is None:
-                if missed:
-                    failed += 1
-                return
-            product_id = str(data["product"]["id"])
-            if product_id in seen.ids:
-                logger.debug("Product %s was already read; skipping %s", product_id, url)
-                return
-            seen.ids.add(product_id)
-            data["url"] = response.url
-            data["store"] = urllib.parse.urlsplit(response.url).netloc
-            data["platform"] = "shopify"
-            data["image_urls"] = image_urls(data, ctx.images)
-            await emit(data)
+            read = await _fetch_document(ctx, emit, url, seen)
         except RequestFailed as exc:
             logger.info("Request failed: %s", exc)
-            failed += 1
+            read = False
         finally:
             limiter.release()
+        if read and handle is not None:
+            unread.discard(handle)
+        elif read is False and handle is None:
+            failed += 1
+        elif read is False and handle is not None:
+            # Released, so a later entry for the product (another locale's) is tried
+            seen.handles.discard(handle)
+            unread.add(handle)
 
     async with asyncio.TaskGroup() as tg:
         async for loc in locs:
@@ -681,10 +676,37 @@ async def _fetch_documents(
             # Take the slot before creating the task, so a huge sitemap doesn't
             # queue one task per entry
             await limiter.acquire()
-            tg.create_task(fetch(loc + ".json"))
+            tg.create_task(fetch(loc + ".json", handle))
+    failed += len(unread)
     if failed:
         logger.warning("%d listed products couldn't be read", failed)
     return failed
+
+
+async def _fetch_document(ctx: StoreContext, emit: Emit, url: str, seen: Seen) -> bool | None:
+    """Fetch and emit one listed product's document unless its product ID was seen.
+
+    Returns True if the product was read (now or before), False if it failed, and
+    None if the request wasn't sent (robots.txt, a redirect target already fetched)
+    or the product no longer exists.
+    """
+    response = await ctx.session.get(url)
+    if response is None:
+        return None
+    data, missed = _listed_document(response, url)
+    if data is None:
+        return False if missed else None
+    product_id = str(data["product"]["id"])
+    if product_id in seen.ids:
+        logger.debug("Product %s was already read; skipping %s", product_id, url)
+        return True
+    seen.ids.add(product_id)
+    data["url"] = response.url
+    data["store"] = urllib.parse.urlsplit(response.url).netloc
+    data["platform"] = "shopify"
+    data["image_urls"] = image_urls(data, ctx.images)
+    await emit(data)
+    return True
 
 
 def _listed_document(response: Response, url: str) -> tuple[dict[str, Any] | None, bool]:
