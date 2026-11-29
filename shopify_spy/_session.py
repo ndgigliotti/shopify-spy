@@ -264,8 +264,8 @@ class HostRegistry:
             return None
 
         async def lookup() -> list[IPAddress] | None:
-            # A stalled lookup counts as a failed one, so the transport (whose own
-            # lookup runs under request_timeout) reports what happens next
+            # A stalled lookup counts as a failed one: the request fails as a DNS
+            # failure, since the transport doesn't look the host up again
             try:
                 async with asyncio.timeout(timeout):
                     return await resolver(url)
