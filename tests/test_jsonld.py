@@ -259,6 +259,10 @@ def test_currencies_of_an_aggregate_offers_inner_offers():
     # Inner offers without a code are labelled by the outer offer's
     unlabelled = {"@type": "AggregateOffer", "priceCurrency": "EUR", "offers": [{"price": "3"}]}
     assert offers(unlabelled).currencies == ["EUR"]
+    # Including an inner price beside a list price in another currency
+    spec = {"priceType": "ListPrice", "price": "12", "priceCurrency": "GBP"}
+    partly = {**unlabelled, "offers": [{"price": "10", "priceSpecification": spec}]}
+    assert offers(partly).currencies == ["EUR", "GBP"]
     # Its own bounds stand, so the inner amounts and their currency aren't counted
     own = {"@type": "AggregateOffer", "lowPrice": "5", "highPrice": "9", "priceCurrency": "USD"}
     found = offers({**own, "offers": [{"price": "1200", "priceCurrency": "JPY"}]})

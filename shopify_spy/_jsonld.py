@@ -497,23 +497,24 @@ def in_stock(availability: str | None) -> bool | None:
     return None if availability is None else availability not in OUT_OF_STOCK
 
 
-def offers(value: Any, *, nested: bool = True) -> Offers:
+def offers(value: Any, *, nested: bool = True, currency: str | None = None) -> Offers:
     """Read Offer and AggregateOffer prices, directly or in ``priceSpecification``.
 
     An AggregateOffer's own ``offers`` give what it lacks: its prices, and its
-    availability (an in-stock offer's, if any)."""
+    availability (an in-stock offer's, if any). An offer without a ``priceCurrency``
+    is in ``currency`` (an inner offer, its AggregateOffer's)."""
     result = Offers()
     for offer in _dicts(value):
-        code = text(offer.get("priceCurrency"))
+        code = text(offer.get("priceCurrency")) or currency
         result.currency = result.currency or code
         availability = term(offer.get("availability"))
         amounts = len(result.current) + len(result.bounds)
         own = _own_amounts(result, offer, code)
         _spec_amounts(result, offer, code, own)
         if nested and offer.get("offers"):
-            each = [offers(o, nested=False) for o in _dicts(offer["offers"])]
+            each = [offers(o, nested=False, currency=code) for o in _dicts(offer["offers"])]
             if amounts == len(result.current) + len(result.bounds):
-                _merge(result, each, code)
+                _merge(result, each)
             result.currency = result.currency or next(
                 (i.currency for i in each if i.currency), None
             )
@@ -561,15 +562,14 @@ def _spec_amounts(
             result.label(spec_code or code)
 
 
-def _merge(result: Offers, each: list[Offers], code: str | None) -> None:
-    """Add inner offers' amounts, labelled by their currencies, else the outer ``code``."""
+def _merge(result: Offers, each: list[Offers]) -> None:
+    """Add inner offers' amounts and the currencies labelling them."""
     for inner in each:
         result.current += inner.current
         result.listed += inner.listed
         result.bounds += inner.bounds
-        priced = inner.current or inner.listed or inner.bounds
-        for inner_code in inner.currencies or ([code] if priced else []):
-            result.label(inner_code)
+        for code in inner.currencies:
+            result.label(code)
 
 
 GTINS = ("gtin", "gtin13", "gtin12", "gtin14", "gtin8")
