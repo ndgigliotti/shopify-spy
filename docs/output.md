@@ -350,7 +350,7 @@ cat output/data/*.jsonl | jq 'select(.source == "format_json") | {title, variant
 cat output/data/*.jsonl | jq -r '[.platform, .title, .variant_title, .price] | @tsv'
 ```
 
-**With DuckDB**, which reads JSONL and CSV directly. Each run writes a new timestamped file, so a glob over `output/data/` queries every run at once, such as each variant's price over time. Point a query at files of one shape: a JSONL query that reads `product` fails if the glob also matches WooCommerce, Magento, BigCommerce, generic, Squarespace or unified files.
+**With DuckDB**, which reads JSONL and CSV directly. Each run writes a new timestamped file, so a glob over `output/data/` queries every run at once, such as each variant's price over time. Point a query at files of one shape: a JSONL query that reads `product` fails if the glob also matches WooCommerce, Magento, BigCommerce, generic, Squarespace or unified files, or `auto` files that hold another platform's items.
 
 ```bash
 # Native JSONL from --platform shopify runs
@@ -373,8 +373,9 @@ import json
 with open("output/data/auto_spider_2024-01-15T10-30-00+00-00.jsonl", encoding="utf-8") as f:
     for line in f:
         item = json.loads(line)
-        print(item["product"]["title"])  # Shopify
-        # print(item["name"])            # WooCommerce, Magento, BigCommerce, generic or Squarespace product pages
+        if item["platform"] == "shopify":
+            print(item["product"]["title"])
+        # print(item["name"])  # WooCommerce, Magento, BigCommerce, generic or Squarespace product pages
 ```
 
 **With pandas:**
@@ -385,7 +386,7 @@ import pandas as pd
 
 # Native JSONL: one item per row
 df = pd.read_json("output/data/auto_spider_2024-01-15T10-30-00+00-00.jsonl", lines=True)
-products = pd.json_normalize(df["product"])  # Shopify
+products = pd.json_normalize(df.loc[df["platform"] == "shopify", "product"])  # Shopify
 
 # Unified CSV: a row per variant, every run in one frame
 runs = sorted(glob.glob("output/data/*.csv"))
