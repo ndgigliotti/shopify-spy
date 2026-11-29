@@ -334,6 +334,12 @@ def stores():
 
 
 def _run(tmp_path, urls, *args, throttle_floors=False):
+    entries = _run_entries(tmp_path, urls, *args, throttle_floors=throttle_floors)
+    return {url: entry["status"] for url, entry in entries.items()}
+
+
+def _run_entries(tmp_path, urls, *args, throttle_floors=False):
+    """Run the CLI; return each URL's status file entry."""
     result = subprocess.run(
         [
             sys.executable,
@@ -358,7 +364,7 @@ def _run(tmp_path, urls, *args, throttle_floors=False):
     status_files = list(tmp_path.glob("status/*_status.json"))
     assert status_files, result.stdout + result.stderr
     data = json.loads(status_files[0].read_text())
-    return {entry["url"]: entry["status"] for entry in data["urls"]}
+    return {entry["url"]: entry for entry in data["urls"]}
 
 
 EXPECTED_SHOPIFY = {
@@ -388,6 +394,31 @@ def test_shopify_diagnosis(tmp_path, stores):
     assert actual == EXPECTED_SHOPIFY
     # The 120 s Retry-After isn't retried after 60 s, nor waited out past --bail
     assert stores.servers["long_retry_after"].RequestHandlerClass.hits["/products.json"] == 1
+
+
+EXPECTED_AUTO = {
+    # scenario: (status, platform, detection)
+    "robots_disallow": ("blocked by robots.txt", "auto", "failed"),
+    "store_403": ("403 Forbidden", "auto", "failed"),
+    "rate_limited": ("rate limited (429)", "auto", "failed"),
+    "unavailable": ("unavailable (5xx)", "auto", "failed"),
+    "robots_403_hang": ("timed out", "auto", "failed"),
+    # The /products.json probe switches profile on a 429, as a pinned run's page 1 does
+    "user_agent_rate_limited": ("ok", "shopify", "detected"),
+}
+
+
+def test_auto_diagnosis(tmp_path, stores):
+    """A store whose detection fails ends with the status a pinned run would give it."""
+    urls = {scenario: stores(scenario) for scenario in EXPECTED_AUTO}
+    entries = _run_entries(tmp_path, list(urls.values()), "--platform", "auto")
+    actual = {
+        scenario: tuple(entries[url][k] for k in ("status", "platform", "detection"))
+        for scenario, url in urls.items()
+    }
+    assert actual == EXPECTED_AUTO
+    # Detection goes through robots.txt: neither /products.json nor / is requested
+    assert stores.servers["robots_disallow"].RequestHandlerClass.hits == {"/robots.txt": 1}
 
 
 def test_crawl_delay_spaces_requests_without_throttle(tmp_path, stores):
