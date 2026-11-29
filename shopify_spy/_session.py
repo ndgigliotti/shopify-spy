@@ -464,7 +464,9 @@ class StoreSession:
         if kind.dedupe and self._is_duplicate(url):
             return None
         for _ in range(MAX_REDIRECTS + 1):
-            response = await self._fetch_with_retries(url, kind, stats=stats)
+            response = await self._fetch_with_retries(
+                url, kind, self.stats if stats is None else stats
+            )
             if response is None:
                 return None
             if not (follow_redirects and response.status in REDIRECT_STATUSES):
@@ -493,7 +495,9 @@ class StoreSession:
         returned, not followed: a browser would turn a 301-303 POST into a GET.
         Raises like ``get()``.
         """
-        return await self._fetch_with_retries(url, kind, method="POST", body=body, headers=headers)
+        return await self._fetch_with_retries(
+            url, kind, self.stats, method="POST", body=body, headers=headers
+        )
 
     def _is_duplicate(self, url: str) -> bool:
         """Record the URL as requested; True (and counted) if it already was."""
@@ -692,13 +696,13 @@ class StoreSession:
         self,
         url: str,
         kind: RequestKind,
+        stats: StoreStats,
         *,
         method: str = "GET",
         body: bytes | None = None,
         headers: Mapping[str, str] | None = None,
-        stats: StoreStats | None = None,
     ) -> Response | None:
-        stats = self.stats if stats is None else stats
+        """Send the request with retries; its diagnosis counts go to ``stats``."""
         if not await self._cleared(url, kind, stats):
             return None
         slot = self.registry.slot(url, kind.slot)

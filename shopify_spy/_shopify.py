@@ -359,14 +359,13 @@ async def _page_products(
         return Paged(outcome, base, pages, found)
 
     while True:
-        response, first_response = first_response, None
         try:
-            if response is None:
-                response = await ctx.session.get(url, kind=kind)
+            response = await _fetched(ctx, url, kind, first_response)
         except RequestFailed as exc:
             pages += 1
             logger.info("%s failed for %s: %s", label, url, exc)
             return done(Paging.FAILED)
+        first_response = None
         if response is None:  # not sent: robots.txt or an already fetched redirect target
             logger.info("%s skipped for %s", label, url)
             return done(Paging.FAILED)
@@ -427,6 +426,13 @@ async def _page_products(
             logger.info("%s reached Shopify's 100-page limit at %s", label, response.url)
             return done(Paging.CAPPED)
         url = next_page_url(response.url)
+
+
+async def _fetched(
+    ctx: StoreContext, url: str, kind: RequestKind, prefetched: Response | None
+) -> Response | None:
+    """``prefetched`` if there is one, else the response to a fresh request."""
+    return prefetched if prefetched is not None else await ctx.session.get(url, kind=kind)
 
 
 def _unemitted(

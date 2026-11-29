@@ -14,6 +14,7 @@ from shopify_spy import _detect
 from shopify_spy._fetch import FakeFetcher, FetchConnectionError, Seq
 from shopify_spy._generic import SITEMAP_PATHS
 from shopify_spy._magento import STORE_CONFIG_PATH
+from shopify_spy._session import StoreContext
 from tests.flow_support import (
     FAST,
     STORE,
@@ -33,6 +34,7 @@ from tests.test_bigcommerce_flow import REJECTED, GraphQL
 from tests.test_bigcommerce_flow import homepage as bc_homepage
 from tests.test_bigcommerce_flow import page as bc_page
 from tests.test_magento_flow import page as mg_page
+from tests.test_session import make_session
 from tests.test_squarespace_flow import store as sq_store
 from tests.test_woocommerce_flow import page as woo_page
 
@@ -648,3 +650,17 @@ def test_shopify_only_options_warn_on_another_detected_platform(caplog):
     assert result.stores[0].platform == "woocommerce"
     assert len(items) == 2
     assert "detected as WooCommerce" in caplog.text
+
+
+async def test_cancelled_homepage_joins_only_its_own_counts():
+    session, _ = make_session(
+        {bulk_url(1): (404, ""), HOME: Seq([(503, ""), hang()])}, store_url=STORE
+    )
+    ctx = StoreContext(session=session, url=STORE)
+    task = asyncio.ensure_future(_detect.detect(ctx))
+    await asyncio.sleep(0.2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    # The in-flight homepage's 503 joins; the /products.json 404 doesn't
+    assert session.stats.by_status == {503: 1}

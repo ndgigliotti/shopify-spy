@@ -142,26 +142,8 @@ class _Detection:
 
     async def homepage(self) -> str | None:
         """Step 2, then step 3 when the markers don't settle it."""
-        ctx = self.ctx
-        url = f"{ctx.url}/"
-        left = self.session.bail_time_left()
-        budget = None if left is None else left / 2
-        deadline = asyncio.timeout(budget)
-        self.in_flight = self.homepage_stats
-        response: Response | None = None
-        why = None
-        try:
-            async with deadline:
-                response = await self.session.get(
-                    url, kind=DETECT_HOMEPAGE, stats=self.homepage_stats
-                )
-        except TimeoutError:
-            if not deadline.expired():
-                raise
-            why = f"no answer from {url} within {budget:.1f}s"
-        except RequestFailed as exc:
-            why = f"{url} failed: {exc}"
-        self.in_flight = None
+        url = f"{self.ctx.url}/"
+        response, why = await self.fetch_homepage(url)
         if why is not None:
             return await self.no_homepage(why)
         if response is None:
@@ -171,21 +153,54 @@ class _Detection:
         if status in (407, 429) or status >= 500:
             return self.failed(f"{url} returned {status}")
         if status == 403 or is_challenge(response):
-            if not self.answered:
-                return self.failed(f"{url} refused ({status})")
-            platform = await self.probe(("woocommerce", "magento"))
-            if platform is None:
-                return self.failed(f"{url} refused ({status}) and no endpoint confirmed one")
-            return platform
-        ctx.prefetch(url, response, self.homepage_stats)
-        matched = markers(response.text) if response.ok else []
+            return await self.refused_homepage(f"{url} refused ({status})")
+        self.ctx.prefetch(url, response, self.homepage_stats)
+        return await self.read_markers(markers(response.text) if response.ok else [])
+
+    async def fetch_homepage(self, url: str) -> tuple[Response | None, str | None]:
+        """The homepage's response, or why there is none when it failed or ran past
+        its time cap: with --bail, half the store's remaining bail time, since a slow
+        homepage leaves the JSON endpoints time to answer."""
+        left = self.session.bail_time_left()
+        budget = None if left is None else left / 2
+        deadline = asyncio.timeout(budget)
+        self.in_flight = self.homepage_stats
+        try:
+            async with deadline:
+                response = await self.session.get(
+                    url, kind=DETECT_HOMEPAGE, stats=self.homepage_stats
+                )
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+            response, why = None, f"no answer from {url} within {budget:.1f}s"
+        except RequestFailed as exc:
+            response, why = None, f"{url} failed: {exc}"
+        else:
+            why = None
+        # Not in a finally: a cancellation leaves it set, for detect() to join
+        self.in_flight = None
+        return response, why
+
+    async def refused_homepage(self, why: str) -> str | None:
+        """A 403 or challenge page: stores that challenge only HTML pages often answer
+        their JSON APIs, so probe those when /products.json answered."""
+        if not self.answered:
+            return self.failed(why)
+        platform = await self.probe(("woocommerce", "magento"))
+        if platform is None:
+            return self.failed(f"{why} and no endpoint confirmed a platform")
+        return platform
+
+    async def read_markers(self, matched: list[str]) -> str:
+        """The platform the homepage markers name, probing when they don't settle it."""
         if len(matched) == 1:
             return self.found(matched[0], "homepage markers")
         if not matched:
             return await self.probe(ORDER) or self.not_detected()
         if (platform := await self.probe(matched)) is not None:
             return platform
-        logger.info("%s has markers of %s; trying %s", ctx.url, ", ".join(matched), matched[0])
+        logger.info("%s has markers of %s; trying %s", self.ctx.url, ", ".join(matched), matched[0])
         return self.found(matched[0], "homepage markers")
 
     async def no_homepage(self, why: str) -> str | None:
