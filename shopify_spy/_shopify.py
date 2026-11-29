@@ -163,7 +163,10 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
     listing_emit = emit
     collections: CollectionList | None = None
     if ctx.products:
-        paged = await _page_products(ctx, emit, seen, get_bulk_products_url(ctx.url), "Bulk")
+        url = get_bulk_products_url(ctx.url)
+        # Detection's /products.json probe, when it requested this page
+        page_1 = ctx.take_prefetched(url, count=True, success=True)
+        paged = await _page_products(ctx, emit, seen, url, "Bulk", first_response=page_1)
         own_bulk = paged.outcome
         if own_bulk is Paging.NOT_FOUND and not hostname(ctx.url).endswith(".myshopify.com"):
             rehosted = await _myshopify_bulk(ctx, emit, seen, paged.origin)
@@ -229,13 +232,19 @@ async def _myshopify_bulk(
 
 
 async def _myshopify_handle(ctx: StoreContext, base: str) -> str | None:
-    """The one myshopify.com handle the homepage names, or None if it names none or several."""
+    """The one myshopify.com handle the homepage names, or None if it names none or several.
+
+    Detection's homepage is reused when there is one. It is keyed by the store's URL,
+    not ``base``: it followed the same redirect (apex to www) that ``base`` comes from.
+    """
     url = f"{base}/"
-    try:
-        response = await ctx.session.get(url, kind=FALLBACK)
-    except RequestFailed as exc:
-        logger.info("Homepage failed for %s: %s", url, exc)
-        return None
+    response = ctx.take_prefetched(f"{ctx.url}/", count=False)
+    if response is None:
+        try:
+            response = await ctx.session.get(url, kind=FALLBACK)
+        except RequestFailed as exc:
+            logger.info("Homepage failed for %s: %s", url, exc)
+            return None
     if response is None or not response.ok:
         status = "skipped" if response is None else f"returned {response.status}"
         logger.info("Homepage %s for %s", status, url)
@@ -326,6 +335,7 @@ async def _page_products(
     overlapping: bool = False,
     remaining: set[str] | None = None,
     kind: RequestKind = STORE,
+    first_response: Response | None = None,
 ) -> Paged:
     """Page through a product list from its first page.
 
@@ -338,6 +348,8 @@ async def _page_products(
     when its first pages add nothing: a collection in the bulk order repeats the
     bulk window first, and its new products come after. It stops early once
     ``remaining``, the products still being looked for, is empty.
+
+    ``first_response``, when given, is the first page's response, already fetched.
     """
     base = origin(url)
     pages = found = 0
@@ -347,8 +359,10 @@ async def _page_products(
         return Paged(outcome, base, pages, found)
 
     while True:
+        response, first_response = first_response, None
         try:
-            response = await ctx.session.get(url, kind=kind)
+            if response is None:
+                response = await ctx.session.get(url, kind=kind)
         except RequestFailed as exc:
             pages += 1
             logger.info("%s failed for %s: %s", label, url, exc)

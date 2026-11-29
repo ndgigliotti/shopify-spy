@@ -233,12 +233,15 @@ async def _homepage(
     """The homepage's response, its token, and why there is no token ("" if there is).
 
     The response is None if robots.txt disallowed it or the request failed. ``site``
-    is the origin whose token to prefer, by default the response's own.
+    is the origin whose token to prefer, by default the response's own. Detection's
+    homepage is reused once; a later call (a 401's refresh) fetches it again.
     """
-    try:
-        response = await ctx.session.get(f"{ctx.url}/", kind=HOMEPAGE)
-    except RequestFailed as exc:
-        return None, None, f"request failed: {exc}"
+    response = ctx.take_prefetched(f"{ctx.url}/", count=True)
+    if response is None:
+        try:
+            response = await ctx.session.get(f"{ctx.url}/", kind=HOMEPAGE)
+        except RequestFailed as exc:
+            return None, None, f"request failed: {exc}"
     if response is None:
         return None, None, "robots.txt"
     if not response.ok:
