@@ -31,8 +31,8 @@ from shopify_spy._fetch import (
     Seq,
     _decode,
     _is_checked_address,
+    _pin_entries,
     _pin_key,
-    _resolve_entry,
     _split_url,
     ca_locations,
     check_proxy_support,
@@ -473,15 +473,21 @@ def test_pin_key_refuses(url):
 
 
 @pytest.mark.parametrize(
-    ("host", "port", "addresses", "expected"),
+    ("url", "addresses", "expected"),
     [
-        ("h.test", 443, ("8.8.8.8",), "h.test:443:8.8.8.8"),
-        ("h.test", 80, ("2001:db8::1",), "h.test:80:[2001:db8::1]"),
-        ("h.test", 8443, ("8.8.8.8", "2001:db8::1"), "h.test:8443:8.8.8.8,[2001:db8::1]"),
+        ("https://h.test/", ("8.8.8.8",), ["h.test:443:8.8.8.8"]),
+        ("http://h.test/", ("2001:db8::1",), ["h.test:80:[2001:db8::1]"]),
+        (
+            "https://h.test:8443/",
+            ("8.8.8.8", "2001:db8::1"),
+            ["h.test:8443:8.8.8.8,[2001:db8::1]"],
+        ),
+        ("https://h.test/", (), None),
+        ("https://h.test/", None, None),
     ],
 )
-def test_resolve_entry(host, port, addresses, expected):
-    assert _resolve_entry(host, port, addresses) == expected
+def test_pin_entries(url, addresses, expected):
+    assert _pin_entries(url, addresses) == expected
 
 
 @pytest.mark.parametrize(

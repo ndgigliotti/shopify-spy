@@ -622,15 +622,14 @@ def _pinning_session() -> type:
     return PinningSession
 
 
-def _resolve_entry(host: str, port: int, addresses: tuple[str, ...]) -> str:
-    """A CURLOPT_RESOLVE entry: ``host:port:addr[,addr...]``, IPv6 in brackets."""
-    listed = ",".join(f"[{a}]" if ":" in a else a for a in addresses)
-    return f"{host}:{port}:{listed}"
-
-
 def _pin_entries(url: str, pin: tuple[str, ...] | None) -> list[str] | None:
-    """The CURLOPT_RESOLVE entries pinning ``url`` to ``pin``; None without a pin."""
-    return [_resolve_entry(*_pin_key(url), pin)] if pin else None
+    """The CURLOPT_RESOLVE entries pinning ``url`` to ``pin``, each
+    ``host:port:addr[,addr...]`` with IPv6 in brackets; None without a pin."""
+    if not pin:
+        return None
+    host, port = _pin_key(url)
+    listed = ",".join(f"[{a}]" if ":" in a else a for a in pin)
+    return [f"{host}:{port}:{listed}"]
 
 
 def _check_connected(primary_ip: str, pin: tuple[str, ...] | None, url: str) -> None:
