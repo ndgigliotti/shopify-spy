@@ -466,9 +466,10 @@ def _jsonld_offer(
     """The price and stock columns of JSON-LD ``offers``.
 
     Without a price, a variant keeps the product's ``fallback`` price, compare-at price
-    and currency, as a Magento variant does. A price whose offers name no currency is
-    labelled ``currency``, else the fallback's. Offers in more than one currency give
-    no price at all, since the lowest of 10 USD and 1200 JPY means nothing."""
+    and currency, as a Magento variant does. A price whose offers name no currency, or
+    a row without a price, is labelled ``currency``, else the fallback's. Offers in
+    more than one currency give no price at all, since the lowest of 10 USD and
+    1200 JPY means nothing."""
     found = jsonld.offers(value)
     available = jsonld.in_stock(found.availability)
     if jsonld.mixed_currencies(found):
@@ -481,7 +482,10 @@ def _jsonld_offer(
     offer = {
         "price": price,
         "compare_at_price": listed if _below(price, listed) else None,
-        "currency": found.amounts_currency or currency,
+        # A code the offers name without a price doesn't label the row's min/max price
+        "currency": (found.amounts_currency if price is not None else None)
+        or currency
+        or found.currency,
         "available": available,
     }
     if price is None and fallback is not None:
