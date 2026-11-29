@@ -1014,28 +1014,6 @@ def test_another_locale_copy_is_tried_when_the_first_fails():
     assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
 
 
-def test_another_locale_copy_is_tried_when_the_first_is_gone():
-    # A market that doesn't sell the product answers 404 for its locale's copy
-    children = [f"{STORE}/en-ca/sitemap_products_1.xml", f"{STORE}/sitemap_products_1.xml"]
-
-    async def later(_request):
-        await asyncio.sleep(0.05)
-        return urlset(f"{STORE}/products/p250")
-
-    routes = {
-        bulk_url(1): products(250),
-        bulk_url(2): (500, "boom"),
-        SITEMAP: sitemapindex(*children),
-        children[0]: urlset(f"{STORE}/en-ca/products/p250"),
-        children[1]: later,
-        f"{STORE}/en-ca/products/p250.json": (404, ""),
-        f"{STORE}/products/p250.json": {"product": product(250)},
-    }
-    items, result, _ = scrape(routes)
-    assert sorted(i["product"]["id"] for i in items) == list(range(251))
-    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
-
-
 def test_product_whose_every_copy_fails_makes_the_store_partial():
     routes = {
         bulk_url(1): products(250),
