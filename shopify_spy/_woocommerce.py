@@ -586,6 +586,7 @@ def _variations(
         if not isinstance(values, dict):
             continue
         stock = record.get("is_in_stock")
+        own = _variation_prices(record, currency)
         variations.append(
             {
                 "id": record.get("variation_id"),
@@ -595,7 +596,8 @@ def _variations(
                     if isinstance(value, str)
                 ],
                 # Without its own price, a variation sells at the product's
-                "prices": _variation_prices(record, currency) or product_prices,
+                "prices": own or product_prices,
+                "on_sale": own["sale_price"] != own["regular_price"] if own else None,
                 "sku": jsonld.text(record.get("sku")) or None,
                 "is_in_stock": stock if isinstance(stock, bool) else None,
             }

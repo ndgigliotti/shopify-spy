@@ -793,6 +793,7 @@ def test_variation_form_becomes_variation_rows():
             "currency_code": "USD",
             "currency_minor_unit": 1,
         },
+        "on_sale": False,
         "sku": "P-S-M",
         "is_in_stock": True,
     }
@@ -807,6 +808,7 @@ def test_variation_form_becomes_variation_rows():
     ]
     assert rows[0]["options"] == "Size, Print Styles"
     assert rows[1]["compare_at_price"] == Decimal("45")
+    assert [r["on_sale"] for r in rows] == [False, True, False]
     assert rows[1]["available"] is False
     assert {r["source"] for r in rows} == {"product_page"}
 
