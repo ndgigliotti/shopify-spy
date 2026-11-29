@@ -5,10 +5,12 @@ Shopify Spy is a Python library and CLI for extracting product and collection da
 ## Common Commands
 
 ```bash
-uv sync                     # Install dependencies (dev group included)
-uv run pytest               # Run tests (integration and e2e deselected by default)
-uv run ruff check . && uv run ruff format .  # Lint and format
+uv sync --no-config         # Install dependencies (dev group included)
+uv run --no-config pytest   # Run tests (integration and e2e deselected by default)
+uv run --no-config ruff check . && uv run --no-config ruff format .  # Lint and format
 ```
+
+Always pass `--no-config`: a user-level uv config can write an `exclude-newer` block into `uv.lock`, which must not be committed.
 
 For one-off scrapes and live checks, write a script against the library (`import shopify_spy as spy`; `help(spy.scrape)`) rather than driving the CLI.
 
@@ -32,13 +34,13 @@ Design history and remaining roadmap: `.context/httpx-library-rewrite.md`.
 `pytest` by default deselects tests marked `integration` (see `pyproject.toml` `addopts`). Integration tests call real stores. Run them explicitly with:
 
 ```bash
-uv run pytest -m integration
+uv run --no-config pytest -m integration
 ```
 
 Tests marked `e2e` (`tests/test_e2e_*.py`) run the CLI against local HTTP servers that each play one store scenario (robots.txt blocks, redirects, retried 403s, hangs, a store past the 25,000-product bulk limit) and check the per-store status and output. They are also deselected by default. Run them after changing the diagnosis, the session layer or an adapter:
 
 ```bash
-uv run pytest -m e2e
+uv run --no-config pytest -m e2e
 ```
 
 Before a release, `scripts/contract_test.py` diffs the CLI against the previous release on local stores (usage in its docstring).
