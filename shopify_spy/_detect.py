@@ -63,7 +63,7 @@ MARKERS: dict[str, tuple[re.Pattern[str], ...]] = {
 # platform's markers matched
 WEAK_SHOPIFY = re.compile(r"cdn\.shopify\.com", re.I)
 
-# /products.json statuses that refuse rather than answer
+# Statuses that refuse rather than answer, with any 5xx
 _REFUSALS = frozenset({403, 407, 429})
 
 
@@ -153,7 +153,7 @@ class _Detection:
         # Before the statuses that end detection: a challenge page may come as a 429 or 503
         if status == 403 or is_challenge(response):
             return await self.refused_homepage(f"{url} refused ({status})")
-        if status in (407, 429) or status >= 500:
+        if _refused(response):
             return self.failed(f"{url} returned {status}")
         self.ctx.prefetch(url, response, self.homepage_stats)
         return await self.read_markers(markers(response.text) if response.ok else [])
