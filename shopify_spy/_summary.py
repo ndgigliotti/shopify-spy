@@ -225,9 +225,12 @@ def _magento(item: dict[str, Any]) -> ItemSummary:
 
 def generic_prices(item: dict[str, Any]) -> tuple[Decimal | None, Decimal | None, str | None]:
     """The lowest and highest price and the currency across a generic product's
-    ``offers`` and its variants' ``offers``, or Nones."""
+    ``offers`` and its variants' ``offers``, or Nones (all three when the amounts
+    are in more than one currency, since no one range spans them)."""
     found = [jsonld.offers(item.get("offers"))]
     found += [jsonld.offers(v.get("offers")) for v in jsonld.variants(item)]
+    if jsonld.mixed_currencies(*found):
+        return None, None, None
     # An offer set without a price of its own (an AggregateOffer) gives its bounds
     amounts = [a for o in found for a in (o.current or o.bounds)]
     currency = next((o.currency for o in found if o.currency), None)

@@ -463,3 +463,29 @@ def test_squarespace_item_types_are_exported():
     generic_hints = spy.GenericProductItem.__annotations__
     assert get_args(generic_hints["platform"]) == ("generic", "squarespace")
     assert get_args(generic_hints["source"]) == ("product_page",)
+
+
+USD, JPY = {"price": "10", "priceCurrency": "USD"}, {"price": "1200", "priceCurrency": "JPY"}
+
+
+def _range(item):
+    s = spy.summarize({**GENERIC_PRODUCT, **item})
+    return s.min_price, s.max_price, s.currency
+
+
+def test_generic_mixed_currencies_give_no_range():
+    assert _range({"offers": [USD, JPY]}) == (None, None, None)
+    variant = {"@type": "Product", "offers": JPY}
+    assert _range({"offers": USD, "hasVariant": [variant]}) == (None, None, None)
+
+
+def test_generic_currency_without_an_amount_is_not_mixed():
+    variant = {"@type": "Product", "offers": {"priceCurrency": "JPY"}}
+    assert _range({"offers": USD, "hasVariant": [variant]}) == (Decimal(10), Decimal(10), "USD")
+    aggregate = {**GENERIC_PRODUCT["offers"], "offers": [JPY]}
+    assert _range({"offers": aggregate}) == (Decimal("12.50"), Decimal(20), "USD")
+
+
+def test_generic_currencies_differing_in_case_keep_the_range():
+    lower = {"price": "12", "priceCurrency": "usd"}
+    assert _range({"offers": [lower, USD]}) == (Decimal(10), Decimal(12), "usd")

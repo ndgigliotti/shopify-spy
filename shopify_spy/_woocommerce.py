@@ -535,7 +535,13 @@ def page_item(
         found = jsonld.offers([o for each in offers for o in each])
         stock = [jsonld.in_stock(a) for each in offers if (a := jsonld.offers(each).availability)]
         in_stock = any(stock) if stock else None
-    prices = _prices(found.current, found.listed, found.bounds, found.currency)
+    currency = found.currency
+    if jsonld.mixed_currencies(found):
+        # No one amount or range spans 10 USD and 1200 JPY, nor labels a variation's
+        currency = None
+        prices = _prices([], [], [], None)
+    else:
+        prices = _prices(found.current, found.listed, found.bounds, currency)
     return {
         "id": post_id,
         "name": _name(jsonld.text(product.get("name")), site),
@@ -552,7 +558,7 @@ def page_item(
             prices["sale_price"] != prices["regular_price"] if prices["price"] is not None else None
         ),
         "is_in_stock": in_stock,
-        **_variations(form, found.currency, prices),
+        **_variations(form, currency, prices),
         "source": PAGE_SOURCE,
         "json_ld": product,
     }

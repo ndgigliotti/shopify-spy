@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import shopify_spy as spy
+from shopify_spy import _jsonld as jsonld
 from shopify_spy._flatten import COLUMNS, flatten
 from shopify_spy._jsonld import offers as read_offers
 from shopify_spy._jsonld import parse_product_page, site_name
@@ -467,6 +468,34 @@ def test_page_item_without_offers():
     assert item["on_sale"] is None
     assert item["is_in_stock"] is None
     assert spy.summarize(item).min_price is None
+
+
+MIXED = [offer(price="10", priceCurrency="USD"), offer(price="1200", priceCurrency="JPY")]
+
+
+def _no_prices(item):
+    prices = item["prices"]
+    keys = ("price", "regular_price", "sale_price", "price_range", "currency_code")
+    assert [prices[k] for k in keys] == [None] * 5
+    assert item["on_sale"] is None
+    summary = spy.summarize(item)
+    assert (summary.min_price, summary.max_price, summary.currency) == (None, None, None)
+
+
+def test_page_item_with_mixed_currencies_has_no_prices():
+    _no_prices(page_item({"@type": "Product", "name": "Hat", "offers": MIXED}, STORE, 3))
+
+
+def test_page_item_with_variants_in_mixed_currencies_has_no_prices():
+    variants = [{"@type": "Product", "offers": o} for o in MIXED]
+    group = {"@type": "ProductGroup", "name": "Hat", "hasVariant": variants}
+    record = {"variation_id": 9, "attributes": {"attribute_size": "s"}, "display_price": 10}
+    form = jsonld.VariationForm([record, {"attributes": {"attribute_size": "l"}}], {})
+    item = page_item(group, STORE, 3, form)
+    _no_prices(item)
+    own, inherited = item["variations"]
+    assert (own["prices"]["price"], own["prices"]["currency_code"]) == ("10", None)
+    assert inherited["prices"] is item["prices"]
 
 
 def test_parse_tag_variants():
