@@ -6,11 +6,15 @@ from pydantic import ValidationError
 from shopify_spy._config import (
     DEFAULT_CONFIG_YAML,
     Config,
+    ConfigError,
     OutputConfig,
     ScrapeConfig,
     create_default_config,
+    find_config_file,
     load_config,
     load_config_from_file,
+    read_config_file,
+    validate_config,
 )
 
 # --- Config loading tests ---
@@ -337,3 +341,42 @@ def test_unknown_config_key_is_rejected_in_python():
 
 def test_config_still_takes_output_schema_by_its_yaml_name():
     assert Config(output={"schema": "unified"}).output.schema_ == "unified"
+
+
+def test_validate_config_attributes_errors_to_the_cli_by_location():
+    data = {"scrape": {"limit": 0, "bail": -1}}
+    with pytest.raises(ConfigError) as info:
+        validate_config(data, {("scrape", "limit"): "--limit"})
+    [line] = info.value.cli_errors
+    assert line.startswith("Invalid value for --limit: Input should be greater than or equal to 1")
+    assert info.value.file_error is not None
+    assert [e["loc"] for e in info.value.file_error.errors()] == [("scrape", "bail")]
+
+
+def test_validate_config_cli_errors_only_leave_no_file_error():
+    with pytest.raises(ConfigError) as info:
+        validate_config({"scrape": {"limit": 0}}, {("scrape", "limit"): "--limit"})
+    assert info.value.file_error is None
+
+
+@pytest.mark.parametrize("data", [["a"], "shop.com other.com"])
+def test_validate_config_non_mapping_is_a_file_error(data):
+    with pytest.raises(ConfigError) as info:
+        validate_config(data, {("scrape", "limit"): "--limit"})
+    assert info.value.cli_errors == []
+    assert info.value.file_error is not None
+
+
+def test_read_config_file_returns_empty_mapping_for_empty_file(tmp_path):
+    path = tmp_path / "empty.yaml"
+    path.write_text("")
+    assert read_config_file(path) == {}
+
+
+def test_find_config_file_prefers_the_explicit_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    explicit = tmp_path / "mine.yaml"
+    explicit.write_text("")
+    (tmp_path / "shopify-spy.yaml").write_text("")
+    assert find_config_file(explicit) == explicit.resolve()
+    assert find_config_file() == (tmp_path / "shopify-spy.yaml").resolve()
