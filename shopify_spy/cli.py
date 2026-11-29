@@ -1270,6 +1270,69 @@ def _store_hints(stores: list[StoreResult]) -> list[str]:
     ]
 
 
+def _responses(stores: list[StoreResult], status: StoreStatus, codes: Container[int]) -> int:
+    """Responses with one of ``codes`` received by the stores that ended ``status``."""
+    return sum(
+        n
+        for s in stores
+        if s.status == status
+        for code, n in s.responses_by_status.items()
+        if code in codes
+    )
+
+
+def _rate_limited_hint(stores: list[StoreResult]) -> str:
+    # Requests, not responses: robots.txt's 429 isn't in responses_by_status
+    n = sum(s.rate_limited_requests for s in stores if s.status == StoreStatus.rate_limited)
+    return (
+        f"{n} request(s) ended on HTTP 429 (Too Many Requests). "
+        "The store is rate limiting requests; retry later, with a lower "
+        "[bold]--concurrent[/bold] and AutoThrottle on."
+    )
+
+
+# The zero-item status hints, in diagnosis order, from the stores that share them
+_STATUS_HINTS: dict[StoreStatus, Callable[[list[StoreResult], Config], str]] = {
+    StoreStatus.error: lambda stores, _: (
+        f"{sum(s.status == StoreStatus.error for s in stores)} store(s) failed with an error."
+    ),
+    StoreStatus.forbidden: lambda stores, _: (
+        f"Received {_responses(stores, StoreStatus.forbidden, {403})} HTTP 403 (Forbidden) "
+        "response(s). The server is actively blocking scrapers."
+    ),
+    StoreStatus.not_found: lambda stores, _: (
+        f"Received {_responses(stores, StoreStatus.not_found, {404})} HTTP 404 (Not Found) "
+        "response(s). Check the URL and --platform flag."
+    ),
+    StoreStatus.robots_blocked: lambda stores, _: (
+        "Likely blocked by robots.txt. "
+        "Retry with [bold]--ignore-robots[/bold] (-i) to ignore it, at your own risk."
+    ),
+    StoreStatus.rate_limited: lambda stores, _: _rate_limited_hint(stores),
+    StoreStatus.unavailable: lambda stores, _: (
+        f"Received {_responses(stores, StoreStatus.unavailable, range(500, 600))} HTTP 5xx "
+        "(server error) response(s). The store may be down or under maintenance; retry later."
+    ),
+    StoreStatus.timed_out: lambda stores, config: (
+        f"Timed out after {config.scrape.bail}s with no items "
+        "(not counting Retry-After waits). "
+        "Use [bold]--bail 0[/bold] to disable."
+    ),
+    StoreStatus.tls_error: lambda stores, _: (
+        "TLS certificate verification failed. "
+        "Retry with [bold]--insecure[/bold] to skip verification, or behind a "
+        "company proxy point SSL_CERT_FILE or SSL_CERT_DIR at its CA."
+    ),
+    StoreStatus.no_response: lambda stores, _: (
+        "No responses received. Check the URL and your network connection."
+    ),
+    StoreStatus.empty: lambda stores, _: (
+        "The store may be empty or the endpoint returned no products."
+    ),
+    StoreStatus.stopped: lambda stores, _: "Stopped before every store finished.",
+}
+
+
 def summary_hints(stores: list[StoreResult], config: Config) -> list[str]:
     """Return one hint per distinct zero-item status, in diagnosis order, then each
     store's own hint.
@@ -1279,69 +1342,9 @@ def summary_hints(stores: list[StoreResult], config: Config) -> list[str]:
     no-platform-detected note names no cause, so its store keeps the status's advice.
     """
     store_hints = _store_hints(stores)
-    stores = [s for s in stores if s.hint is None or s.hint == NOT_DETECTED_HINT]
-
-    def total(status: StoreStatus, codes: Container[int]) -> int:
-        return sum(
-            n
-            for s in stores
-            if s.status == status
-            for code, n in s.responses_by_status.items()
-            if code in codes
-        )
-
+    stores = [s for s in stores if s.hint in (None, NOT_DETECTED_HINT)]
     present = {s.status for s in stores}
-    hints = []
-    if StoreStatus.error in present:
-        n = sum(s.status == StoreStatus.error for s in stores)
-        hints.append(f"{n} store(s) failed with an error.")
-    if StoreStatus.forbidden in present:
-        hints.append(
-            f"Received {total(StoreStatus.forbidden, {403})} HTTP 403 (Forbidden) response(s). "
-            "The server is actively blocking scrapers."
-        )
-    if StoreStatus.not_found in present:
-        hints.append(
-            f"Received {total(StoreStatus.not_found, {404})} HTTP 404 (Not Found) response(s). "
-            "Check the URL and --platform flag."
-        )
-    if StoreStatus.robots_blocked in present:
-        hints.append(
-            "Likely blocked by robots.txt. "
-            "Retry with [bold]--ignore-robots[/bold] (-i) to ignore it, at your own risk."
-        )
-    if StoreStatus.rate_limited in present:
-        # Requests, not responses: robots.txt's 429 isn't in responses_by_status
-        n = sum(s.rate_limited_requests for s in stores if s.status == StoreStatus.rate_limited)
-        hints.append(
-            f"{n} request(s) ended on HTTP 429 (Too Many Requests). "
-            "The store is rate limiting requests; retry later, with a lower "
-            "[bold]--concurrent[/bold] and AutoThrottle on."
-        )
-    if StoreStatus.unavailable in present:
-        n = total(StoreStatus.unavailable, range(500, 600))
-        hints.append(
-            f"Received {n} HTTP 5xx (server error) response(s). "
-            "The store may be down or under maintenance; retry later."
-        )
-    if StoreStatus.timed_out in present:
-        hints.append(
-            f"Timed out after {config.scrape.bail}s with no items "
-            "(not counting Retry-After waits). "
-            "Use [bold]--bail 0[/bold] to disable."
-        )
-    if StoreStatus.tls_error in present:
-        hints.append(
-            "TLS certificate verification failed. "
-            "Retry with [bold]--insecure[/bold] to skip verification, or behind a "
-            "company proxy point SSL_CERT_FILE or SSL_CERT_DIR at its CA."
-        )
-    if StoreStatus.no_response in present:
-        hints.append("No responses received. Check the URL and your network connection.")
-    if StoreStatus.empty in present:
-        hints.append("The store may be empty or the endpoint returned no products.")
-    if StoreStatus.stopped in present:
-        hints.append("Stopped before every store finished.")
+    hints = [hint(stores, config) for status, hint in _STATUS_HINTS.items() if status in present]
     return hints + store_hints
 
 
