@@ -25,7 +25,7 @@
   collections and the sitemap, so a product listed under a translated handle
   (`/fr/products/...`) is no longer emitted twice, and a localized sitemap entry
   whose handle matches another product's is fetched instead of skipped. A locale
-  whose entries keep returning products already read stops after a few requests
+  whose entries keep returning no new product stops after a few requests
   ([#125](https://github.com/ndgigliotti/shopify-spy/issues/125)).
 
 ## 0.6.0
