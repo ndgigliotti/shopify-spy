@@ -13,6 +13,7 @@ import re
 import urllib.parse
 from collections import deque
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 from shopify_spy import _sitemap as sitemap
@@ -135,6 +136,16 @@ class Paged(NamedTuple):
     found: int  # products not seen before
 
 
+@dataclass
+class Seen:
+    """The products read so far: by handle (lowercased), to skip a sitemap entry
+    before fetching it, and by ID, to drop a copy only the fetch reveals, such as one
+    listed under a translated handle."""
+
+    handles: set[str] = field(default_factory=set)
+    ids: set[str] = field(default_factory=set)
+
+
 async def run(ctx: StoreContext, emit: Emit) -> bool:
     """Emit a store's products (and collections, if enabled).
 
@@ -142,7 +153,7 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
     partway and the sitemap couldn't fill the gap, or when the collection list asked
     for couldn't be read to its end.
     """
-    seen_handles: set[str] = set()
+    seen = Seen()
     covered = True
     own_bulk = Paging.FAILED  # the store's own /products.json
     base = ctx.url
@@ -152,19 +163,17 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
     listing_emit = emit
     collections: CollectionList | None = None
     if ctx.products:
-        paged = await _page_products(
-            ctx, emit, seen_handles, get_bulk_products_url(ctx.url), "Bulk"
-        )
+        paged = await _page_products(ctx, emit, seen, get_bulk_products_url(ctx.url), "Bulk")
         own_bulk = paged.outcome
         if own_bulk is Paging.NOT_FOUND and not hostname(ctx.url).endswith(".myshopify.com"):
-            rehosted = await _myshopify_bulk(ctx, emit, seen_handles, paged.origin)
+            rehosted = await _myshopify_bulk(ctx, emit, seen, paged.origin)
             if rehosted is not None:
                 paged, listing_emit = rehosted
                 kind = MYSHOPIFY
         base = paged.origin
         if paged.outcome is not Paging.COMPLETE:
             covered, collections = await _past_bulk(
-                ctx, emit, seen_handles, paged, kind=kind, listing_emit=listing_emit
+                ctx, emit, seen, paged, kind=kind, listing_emit=listing_emit
             )
     if ctx.collections:
         if collections is None:
@@ -177,7 +186,7 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
 
 
 async def _myshopify_bulk(
-    ctx: StoreContext, emit: Emit, seen: set[str], own_origin: str
+    ctx: StoreContext, emit: Emit, seen: Seen, own_origin: str
 ) -> tuple[Paged, Emit] | None:
     """Page /products.json on the myshopify.com domain the homepage names (issue #92).
 
@@ -272,7 +281,7 @@ def _raise_if_none_read(ctx: StoreContext, failed: int) -> None:
 async def _past_bulk(
     ctx: StoreContext,
     emit: Emit,
-    seen: set[str],
+    seen: Seen,
     paged: Paged,
     *,
     kind: RequestKind = STORE,
@@ -301,15 +310,16 @@ async def _past_bulk(
         # products), so don't read the whole sitemap up front; it's streamed below
         collections = await _collections(ctx, listing_emit, seen, paged.origin, None, kind=kind)
     walk = _sitemap_walk(ctx)
+    none_read = not seen.handles  # before the sitemap's products are added
     failed = await _fetch_documents(ctx, emit, _product_locs(walk), seen)
     _raise_if_none_read(ctx, failed)
-    return (not seen or walk.root_ok) and not walk.unread and not failed, collections
+    return (none_read or walk.root_ok) and not walk.unread and not failed, collections
 
 
 async def _page_products(
     ctx: StoreContext,
     emit: Emit,
-    seen: set[str],
+    seen: Seen,
     url: str,
     label: str,
     *,
@@ -366,7 +376,7 @@ async def _page_products(
         full_page = len(products) >= BULK_PAGE_SIZE
         products = [p for p in products if isinstance(p, dict)]
         handles = {str(p["handle"]).lower() for p in products if p.get("handle")}
-        new = handles - seen
+        new = handles - seen.handles
         logger.info(
             "%s: %d products (%d new) from %s", label, len(products), len(new), response.url
         )
@@ -377,7 +387,8 @@ async def _page_products(
             logger.warning("%s page repeated earlier products; stopping at %s", label, response.url)
             return done(Paging.COMPLETE if overlapping else Paging.FAILED)
         previous = handles
-        seen |= handles
+        seen.handles |= handles
+        seen.ids |= {str(p["id"]) for p in products if p.get("id") is not None}
         found += len(new)
         if remaining is not None:
             remaining -= new
@@ -432,7 +443,7 @@ def _unlisted(response: Response, label: str, url: str, first: bool) -> Paging |
 async def _collections(
     ctx: StoreContext,
     emit: Emit,
-    seen: set[str],
+    seen: Seen,
     base: str,
     listed: set[str] | None,
     *,
@@ -452,7 +463,7 @@ async def _collections(
     requests a URL only once, so collection items are built from this list.
     """
 
-    remaining = None if listed is None else listed - seen
+    remaining = None if listed is None else listed - seen.handles
 
     def cheaper_one_by_one(pages: int) -> bool:
         return remaining is not None and len(remaining) <= pages
@@ -617,9 +628,10 @@ async def _each(items: list[str]) -> AsyncIterator[str]:
 
 
 async def _fetch_documents(
-    ctx: StoreContext, emit: Emit, locs: AsyncIterator[str], seen: set[str]
+    ctx: StoreContext, emit: Emit, locs: AsyncIterator[str], seen: Seen
 ) -> int:
-    """Fetch each entry's JSON document, skipping products whose handles were seen.
+    """Fetch each entry's JSON document once per product: an entry whose handle was
+    seen is skipped, and a document whose product ID was seen isn't emitted.
 
     Returns how many listed products failed: no response, an error status other
     than 404 or 410, or an answer without a product. A 404, a 410 or a redirect
@@ -641,6 +653,11 @@ async def _fetch_documents(
                 if missed:
                     failed += 1
                 return
+            product_id = str(data["product"]["id"])
+            if product_id in seen.ids:
+                logger.debug("Product %s was already read; skipping %s", product_id, url)
+                return
+            seen.ids.add(product_id)
             data["url"] = response.url
             data["store"] = urllib.parse.urlsplit(response.url).netloc
             data["platform"] = "shopify"
@@ -655,8 +672,12 @@ async def _fetch_documents(
     async with asyncio.TaskGroup() as tg:
         async for loc in locs:
             handle = product_handle(loc)
-            if handle is not None and handle in seen:
-                continue
+            if handle is not None:
+                if handle in seen.handles:
+                    continue
+                # Claimed before the fetch, so a sitemap that lists the product again
+                # under each locale (/en-ca/products/<handle>) doesn't fetch it again
+                seen.handles.add(handle)
             # Take the slot before creating the task, so a huge sitemap doesn't
             # queue one task per entry
             await limiter.acquire()
