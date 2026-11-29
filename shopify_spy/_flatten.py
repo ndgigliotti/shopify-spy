@@ -411,8 +411,8 @@ def _generic(item: dict[str, Any]) -> list[dict[str, Any]]:
         "review_count": reviews,
         "sku": jsonld.text(item.get("sku")),
         **jsonld.codes(item, *jsonld.listify(item.get("offers"))),
-        # Not summary.currency, which is None when only the variants bring another
-        # currency, and this row's price is its variants' fallback
+        # The offers' own currency first, since this row's price is its variants'
+        # fallback; summary.currency is None when only the variants bring another
         **_jsonld_offer(item.get("offers"), currency=summary.currency),
         # "product_page" on Squarespace items; generic items have no source
         "source": item.get("source"),
