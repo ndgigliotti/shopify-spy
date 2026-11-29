@@ -15,7 +15,8 @@ import urllib.parse
 from collections.abc import Awaitable, Callable, Sequence
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
-Resolver = Callable[[str], Awaitable[list[IPAddress]]]
+# None: this machine doesn't look the URL's host up (a proxy does)
+Resolver = Callable[[str], Awaitable[list[IPAddress] | None]]
 
 # Shorthand IPv4 (127.1, 2130706433, 0x7f.0.0.1): curl, the OS resolver or a proxy
 # may turn these into addresses

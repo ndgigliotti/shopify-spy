@@ -62,6 +62,9 @@ class Request:
     timeout: float
     headers: Mapping[str, str] = field(default_factory=dict)
     body: bytes | None = None
+    # The checked addresses to connect to (#97): None lets the transport resolve the
+    # host, () means the lookup failed. Only CurlCffiFetcher reads it
+    connect_to: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +121,10 @@ class FetchConnectionError(FetchError):
 
 class FetchTLSError(FetchConnectionError):
     """Certificate verification failed."""
+
+
+class FetchAddressMismatch(FetchConnectionError):
+    """curl connected to an address outside ``Request.connect_to``: pinning didn't take."""
 
 
 class FetchTooLarge(FetchError):
@@ -329,6 +336,18 @@ def _split_url(url: str) -> tuple[str, str, int | None]:
         start = "//" if match["path"].startswith("//") else ":"
         raise ValueError(f"Relative URLs cannot have a path starting with {start!r}")
     return typed_scheme.lower(), host, port
+
+
+def _pin_key(url: str) -> tuple[str, int]:
+    """The ``(host, port)`` libcurl keys a ``CURLOPT_RESOLVE`` entry and its DNS
+    cache on; ValueError for a URL _split_url refuses or a scheme with no default port.
+    """
+    scheme, host, port = _split_url(url)
+    if port is None:
+        port = _DEFAULT_PORTS.get(scheme)
+        if port is None:
+            raise ValueError(f"no default port for {scheme!r}")
+    return host, port
 
 
 def _split_host(host: str) -> str:
