@@ -234,6 +234,41 @@ def test_aggregate_offer_takes_what_it_lacks_from_its_offers():
     assert (found.current, found.bounds, found.availability) == ([], [Decimal(5)], "SoldOut")
 
 
+def test_currencies_label_the_amounts_read():
+    found = offers(
+        [{"price": "10", "priceCurrency": "USD"}, {"price": "1200", "priceCurrency": "JPY"}]
+    )
+    assert (found.currencies, found.currency) == (["USD", "JPY"], "USD")
+    found = offers(
+        [{"price": "10", "priceCurrency": "usd"}, {"price": "12", "priceCurrency": "USD"}]
+    )
+    assert found.currencies == ["usd"]
+    # A code with no amount labels nothing
+    found = offers({"priceCurrency": "JPY"})
+    assert (found.currencies, found.currency) == ([], "JPY")
+    spec = {"price": "5", "priceCurrency": "EUR"}
+    assert offers({"priceSpecification": spec, "priceCurrency": "USD"}).currencies == ["EUR"]
+    assert offers({"priceSpecification": {"price": "5"}, "priceCurrency": "USD"}).currencies == [
+        "USD"
+    ]
+
+
+def test_currencies_of_an_aggregate_offers_inner_offers():
+    inner = [{"price": "1200", "priceCurrency": "JPY"}, {"price": "10", "priceCurrency": "USD"}]
+    assert offers({"@type": "AggregateOffer", "offers": inner}).currencies == ["JPY", "USD"]
+    # Inner offers without a code are labelled by the outer offer's
+    unlabelled = {"@type": "AggregateOffer", "priceCurrency": "EUR", "offers": [{"price": "3"}]}
+    assert offers(unlabelled).currencies == ["EUR"]
+    # Including an inner price beside a list price in another currency
+    spec = {"priceType": "ListPrice", "price": "12", "priceCurrency": "GBP"}
+    partly = {**unlabelled, "offers": [{"price": "10", "priceSpecification": spec}]}
+    assert offers(partly).currencies == ["EUR", "GBP"]
+    # Its own bounds stand, so the inner amounts and their currency aren't counted
+    own = {"@type": "AggregateOffer", "lowPrice": "5", "highPrice": "9", "priceCurrency": "USD"}
+    found = offers({**own, "offers": [{"price": "1200", "priceCurrency": "JPY"}]})
+    assert found.currencies == ["USD"]
+
+
 def test_availability_terms_without_namespace():
     for written in ("schema:OutOfStock", "http://schema.org/OutOfStock/", "OutOfStock"):
         assert offers({"availability": written}).availability == "OutOfStock"

@@ -18,7 +18,7 @@ from shopify_spy._export import (
     write_items,
     write_status,
 )
-from shopify_spy._flatten import COLUMNS
+from shopify_spy._flatten import COLUMNS, flatten
 from shopify_spy._results import StoreResult, StoreStatus
 
 FIXTURES = Path(__file__).parent / "fixtures" / "exporters"
@@ -1635,3 +1635,108 @@ def test_xml_replaces_characters_xml_forbids(tmp_path):
     (element,) = ElementTree.parse(path).getroot()
     assert element.find("title").text == "a�b�c�d�e �"
     assert element.find("ok").text == "\t\n"
+
+
+def _offer(price=None, currency=None):
+    return (
+        {"@type": "Offer"}
+        | ({"price": price} if price else {})
+        | ({"priceCurrency": currency} if currency else {})
+    )
+
+
+def _generic(offers=None, variants=()):
+    item = {"@type": "Product", "name": "Hat", "store": "j.test", "platform": "generic"}
+    item |= {"html_url": "https://j.test/hat", "image_urls": []}
+    if offers is not None:
+        item["offers"] = offers
+    if variants:
+        item |= {"variesBy": ["size"], "hasVariant": list(variants)}
+    return item
+
+
+def _variant(size, offers=None):
+    return {"@type": "Product", "sku": size, "size": size} | (
+        {"offers": offers} if offers is not None else {}
+    )
+
+
+def _prices(rows):
+    return [(r["price"], r["currency"], r["min_price"], r["max_price"]) for r in rows]
+
+
+def test_generic_offers_keep_their_own_currencies():
+    rows = flatten(_generic([_offer("10", "USD"), _offer("1200", "JPY")]))
+    assert _prices(rows) == [(Decimal(10), "USD", None, None), (Decimal(1200), "JPY", None, None)]
+
+
+def test_generic_variant_keeps_its_own_currency():
+    item = _generic(_offer("10", "USD"), [_variant("S", _offer("1200", "JPY"))])
+    assert _prices(flatten(item)) == [(Decimal(1200), "JPY", None, None)]
+
+
+def test_generic_offers_differing_only_in_case_are_one_currency():
+    rows = flatten(_generic([_offer("10", "usd"), _offer("12", "USD")]))
+    assert _prices(rows) == [
+        (Decimal(10), "usd", Decimal(10), Decimal(12)),
+        (Decimal(12), "USD", Decimal(10), Decimal(12)),
+    ]
+
+
+def test_generic_offer_without_a_currency_takes_the_products():
+    rows = flatten(_generic([_offer("10", "USD"), _offer("12")]))
+    assert _prices(rows) == [
+        (Decimal(10), "USD", Decimal(10), Decimal(12)),
+        (Decimal(12), "USD", Decimal(10), Decimal(12)),
+    ]
+
+
+def test_generic_variant_without_a_price_takes_the_products_currency_too():
+    item = _generic(_offer("10", "USD"), [_variant("S", _offer(currency="JPY"))])
+    assert _prices(flatten(item)) == [(Decimal(10), "USD", Decimal(10), Decimal(10))]
+
+
+def test_generic_variant_fallback_keeps_its_currency_when_the_product_is_mixed():
+    variants = [_variant("A", _offer("1200", "JPY")), _variant("B")]
+    rows = flatten(_generic(_offer("10", "USD"), variants))
+    assert _prices(rows) == [(Decimal(1200), "JPY", None, None), (Decimal(10), "USD", None, None)]
+
+
+def test_generic_variant_fallback_skips_a_currency_the_product_names_without_a_price():
+    variants = [_variant("A", _offer("1200", "JPY")), _variant("B")]
+    rows = flatten(_generic(_offer(currency="USD"), variants))
+    range_ = (Decimal(1200), Decimal(1200))
+    assert _prices(rows) == [(Decimal(1200), "JPY", *range_), (None, "JPY", *range_)]
+
+
+def test_generic_variant_priced_by_aggregate_bounds_takes_its_inner_currency():
+    inner = {"@type": "AggregateOffer", "lowPrice": "5", "highPrice": "10"}
+    inner["offers"] = [_offer("5", "EUR")]
+    item = _generic(_offer("10", "USD"), [_variant("S", inner)])
+    (row,) = flatten(item)
+    assert (row["price"], row["currency"]) == (Decimal(5), "EUR")
+
+
+def test_generic_variant_whose_own_offers_mix_currencies_has_no_price():
+    variant = _variant("S", [_offer("10", "USD"), _offer("1200", "JPY")])
+    (row,) = flatten(_generic(_offer("10", "USD"), [variant]))
+    assert (row["price"], row["compare_at_price"], row["currency"]) == (None, None, None)
+
+
+def _woo_variation(**flags):
+    small, large = WOO_PRODUCT["variations"]
+    record = {"prices": {"price": "2999", "regular_price": "2999", "currency_minor_unit": 2}}
+    return flatten(
+        WOO_PRODUCT | {"is_purchasable": True, "variations": [small, record | large | flags]}
+    )
+
+
+def test_woocommerce_variation_flags_override_the_parents():
+    rows = _woo_variation(on_sale=False, is_purchasable=False)
+    assert [(r["on_sale"], r["is_purchasable"]) for r in rows] == [(True, True), (False, False)]
+    assert rows[1]["price"] == Decimal("29.99")
+
+
+def test_woocommerce_variation_without_flags_keeps_the_parents():
+    rows = _woo_variation(on_sale=None)
+    assert [(r["on_sale"], r["is_purchasable"]) for r in rows] == [(True, True), (True, True)]

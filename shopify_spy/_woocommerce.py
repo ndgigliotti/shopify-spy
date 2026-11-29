@@ -525,17 +525,9 @@ def page_item(
     ``attributes`` and ``variations`` from the page's variation form; ``source``
     marks the item as partial and ``json_ld`` keeps the original.
     """
-    found = jsonld.offers(product.get("offers"))
-    in_stock = jsonld.in_stock(found.availability)
-    variants = jsonld.variants(product)
-    if variants and not (found.current or found.bounds):
-        # A ProductGroup (Yoast's, for a variable product) has its offers on its
-        # variants; it's in stock if any of them is
-        offers = [jsonld.listify(v.get("offers")) for v in variants]
-        found = jsonld.offers([o for each in offers for o in each])
-        stock = [jsonld.in_stock(a) for each in offers if (a := jsonld.offers(each).availability)]
-        in_stock = any(stock) if stock else None
-    prices = _prices(found.current, found.listed, found.bounds, found.currency)
+    found, in_stock = _page_offers(product)
+    currency = found.amounts_currency
+    prices = _prices(found.current, found.listed, found.bounds, currency)
     return {
         "id": post_id,
         "name": _name(jsonld.text(product.get("name")), site),
@@ -552,10 +544,30 @@ def page_item(
             prices["sale_price"] != prices["regular_price"] if prices["price"] is not None else None
         ),
         "is_in_stock": in_stock,
-        **_variations(form, found.currency, prices),
+        **_variations(form, currency, prices),
         "source": PAGE_SOURCE,
         "json_ld": product,
     }
+
+
+def _page_offers(product: dict[str, Any]) -> tuple[jsonld.Offers, bool | None]:
+    """A page product's offers and whether it's in stock.
+
+    The offers are empty, with no currency, when their amounts are in more than one:
+    no one amount or range spans 10 USD and 1200 JPY, nor labels a variation's."""
+    found = jsonld.offers(product.get("offers"))
+    in_stock = jsonld.in_stock(found.availability)
+    variants = jsonld.variants(product)
+    if variants and not (found.current or found.bounds):
+        # A ProductGroup (Yoast's, for a variable product) has its offers on its
+        # variants; it's in stock if any of them is
+        offers = [jsonld.listify(v.get("offers")) for v in variants]
+        found = jsonld.offers([o for each in offers for o in each])
+        stock = [jsonld.in_stock(a) for each in offers if (a := jsonld.offers(each).availability)]
+        in_stock = any(stock) if stock else None
+    if jsonld.mixed_currencies(found):
+        found = jsonld.Offers(availability=found.availability)
+    return found, in_stock
 
 
 def _variations(
@@ -568,26 +580,9 @@ def _variations(
     """
     if form is None:
         return {}
-    variations = []
-    for record in dicts(form.records):
-        values = record.get("attributes")
-        if not isinstance(values, dict):
-            continue
-        stock = record.get("is_in_stock")
-        variations.append(
-            {
-                "id": record.get("variation_id"),
-                "attributes": [
-                    {"name": _escape(form.name(field)), "value": value}
-                    for field, value in values.items()
-                    if isinstance(value, str)
-                ],
-                # Without its own price, a variation sells at the product's
-                "prices": _variation_prices(record, currency) or product_prices,
-                "sku": jsonld.text(record.get("sku")) or None,
-                "is_in_stock": stock if isinstance(stock, bool) else None,
-            }
-        )
+    variations = [
+        v for r in dicts(form.records) if (v := _variation(form, r, currency, product_prices))
+    ]
     if not variations:
         return {}
     attributes = [
@@ -599,6 +594,33 @@ def _variations(
         for found in form.fields.values()
     ]
     return {"attributes": attributes, "variations": variations}
+
+
+def _variation(
+    form: jsonld.VariationForm,
+    record: dict[str, Any],
+    currency: str | None,
+    product_prices: dict[str, Any],
+) -> dict[str, Any] | None:
+    """A Store API variation from a variation form record; None without attributes."""
+    values = record.get("attributes")
+    if not isinstance(values, dict):
+        return None
+    stock = record.get("is_in_stock")
+    own = _variation_prices(record, currency)
+    return {
+        "id": record.get("variation_id"),
+        "attributes": [
+            {"name": _escape(form.name(field)), "value": value}
+            for field, value in values.items()
+            if isinstance(value, str)
+        ],
+        # Without its own price, a variation sells at the product's
+        "prices": own or product_prices,
+        "on_sale": own["sale_price"] != own["regular_price"] if own else None,
+        "sku": jsonld.text(record.get("sku")) or None,
+        "is_in_stock": stock if isinstance(stock, bool) else None,
+    }
 
 
 def _name(name: str | None, site: str | None) -> str | None:

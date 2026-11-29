@@ -57,6 +57,20 @@ def test_bulk_short_page_stops():
     assert fetcher.count(SITEMAP) == 0
 
 
+@pytest.mark.parametrize("limit", [251, None])
+def test_bulk_page_overlapping_the_last_emits_only_new_products(limit):
+    routes = {bulk_url(1): products(250), bulk_url(2): products(2, start=249)}
+    items, _, _ = scrape(routes, max_items_per_store=limit)
+    ids = [i["product"]["id"] for i in items]
+    assert (len(ids), len(set(ids)), ids[-1]) == (251, 251, 250)
+
+
+def test_bulk_product_without_a_handle_is_emitted():
+    page = {"products": [product(0), product(1, handle=None), {"id": 2, "title": "No handle"}]}
+    items, _, _ = scrape({bulk_url(1): page})
+    assert [i["product"]["id"] for i in items] == [0, 1, 2]
+
+
 def test_bulk_item_shape():
     items, _, _ = scrape({bulk_url(1): products(1)})
     assert items == [

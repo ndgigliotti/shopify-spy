@@ -98,7 +98,7 @@ def _images(item: dict[str, Any], payload: dict[str, Any]) -> list[str]:
         for image in [*(payload.get("images") or []), payload.get("image")]
         if isinstance(image, dict)
     ]
-    return [u for u in urls if isinstance(u, str)]
+    return list(dict.fromkeys(u for u in urls if isinstance(u, str)))
 
 
 def is_magento(item: dict[str, Any]) -> bool:
@@ -225,12 +225,18 @@ def _magento(item: dict[str, Any]) -> ItemSummary:
 
 def generic_prices(item: dict[str, Any]) -> tuple[Decimal | None, Decimal | None, str | None]:
     """The lowest and highest price and the currency across a generic product's
-    ``offers`` and its variants' ``offers``, or Nones."""
+    ``offers`` and its variants' ``offers``, or Nones (all three when the amounts
+    are in more than one currency, since no one range spans them)."""
     found = [jsonld.offers(item.get("offers"))]
     found += [jsonld.offers(v.get("offers")) for v in jsonld.variants(item)]
+    if jsonld.mixed_currencies(*found):
+        return None, None, None
     # An offer set without a price of its own (an AggregateOffer) gives its bounds
     amounts = [a for o in found for a in (o.current or o.bounds)]
-    currency = next((o.currency for o in found if o.currency), None)
+    # The amounts' code, else the first named (with no amounts, or unlabelled ones)
+    currency = next((c for o in found for c in o.currencies), None) or next(
+        (o.currency for o in found if o.currency), None
+    )
     if not amounts:
         return None, None, currency
     return min(amounts), max(amounts), currency

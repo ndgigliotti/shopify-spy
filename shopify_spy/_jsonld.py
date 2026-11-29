@@ -471,7 +471,25 @@ class Offers:
     listed: list[Decimal] = field(default_factory=list)  # before a sale (ListPrice)
     bounds: list[Decimal] = field(default_factory=list)  # AggregateOffer low/high
     currency: str | None = None
+    # The distinct codes labelling the amounts above, compared ignoring case (first
+    # spelling kept); unlike ``currency``, a code given with no amount isn't counted
+    currencies: list[str] = field(default_factory=list)
     availability: str | None = None  # the first offer's, e.g. "InStock"
+
+    def label(self, code: str | None) -> None:
+        if code and code.casefold() not in {c.casefold() for c in self.currencies}:
+            self.currencies.append(code)
+
+    @property
+    def amounts_currency(self) -> str | None:
+        """The code labelling the amounts, else the first one the offers name (an
+        AggregateOffer's inner offers', say, when its own bounds were read)."""
+        return next(iter(self.currencies), None) or self.currency
+
+
+def mixed_currencies(*found: Offers) -> bool:
+    """Whether the amounts in ``found`` are in more than one currency (ignoring case)."""
+    return len({c.casefold() for o in found for c in o.currencies}) > 1
 
 
 def in_stock(availability: str | None) -> bool | None:
@@ -479,50 +497,89 @@ def in_stock(availability: str | None) -> bool | None:
     return None if availability is None else availability not in OUT_OF_STOCK
 
 
-def offers(value: Any, *, nested: bool = True) -> Offers:
+def offers(value: Any, *, nested: bool = True, currency: str | None = None) -> Offers:
     """Read Offer and AggregateOffer prices, directly or in ``priceSpecification``.
 
     An AggregateOffer's own ``offers`` give what it lacks: its prices, and its
-    availability (an in-stock offer's, if any)."""
+    availability (an in-stock offer's, if any). An offer without a ``priceCurrency``
+    is in ``currency`` (an inner offer, its AggregateOffer's)."""
     result = Offers()
     for offer in _dicts(value):
-        result.currency = result.currency or text(offer.get("priceCurrency"))
+        code = text(offer.get("priceCurrency")) or currency
+        result.currency = result.currency or code
         availability = term(offer.get("availability"))
         amounts = len(result.current) + len(result.bounds)
-        for key in ("lowPrice", "highPrice"):
-            if (bound := amount(offer.get(key))) is not None:
-                result.bounds.append(bound)
-        own = amount(offer.get("price"))
-        if own is not None:
-            result.current.append(own)
-        raw = offer.get("priceSpecification")
-        specs = _dicts(raw)
-        if isinstance(raw, dict):  # Yoast merges specifications into {"0": {...}, ...}
-            specs += _dicts(list(raw.values()))
-        for spec in specs:
-            spec_price = amount(spec.get("price"))
-            if spec_price is None:
-                continue
-            result.currency = result.currency or text(spec.get("priceCurrency"))
-            if term(spec.get("priceType")) in LIST_PRICES:
-                result.listed.append(spec_price)
-            elif own is None:
-                result.current.append(spec_price)
+        own = _own_amounts(result, offer, code)
+        _spec_amounts(result, offer, code, own)
         if nested and offer.get("offers"):
-            each = [offers(o, nested=False) for o in _dicts(offer["offers"])]
-            if amounts == len(result.current) + len(result.bounds):
-                for inner in each:
-                    result.current += inner.current
-                    result.listed += inner.listed
-                    result.bounds += inner.bounds
-            result.currency = result.currency or next(
-                (i.currency for i in each if i.currency), None
+            inner = _inner_offers(
+                result,
+                offer["offers"],
+                code,
+                merge=amounts == len(result.current) + len(result.bounds),
             )
-            states = [i.availability for i in each if i.availability]
-            in_stock = [s for s in states if s not in OUT_OF_STOCK]
-            availability = availability or next(iter(in_stock or states), None)
+            availability = availability or inner
         result.availability = result.availability or availability
     return result
+
+
+def _inner_offers(result: Offers, value: Any, code: str | None, *, merge: bool) -> str | None:
+    """Read an AggregateOffer's inner offers in its ``code``, adding their amounts
+    when ``merge``; return their availability (an in-stock offer's, if any)."""
+    each = [offers(o, nested=False, currency=code) for o in _dicts(value)]
+    if merge:
+        _merge(result, each)
+    result.currency = result.currency or next((i.currency for i in each if i.currency), None)
+    states = [i.availability for i in each if i.availability]
+    in_stock = [s for s in states if s not in OUT_OF_STOCK]
+    return next(iter(in_stock or states), None)
+
+
+def _own_amounts(result: Offers, offer: dict[str, Any], code: str | None) -> Decimal | None:
+    """Add an offer's own bounds and price, labelled ``code``; return its price."""
+    for key in ("lowPrice", "highPrice"):
+        if (bound := amount(offer.get(key))) is not None:
+            result.bounds.append(bound)
+            result.label(code)
+    own = amount(offer.get("price"))
+    if own is not None:
+        result.current.append(own)
+        result.label(code)
+    return own
+
+
+def _spec_amounts(
+    result: Offers, offer: dict[str, Any], code: str | None, own: Decimal | None
+) -> None:
+    """Add an offer's ``priceSpecification`` amounts: list prices, and its price
+    when the offer has no ``own``. Each is labelled by its specification's currency,
+    else the offer's ``code``."""
+    raw = offer.get("priceSpecification")
+    specs = _dicts(raw)
+    if isinstance(raw, dict):  # Yoast merges specifications into {"0": {...}, ...}
+        specs += _dicts(list(raw.values()))
+    for spec in specs:
+        spec_price = amount(spec.get("price"))
+        if spec_price is None:
+            continue
+        spec_code = text(spec.get("priceCurrency"))
+        result.currency = result.currency or spec_code
+        if term(spec.get("priceType")) in LIST_PRICES:
+            result.listed.append(spec_price)
+            result.label(spec_code or code)
+        elif own is None:
+            result.current.append(spec_price)
+            result.label(spec_code or code)
+
+
+def _merge(result: Offers, each: list[Offers]) -> None:
+    """Add inner offers' amounts and the currencies labelling them."""
+    for inner in each:
+        result.current += inner.current
+        result.listed += inner.listed
+        result.bounds += inner.bounds
+        for code in inner.currencies:
+            result.label(code)
 
 
 GTINS = ("gtin", "gtin13", "gtin12", "gtin14", "gtin8")

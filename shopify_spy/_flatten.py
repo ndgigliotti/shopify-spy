@@ -305,6 +305,12 @@ def _woocommerce(item: dict[str, Any]) -> list[dict[str, Any]]:
             | {f"option{i + 1}": values.get(n) for i, n in enumerate(names[:3])}
             # Entries the scrape merged the variation's record into have its prices
             | (_woo_offer(variation) if isinstance(variation.get("prices"), dict) else {})
+            # The variation's own flags, when its record was merged in; else the parent's
+            | {
+                k: v
+                for k in ("on_sale", "is_purchasable")
+                if isinstance(v := variation.get(k), bool)
+            }
         )
     return rows or [product]
 
@@ -398,7 +404,6 @@ def _generic(item: dict[str, Any]) -> list[dict[str, Any]]:
         "html_url": item.get("html_url"),
         "image_url": images[0] if images else None,
         "image_count": len(images),
-        "currency": summary.currency,
         "min_price": summary.min_price,
         "max_price": summary.max_price,
         "variant_count": len(offers) if per_offer else len(variants),
@@ -406,7 +411,9 @@ def _generic(item: dict[str, Any]) -> list[dict[str, Any]]:
         "review_count": reviews,
         "sku": jsonld.text(item.get("sku")),
         **jsonld.codes(item, *jsonld.listify(item.get("offers"))),
-        **_jsonld_offer(item.get("offers")),
+        # The offers' own currency first, since this row's price is its variants'
+        # fallback; summary.currency is None when only the variants bring another
+        **_jsonld_offer(item.get("offers"), currency=summary.currency),
         # "product_page" on Squarespace items; generic items have no source
         "source": item.get("source"),
     } | _image_paths(item)
@@ -420,7 +427,7 @@ def _generic(item: dict[str, Any]) -> list[dict[str, Any]]:
             }
             # Not the product row's codes, which are the first offer's that has one
             | jsonld.codes(offer, item)
-            | _jsonld_offer(offer)
+            | _jsonld_offer(offer, currency=product["currency"])
             for offer in offers
         ]
     return [_jsonld_variant(product, v, names) for v in variants] or [product]
@@ -453,23 +460,37 @@ def _codes(product: dict[str, Any], *nodes: Any) -> dict[str, Any]:
     return {key: found[key] or product.get(key) for key in found}
 
 
-def _jsonld_offer(value: Any, fallback: dict[str, Any] | None = None) -> dict[str, Any]:
+def _jsonld_offer(
+    value: Any, fallback: dict[str, Any] | None = None, *, currency: str | None = None
+) -> dict[str, Any]:
     """The price and stock columns of JSON-LD ``offers``.
 
-    Without a price, a variant keeps the product's ``fallback`` price and compare-at
-    price, as a Magento variant does."""
+    Without a price, a variant keeps the product's ``fallback`` price, compare-at price
+    and currency, as a Magento variant does. A price whose offers name no currency, or
+    a row without a price, is labelled ``currency``, else the fallback's. Offers in
+    more than one currency give no price at all, since the lowest of 10 USD and
+    1200 JPY means nothing."""
     found = jsonld.offers(value)
+    available = jsonld.in_stock(found.availability)
+    if jsonld.mixed_currencies(found):
+        return {"price": None, "compare_at_price": None, "currency": None, "available": available}
     amounts = found.current or found.bounds
     price = min(amounts) if amounts else None
     listed = max(found.listed) if found.listed else None
+    if fallback is not None:
+        currency = currency or fallback.get("currency")
     offer = {
         "price": price,
         "compare_at_price": listed if _below(price, listed) else None,
-        "available": jsonld.in_stock(found.availability),
+        # A code the offers name without a price doesn't label the row's min/max price
+        "currency": (found.amounts_currency if price is not None else None)
+        or currency
+        or found.currency,
+        "available": available,
     }
     if price is None and fallback is not None:
-        offer["price"] = fallback.get("price")
-        offer["compare_at_price"] = fallback.get("compare_at_price")
+        # The offers' own currency, if any, doesn't label the fallback's amount
+        offer |= {k: fallback.get(k) for k in ("price", "compare_at_price", "currency")}
     return offer
 
 

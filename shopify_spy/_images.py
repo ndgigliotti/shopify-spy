@@ -96,7 +96,8 @@ class ImageDownloader:
 
     async def process(self, item: dict[str, Any]) -> dict[str, Any]:
         """Add a ``scraped_images`` list to the item; failed downloads are omitted."""
-        urls = [u for u in item.get("image_urls") or [] if isinstance(u, str)]
+        # One record per URL, though an item can list one twice
+        urls = list(dict.fromkeys(u for u in item.get("image_urls") or [] if isinstance(u, str)))
         results = await asyncio.gather(
             *(self._results.get(u, lambda u=u: self._download(u)) for u in urls),
             return_exceptions=True,

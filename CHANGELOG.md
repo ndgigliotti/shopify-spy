@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.1 (unreleased)
+
+### Fixed
+
+- Generic and Squarespace product-page rows keep each offer's own currency, so
+  offers of `10 USD` and `1200 JPY` are no longer both labelled `USD`. When a
+  product's prices are in more than one currency, `summarize()` gives no
+  `min_price`, `max_price` or `currency`, and its unified rows leave `min_price`
+  and `max_price` blank. A WooCommerce item read from product pages whose offers
+  mix currencies has no prices or currency
+  ([#125](https://github.com/ndgigliotti/shopify-spy/issues/125)).
+- A WooCommerce variation row takes the variation's own `on_sale` and
+  `is_purchasable` (including `false`) instead of the parent product's
+  ([#125](https://github.com/ndgigliotti/shopify-spy/issues/125)).
+- A Shopify bulk page that repeats products from an earlier page no longer emits
+  them again, so they don't count toward `--limit` (`max_items_per_store`)
+  ([#125](https://github.com/ndgigliotti/shopify-spy/issues/125)).
+- An image URL an item lists twice (a Shopify product's `image` is also the first
+  of its `images`) gets one `scraped_images` record, and a Shopify item lists it
+  once in `image_urls`
+  ([#125](https://github.com/ndgigliotti/shopify-spy/issues/125)).
+
 ## 0.6.0
 
 ### Added
