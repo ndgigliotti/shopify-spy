@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import itertools
 import json
 import logging
 import signal
@@ -1039,7 +1038,9 @@ def _reserve_stem(base: str, output_dir: Path, ext: str, log_dir: Path) -> str:
     The log directory is shared by every run, so creating the log file exclusively
     keeps two runs started in the same second from writing to the same files.
     """
-    for n in itertools.count(1):
+    n = 0
+    while True:
+        n += 1
         stem = base if n == 1 else f"{base}-{n}"
         data = output_dir / "data" / f"{stem}{ext}"
         status = output_dir / "status" / f"{stem}_status.json"
@@ -1051,7 +1052,6 @@ def _reserve_stem(base: str, output_dir: Path, ext: str, log_dir: Path) -> str:
         except FileExistsError:
             continue
         return stem
-    raise AssertionError("unreachable")
 
 
 def _run_paths(
