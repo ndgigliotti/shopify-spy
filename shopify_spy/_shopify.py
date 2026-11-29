@@ -13,6 +13,7 @@ import re
 import urllib.parse
 from collections import deque
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 from shopify_spy import _sitemap as sitemap
@@ -41,6 +42,10 @@ COLLECTION_CONCURRENCY = 4
 YIELD_WINDOW = 10
 # Sitemap documents fetched at once per store (the session's slots still apply)
 FETCH_CONCURRENCY = 32
+# Localized sitemap entries held back until the unlocalized ones are fetched, so a
+# product listed both ways is emitted from its unlocalized document; past this many
+# they're fetched at once, so a mostly localized sitemap doesn't wait for its end
+DEFERRED_LOCALIZED_MAX = 1000
 
 # Shopify child sitemaps that never list products; collections come from
 # /collections.json, since /collections/<handle>.json answers 429 (issue #64)
@@ -132,7 +137,26 @@ class Paged(NamedTuple):
     outcome: Paging
     origin: str  # where the last response came from, after redirects
     requests: int
-    found: int  # products not seen before
+    found: int  # products not seen before, by ID
+
+
+@dataclass
+class Seen:
+    """What the store's sources have read so far.
+
+    A product's ID is its identity; a handle can be translated (``/fr/products/...``)
+    and collide with another product's, so handles only say which unlocalized
+    sitemap entries a product list already covered (issue #125).
+    """
+
+    ids: set[str] = field(default_factory=set)  # every product emitted
+    handles: set[str] = field(default_factory=set)  # lowercased, named by a product list
+
+
+def _product_id(product: dict[str, Any]) -> str | None:
+    """A product's ID as a string, so ``7`` from a list and ``"7"`` from a document match."""
+    value = product.get("id")
+    return None if value is None else str(value)
 
 
 async def run(ctx: StoreContext, emit: Emit) -> bool:
@@ -142,7 +166,7 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
     partway and the sitemap couldn't fill the gap, or when the collection list asked
     for couldn't be read to its end.
     """
-    seen_handles: set[str] = set()
+    seen = Seen()
     covered = True
     own_bulk = Paging.FAILED  # the store's own /products.json
     base = ctx.url
@@ -152,19 +176,17 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
     listing_emit = emit
     collections: CollectionList | None = None
     if ctx.products:
-        paged = await _page_products(
-            ctx, emit, seen_handles, get_bulk_products_url(ctx.url), "Bulk"
-        )
+        paged = await _page_products(ctx, emit, seen, get_bulk_products_url(ctx.url), "Bulk")
         own_bulk = paged.outcome
         if own_bulk is Paging.NOT_FOUND and not hostname(ctx.url).endswith(".myshopify.com"):
-            rehosted = await _myshopify_bulk(ctx, emit, seen_handles, paged.origin)
+            rehosted = await _myshopify_bulk(ctx, emit, seen, paged.origin)
             if rehosted is not None:
                 paged, listing_emit = rehosted
                 kind = MYSHOPIFY
         base = paged.origin
         if paged.outcome is not Paging.COMPLETE:
             covered, collections = await _past_bulk(
-                ctx, emit, seen_handles, paged, kind=kind, listing_emit=listing_emit
+                ctx, emit, seen, paged, kind=kind, listing_emit=listing_emit
             )
     if ctx.collections:
         if collections is None:
@@ -177,7 +199,7 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
 
 
 async def _myshopify_bulk(
-    ctx: StoreContext, emit: Emit, seen: set[str], own_origin: str
+    ctx: StoreContext, emit: Emit, seen: Seen, own_origin: str
 ) -> tuple[Paged, Emit] | None:
     """Page /products.json on the myshopify.com domain the homepage names (issue #92).
 
@@ -272,7 +294,7 @@ def _raise_if_none_read(ctx: StoreContext, failed: int) -> None:
 async def _past_bulk(
     ctx: StoreContext,
     emit: Emit,
-    seen: set[str],
+    seen: Seen,
     paged: Paged,
     *,
     kind: RequestKind = STORE,
@@ -301,15 +323,17 @@ async def _past_bulk(
         # products), so don't read the whole sitemap up front; it's streamed below
         collections = await _collections(ctx, listing_emit, seen, paged.origin, None, kind=kind)
     walk = _sitemap_walk(ctx)
+    # Taken before the sitemap's own documents are added to ``seen``
+    listed_any = bool(seen.ids or seen.handles)
     failed = await _fetch_documents(ctx, emit, _product_locs(walk), seen)
     _raise_if_none_read(ctx, failed)
-    return (not seen or walk.root_ok) and not walk.unread and not failed, collections
+    return (not listed_any or walk.root_ok) and not walk.unread and not failed, collections
 
 
 async def _page_products(
     ctx: StoreContext,
     emit: Emit,
-    seen: set[str],
+    seen: Seen,
     url: str,
     label: str,
     *,
@@ -324,14 +348,14 @@ async def _page_products(
     page 100 is as far as Shopify goes (page 101 answers 400).
 
     An ``overlapping`` list (a collection) shares products with lists paged before
-    it, so only products not seen yet are emitted. It is paged to the end even
+    it, so only products whose IDs weren't seen yet are emitted. It is paged to the end even
     when its first pages add nothing: a collection in the bulk order repeats the
     bulk window first, and its new products come after. It stops early once
-    ``remaining``, the products still being looked for, is empty.
+    ``remaining``, the handles still being looked for, is empty.
     """
     base = origin(url)
     pages = found = 0
-    previous: set[str] = set()
+    previous: set[str] = set()  # the last page's product IDs
 
     def done(outcome: Paging) -> Paged:
         return Paged(outcome, base, pages, found)
@@ -366,24 +390,25 @@ async def _page_products(
         full_page = len(products) >= BULK_PAGE_SIZE
         products = [p for p in products if isinstance(p, dict)]
         handles = {str(p["handle"]).lower() for p in products if p.get("handle")}
-        new = handles - seen
+        page_ids = {pid for p in products if (pid := _product_id(p)) is not None}
+        new = page_ids - seen.ids
         logger.info(
             "%s: %d products (%d new) from %s", label, len(products), len(new), response.url
         )
         # A server that ignores `page` would otherwise repeat this page forever. A
         # repeated bulk page says nothing about the products past it, so the sitemap
         # still has to fill the gap; a collection's are left to the sitemap anyway
-        if handles and (handles == previous if overlapping else not new):
+        if page_ids and (page_ids == previous if overlapping else not new):
             logger.warning("%s page repeated earlier products; stopping at %s", label, response.url)
             return done(Paging.COMPLETE if overlapping else Paging.FAILED)
-        previous = handles
-        seen |= handles
+        previous = page_ids
+        seen.handles |= handles
         found += len(new)
         if remaining is not None:
-            remaining -= new
-        # Without a handle a collection's product can't be told apart from one already
-        # emitted, so it's left to the bulk list, which emits its handle-less products
-        for product in _unemitted(products, new, handleless=not overlapping):
+            remaining -= handles
+        # Without an ID a collection's product can't be told apart from one already
+        # emitted, so it's left to the bulk list, which emits its ID-less products
+        for product in _unemitted(products, seen.ids, idless=not overlapping):
             handle = product.get("handle", "")
             await emit(
                 {
@@ -403,17 +428,23 @@ async def _page_products(
 
 
 def _unemitted(
-    products: list[dict[str, Any]], new: set[str], *, handleless: bool
+    products: list[dict[str, Any]], seen_ids: set[str], *, idless: bool
 ) -> list[dict[str, Any]]:
-    """The first product per handle in ``new`` (lowercased), so a page overlapping
-    an earlier one doesn't emit its products twice; ``handleless`` keeps products
-    without a handle."""
+    """The first product per ID not in ``seen_ids``, so a page overlapping an earlier
+    one, or a product read elsewhere under another handle, isn't emitted twice;
+    ``idless`` keeps products without an ID.
+
+    Each kept ID is added to ``seen_ids`` here, before any of them is emitted, so
+    concurrent collection workers and later sources see it.
+    """
     kept: list[dict[str, Any]] = []
-    pending = set(new)
     for product in products:
-        handle = str(product.get("handle") or "").lower()
-        if handle in pending or (handleless and not handle):
-            pending.discard(handle)
+        product_id = _product_id(product)
+        if product_id is None:
+            if idless:
+                kept.append(product)
+        elif product_id not in seen_ids:
+            seen_ids.add(product_id)
             kept.append(product)
     return kept
 
@@ -432,7 +463,7 @@ def _unlisted(response: Response, label: str, url: str, first: bool) -> Paging |
 async def _collections(
     ctx: StoreContext,
     emit: Emit,
-    seen: set[str],
+    seen: Seen,
     base: str,
     listed: set[str] | None,
     *,
@@ -452,7 +483,7 @@ async def _collections(
     requests a URL only once, so collection items are built from this list.
     """
 
-    remaining = None if listed is None else listed - seen
+    remaining = None if listed is None else listed - seen.handles
 
     def cheaper_one_by_one(pages: int) -> bool:
         return remaining is not None and len(remaining) <= pages
@@ -616,10 +647,44 @@ async def _each(items: list[str]) -> AsyncIterator[str]:
         yield item
 
 
+def _locale(loc: str) -> str | None:
+    """A localized sitemap entry's prefix (``fr`` for /fr/products/...), or None for
+    an unlocalized /products/... entry."""
+    path = urllib.parse.urlsplit(loc).path
+    return None if path.startswith("/products/") else path.split("/")[1]
+
+
+@dataclass
+class _Locale:
+    """A locale prefix's sitemap entries and how its recent fetches went."""
+
+    listed: int = 0
+    skipped: int = 0
+    # Whether each of its last YIELD_WINDOW finished fetches emitted a product
+    recent: deque[bool] = field(default_factory=lambda: deque(maxlen=YIELD_WINDOW))
+
+    def repeats_only(self, unlocalized: int) -> bool:
+        """Whether to stop fetching it: it can be a copy of the unlocalized catalog
+        (listed no more often), and none of its last YIELD_WINDOW fetches emitted.
+
+        A store listing products only under a prefix is never stopped, since its first
+        entries may all name products a product list already read.
+        """
+        full = len(self.recent) == YIELD_WINDOW
+        return self.listed <= unlocalized and full and not any(self.recent)
+
+
 async def _fetch_documents(
-    ctx: StoreContext, emit: Emit, locs: AsyncIterator[str], seen: set[str]
+    ctx: StoreContext, emit: Emit, locs: AsyncIterator[str], seen: Seen
 ) -> int:
-    """Fetch each entry's JSON document, skipping products whose handles were seen.
+    """Fetch each entry's JSON document and emit the products whose IDs weren't read.
+
+    An unlocalized /products/<handle> entry is skipped without a request when a
+    product list named its handle. A localized one (/fr/products/...) is always
+    fetched, since a translated handle can match another product's, but only after
+    the unlocalized entries (up to DEFERRED_LOCALIZED_MAX held at once), so a product
+    listed both ways comes from its unlocalized document. In that last phase a locale
+    whose last YIELD_WINDOW fetches emitted nothing stops (see ``_Locale``).
 
     Returns how many listed products failed: no response, an error status other
     than 404 or 410, or an answer without a product. A 404, a 410 or a redirect
@@ -627,9 +692,13 @@ async def _fetch_documents(
     """
     limiter = asyncio.Semaphore(FETCH_CONCURRENCY)
     failed = 0
+    locales: dict[str, _Locale] = {}
+    deferred: list[tuple[str, _Locale]] = []
+    unlocalized = 0
 
-    async def fetch(url: str) -> None:
+    async def fetch(url: str, locale: _Locale | None) -> None:
         nonlocal failed
+        emitted = False
         # The slot is held until the item is handed off, so a paused consumer
         # stops the fetching too
         try:
@@ -641,6 +710,14 @@ async def _fetch_documents(
                 if missed:
                     failed += 1
                 return
+            # No await between the check and the add, so two concurrent fetches of
+            # one product can't both emit it
+            product_id = str(data["product"]["id"])
+            if product_id in seen.ids:
+                logger.debug("Product %s was already read; dropping %s", product_id, url)
+                return
+            seen.ids.add(product_id)
+            emitted = True
             data["url"] = response.url
             data["store"] = urllib.parse.urlsplit(response.url).netloc
             data["platform"] = "shopify"
@@ -650,17 +727,49 @@ async def _fetch_documents(
             logger.info("Request failed: %s", exc)
             failed += 1
         finally:
+            if locale is not None:
+                locale.recent.append(emitted)
             limiter.release()
+
+    async def start(tg: asyncio.TaskGroup, loc: str, locale: _Locale | None) -> None:
+        # Take the slot before creating the task, so a huge sitemap doesn't
+        # queue one task per entry
+        await limiter.acquire()
+        tg.create_task(fetch(loc + ".json", locale))
 
     async with asyncio.TaskGroup() as tg:
         async for loc in locs:
-            handle = product_handle(loc)
-            if handle is not None and handle in seen:
+            prefix = _locale(loc)
+            if prefix is None:
+                unlocalized += 1
+                handle = product_handle(loc)
+                if handle is None or handle not in seen.handles:
+                    await start(tg, loc, None)
                 continue
-            # Take the slot before creating the task, so a huge sitemap doesn't
-            # queue one task per entry
+            locale = locales.setdefault(prefix, _Locale())
+            locale.listed += 1
+            deferred.append((loc, locale))
+            if len(deferred) >= DEFERRED_LOCALIZED_MAX:
+                for entry in deferred:
+                    await start(tg, *entry)
+                deferred.clear()
+    async with asyncio.TaskGroup() as tg:
+        for loc, locale in deferred:
+            # Checked once the slot is free, so the fetches that just finished count
             await limiter.acquire()
-            tg.create_task(fetch(loc + ".json"))
+            if locale.repeats_only(unlocalized):
+                limiter.release()
+                locale.skipped += 1
+                continue
+            tg.create_task(fetch(loc + ".json", locale))
+    for prefix, locale in locales.items():
+        if locale.skipped:
+            logger.info(
+                "Skipped %d localized entries under /%s/ after %d returned no new products",
+                locale.skipped,
+                prefix,
+                YIELD_WINDOW,
+            )
     if failed:
         logger.warning("%d listed products couldn't be read", failed)
     return failed

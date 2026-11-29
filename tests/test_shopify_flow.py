@@ -66,9 +66,21 @@ def test_bulk_page_overlapping_the_last_emits_only_new_products(limit):
 
 
 def test_bulk_product_without_a_handle_is_emitted():
-    page = {"products": [product(0), product(1, handle=None), {"id": 2, "title": "No handle"}]}
+    page = {
+        "products": [
+            product(0),
+            product(1, handle=None),
+            {"id": 2, "title": "No handle"},
+            {"handle": "no-id"},
+        ]
+    }
     items, _, _ = scrape({bulk_url(1): page})
-    assert [i["product"]["id"] for i in items] == [0, 1, 2]
+    assert [i["product"].get("id", i["product"].get("handle")) for i in items] == [
+        0,
+        1,
+        2,
+        "no-id",
+    ]
 
 
 def test_bulk_item_shape():
@@ -164,7 +176,7 @@ def test_sitemap_index_children_followed():
         SITEMAP: sitemapindex(child),
         child: urlset(f"{STORE}/products/a", f"{STORE}/products/b"),
         f"{STORE}/products/a.json": {"product": {"id": 1, "handle": "a"}},
-        f"{STORE}/products/b.json": {"product": {"id": 1, "handle": "b"}},
+        f"{STORE}/products/b.json": {"product": {"id": 2, "handle": "b"}},
     }
     items, _, _ = scrape(routes)
     assert sorted(i["product"]["handle"] for i in items) == ["a", "b"]
@@ -296,11 +308,18 @@ def test_partial_bulk_fetches_only_unseen_handles():
             f"{STORE}/products/p4?variant=1",  # query
             *(f"{STORE}/products/{h}" for h in unseen),
         ),
-        **{f"{STORE}/products/{h}.json": {"product": {"id": 1, "handle": h}} for h in unseen},
+        **{
+            f"{STORE}/products/{h}.json": {"product": {"id": 1000 + n, "handle": h}}
+            for n, h in enumerate(unseen)
+        },
+        # A localized entry is fetched whatever its handle, and dropped as already read
+        f"{STORE}/en-ca/products/p2.json": {"product": product(2)},
     }
     items, _, fetcher = scrape(routes)
     fetched = [u for u in requested(fetcher) if u.endswith(".json") and "/products/" in u]
-    assert sorted(fetched) == sorted(f"{STORE}/products/{h}.json" for h in unseen)
+    assert sorted(fetched) == sorted(
+        [f"{STORE}/en-ca/products/p2.json", *(f"{STORE}/products/{h}.json" for h in unseen)]
+    )
     assert len(items) == 252
     assert sorted(i["product"]["handle"] for i in items[250:]) == sorted(unseen)
 
@@ -337,8 +356,8 @@ def test_capped_bulk_pages_collections_then_sitemap(capped):
         collection_url("big", 2): products(50, 750),  # 50 new, then the end
         collection_url("small", 1): products(3, 800),
         SITEMAP: urlset(*(f"{STORE}/products/p{i}" for i in range(805))),
-        f"{STORE}/products/p803.json": {"product": {"id": 1, "handle": "p803"}},
-        f"{STORE}/products/p804.json": {"product": {"id": 1, "handle": "p804"}},
+        f"{STORE}/products/p803.json": {"product": {"id": 803, "handle": "p803"}},
+        f"{STORE}/products/p804.json": {"product": {"id": 804, "handle": "p804"}},
     }
     items, result, fetcher = scrape(routes)
     handles = [i["product"]["handle"] for i in items]
@@ -368,7 +387,7 @@ def test_few_missing_products_are_fetched_one_by_one_instead(capped):
         **capped,
         SITEMAP: urlset(*(f"{STORE}/products/p{i}" for i in range(752))),
         **{
-            f"{STORE}/products/p{i}.json": {"product": {"id": 1, "handle": f"p{i}"}}
+            f"{STORE}/products/p{i}.json": {"product": {"id": i, "handle": f"p{i}"}}
             for i in (750, 751)
         },
     }
@@ -454,9 +473,9 @@ def test_repeated_collection_list_page_makes_the_store_partial():
 
 
 def test_collection_product_with_a_null_handle_does_not_hide_one_named_none(capped):
-    page = {"products": [{"id": 1, "handle": "none"}, {"id": 2, "handle": None}]}
+    page = {"products": [{"id": 1001, "handle": "none"}, {"id": 1002, "handle": None}]}
     items, _, _ = scrape({**capped, collection_url("all", 1): page})
-    assert {"id": 1, "handle": "none"} in [i["product"] for i in items]
+    assert {"id": 1001, "handle": "none"} in [i["product"] for i in items]
 
 
 def test_collections_all_at_the_limit_goes_on_to_the_collection_list(capped):
@@ -603,7 +622,10 @@ def test_max_items_per_store_sitemap_stops_exactly():
     routes = {
         bulk_url(1): (404, ""),
         SITEMAP: urlset(*(f"{STORE}/products/{h}" for h in handles)),
-        **{f"{STORE}/products/{h}.json": {"product": {"id": 1, "handle": h}} for h in handles},
+        **{
+            f"{STORE}/products/{h}.json": {"product": {"id": i, "handle": h}}
+            for i, h in enumerate(handles)
+        },
     }
     items, result, _ = scrape(routes, max_items_per_store=2)
     assert len(items) == 2
@@ -619,7 +641,7 @@ def test_capped_store_with_collections_reads_the_list_once(capped):
             *(f"{STORE}/products/p{i}" for i in range(755)), f"{STORE}/collections/small"
         ),
         **{
-            f"{STORE}/products/p{i}.json": {"product": {"id": 1, "handle": f"p{i}"}}
+            f"{STORE}/products/p{i}.json": {"product": {"id": i, "handle": f"p{i}"}}
             for i in (753, 754)
         },
     }
@@ -638,7 +660,7 @@ def test_capped_store_reads_the_list_for_items_when_paging_skipped_it(capped):
         **capped,
         COLLECTIONS: collection_list(("c", 5)),
         SITEMAP: urlset(*(f"{STORE}/products/p{i}" for i in range(751))),
-        f"{STORE}/products/p750.json": {"product": {"id": 1, "handle": "p750"}},
+        f"{STORE}/products/p750.json": {"product": {"id": 750, "handle": "p750"}},
     }
     items, _, fetcher = scrape(routes, collections=True)
     assert fetcher.count(collection_url("all", 1)) == 0
@@ -665,7 +687,7 @@ def headless(**extra):
         HOMEPAGE: homepage("ACME.myshopify.com", "acme.myshopify.com"),
         bulk_url(1, ACME): products(3),
         SITEMAP: urlset(f"{STORE}/products/hat"),
-        HAT: {"product": {"id": 7, "handle": "hat"}},
+        HAT: {"product": {"id": 9000, "handle": "hat"}},  # an ID products(n) never reaches
         **extra,
     }
 
