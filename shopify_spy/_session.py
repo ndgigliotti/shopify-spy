@@ -276,6 +276,14 @@ class HostRegistry:
         return await self._resolved.get(key, lookup, keep=bool)
 
 
+def _same_pin_key(a: str, b: str) -> bool:
+    """Whether two URLs share a pin key, so ``HostRegistry.resolved`` gives both one answer."""
+    try:
+        return _pin_key(a) == _pin_key(b)
+    except ValueError:
+        return False
+
+
 async def _fetch_robots(key: str, session: StoreSession, kind: RequestKind) -> RobotsRules:
     try:
         response = await session.get(f"{key}/robots.txt", kind=kind)
@@ -455,16 +463,18 @@ class StoreSession:
         self._seen.add(key)
         return False
 
-    async def _store_private(self) -> bool:
-        """Whether the store's own URL is non-public, which exempts its requests."""
+    async def _store_private(self, url: str, resolved: list[IPAddress] | None) -> bool:
+        """Whether the store's own URL is non-public, which exempts its requests;
+        ``resolved`` is ``url``'s answer, reused when it's the store's pin key."""
         if self._store_is_private is None:
-            url = self.store_url
-            resolved = await self.registry.resolved(url, self.request_timeout)
+            store = self.store_url
+            if not _same_pin_key(url, store):
+                resolved = await self.registry.resolved(store, self.request_timeout)
             if resolved == []:
                 # A failed lookup isn't kept, so neither is its verdict: a later
                 # answer with private addresses must still exempt the store
                 return False
-            self._store_is_private = is_private_host(hostname(url), resolved or [])
+            self._store_is_private = is_private_host(hostname(store), resolved or [])
         return self._store_is_private
 
     async def _check_destination(self, url: str) -> tuple[str, ...] | None:
@@ -474,8 +484,8 @@ class StoreSession:
         A non-public store's hostnames are pinned too: the transport's DNS cache and
         connection reuse are shared, so no request to a host may go unpinned.
         """
-        exempt = await self._store_private()
         resolved = await self.registry.resolved(url, self.request_timeout)
+        exempt = await self._store_private(url, resolved)
         if not exempt:
             reason = non_public_reason(hostname(url), resolved or [])
             if reason is not None:

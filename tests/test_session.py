@@ -475,14 +475,14 @@ async def test_stalled_lookup_counts_as_failed():
         assert (await session.get("https://slow.test/y")).status == 200
     assert fetcher.count("https://slow.test/x") == 1
     # A failed lookup isn't kept, so each request, robots.txt included, looks the
-    # host up again, and the store's own (which stalls too) before it
+    # host up again, and the store's own (which stalls too) after it
     assert calls == [
-        "https://shop.example",
         "https://slow.test/x",
         "https://shop.example",
         "https://slow.test/robots.txt",
         "https://shop.example",
         "https://slow.test/y",
+        "https://shop.example",
     ]
 
 
@@ -564,7 +564,7 @@ async def test_proxied_lookup_is_not_pinned_and_asked_again():
     assert (await get(session, "https://internal.test/a")).status == 200
     assert (await get(session, "https://internal.test/b")).status == 200
     assert connect_tos(fetcher, "internal.test") == [None, None]
-    assert calls == ["https://shop.example", "https://internal.test/a", "https://internal.test/b"]
+    assert calls == ["https://internal.test/a", "https://shop.example", "https://internal.test/b"]
 
 
 def flaky_resolver(answers, calls):
@@ -657,10 +657,12 @@ async def test_private_store_failed_lookup_does_not_cache_it_as_public():
         },
         robots=False,
         store_url="http://internal.test",
-        resolver=flaky_resolver({"internal.test": [[], [], ["10.0.0.5"]]}, calls),
+        resolver=flaky_resolver({"internal.test": [[], ["10.0.0.5"]]}, calls),
     )
     assert (await get(session, "http://internal.test/x")).status == 200
     assert connect_tos(fetcher, "internal.test") == [(), ("10.0.0.5",)]
+    # The store's URL is looked up once per check, not again for its private status
+    assert calls == ["internal.test", "internal.test"]
 
 
 async def test_private_store_hostnames_are_pinned():
