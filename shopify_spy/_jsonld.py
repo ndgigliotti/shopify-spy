@@ -502,42 +502,12 @@ def offers(value: Any, *, nested: bool = True) -> Offers:
         result.currency = result.currency or code
         availability = term(offer.get("availability"))
         amounts = len(result.current) + len(result.bounds)
-        for key in ("lowPrice", "highPrice"):
-            if (bound := amount(offer.get(key))) is not None:
-                result.bounds.append(bound)
-                result.label(code)
-        own = amount(offer.get("price"))
-        if own is not None:
-            result.current.append(own)
-            result.label(code)
-        raw = offer.get("priceSpecification")
-        specs = _dicts(raw)
-        if isinstance(raw, dict):  # Yoast merges specifications into {"0": {...}, ...}
-            specs += _dicts(list(raw.values()))
-        for spec in specs:
-            spec_price = amount(spec.get("price"))
-            if spec_price is None:
-                continue
-            spec_code = text(spec.get("priceCurrency"))
-            result.currency = result.currency or spec_code
-            if term(spec.get("priceType")) in LIST_PRICES:
-                result.listed.append(spec_price)
-            elif own is None:
-                result.current.append(spec_price)
-            else:
-                continue
-            result.label(spec_code or code)
+        own = _own_amounts(result, offer, code)
+        _spec_amounts(result, offer, code, own)
         if nested and offer.get("offers"):
             each = [offers(o, nested=False) for o in _dicts(offer["offers"])]
             if amounts == len(result.current) + len(result.bounds):
-                for inner in each:
-                    result.current += inner.current
-                    result.listed += inner.listed
-                    result.bounds += inner.bounds
-                    for inner_code in inner.currencies or (
-                        [code] if inner.current or inner.listed or inner.bounds else []
-                    ):
-                        result.label(inner_code)
+                _merge(result, each, code)
             result.currency = result.currency or next(
                 (i.currency for i in each if i.currency), None
             )
@@ -546,6 +516,55 @@ def offers(value: Any, *, nested: bool = True) -> Offers:
             availability = availability or next(iter(in_stock or states), None)
         result.availability = result.availability or availability
     return result
+
+
+def _own_amounts(result: Offers, offer: dict[str, Any], code: str | None) -> Decimal | None:
+    """Add an offer's own bounds and price, labelled ``code``; return its price."""
+    for key in ("lowPrice", "highPrice"):
+        if (bound := amount(offer.get(key))) is not None:
+            result.bounds.append(bound)
+            result.label(code)
+    own = amount(offer.get("price"))
+    if own is not None:
+        result.current.append(own)
+        result.label(code)
+    return own
+
+
+def _spec_amounts(
+    result: Offers, offer: dict[str, Any], code: str | None, own: Decimal | None
+) -> None:
+    """Add an offer's ``priceSpecification`` amounts: list prices, and its price
+    when the offer has no ``own``. Each is labelled by its specification's currency,
+    else the offer's ``code``."""
+    raw = offer.get("priceSpecification")
+    specs = _dicts(raw)
+    if isinstance(raw, dict):  # Yoast merges specifications into {"0": {...}, ...}
+        specs += _dicts(list(raw.values()))
+    for spec in specs:
+        spec_price = amount(spec.get("price"))
+        if spec_price is None:
+            continue
+        spec_code = text(spec.get("priceCurrency"))
+        result.currency = result.currency or spec_code
+        if term(spec.get("priceType")) in LIST_PRICES:
+            result.listed.append(spec_price)
+        elif own is None:
+            result.current.append(spec_price)
+        else:
+            continue
+        result.label(spec_code or code)
+
+
+def _merge(result: Offers, each: list[Offers], code: str | None) -> None:
+    """Add inner offers' amounts, labelled by their currencies, else the outer ``code``."""
+    for inner in each:
+        result.current += inner.current
+        result.listed += inner.listed
+        result.bounds += inner.bounds
+        priced = inner.current or inner.listed or inner.bounds
+        for inner_code in inner.currencies or ([code] if priced else []):
+            result.label(inner_code)
 
 
 GTINS = ("gtin", "gtin13", "gtin12", "gtin14", "gtin8")

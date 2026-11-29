@@ -525,23 +525,8 @@ def page_item(
     ``attributes`` and ``variations`` from the page's variation form; ``source``
     marks the item as partial and ``json_ld`` keeps the original.
     """
-    found = jsonld.offers(product.get("offers"))
-    in_stock = jsonld.in_stock(found.availability)
-    variants = jsonld.variants(product)
-    if variants and not (found.current or found.bounds):
-        # A ProductGroup (Yoast's, for a variable product) has its offers on its
-        # variants; it's in stock if any of them is
-        offers = [jsonld.listify(v.get("offers")) for v in variants]
-        found = jsonld.offers([o for each in offers for o in each])
-        stock = [jsonld.in_stock(a) for each in offers if (a := jsonld.offers(each).availability)]
-        in_stock = any(stock) if stock else None
-    currency = found.currency
-    if jsonld.mixed_currencies(found):
-        # No one amount or range spans 10 USD and 1200 JPY, nor labels a variation's
-        currency = None
-        prices = _prices([], [], [], None)
-    else:
-        prices = _prices(found.current, found.listed, found.bounds, currency)
+    found, in_stock = _page_offers(product)
+    prices = _prices(found.current, found.listed, found.bounds, found.currency)
     return {
         "id": post_id,
         "name": _name(jsonld.text(product.get("name")), site),
@@ -558,10 +543,30 @@ def page_item(
             prices["sale_price"] != prices["regular_price"] if prices["price"] is not None else None
         ),
         "is_in_stock": in_stock,
-        **_variations(form, currency, prices),
+        **_variations(form, found.currency, prices),
         "source": PAGE_SOURCE,
         "json_ld": product,
     }
+
+
+def _page_offers(product: dict[str, Any]) -> tuple[jsonld.Offers, bool | None]:
+    """A page product's offers and whether it's in stock.
+
+    The offers are empty, with no currency, when their amounts are in more than one:
+    no one amount or range spans 10 USD and 1200 JPY, nor labels a variation's."""
+    found = jsonld.offers(product.get("offers"))
+    in_stock = jsonld.in_stock(found.availability)
+    variants = jsonld.variants(product)
+    if variants and not (found.current or found.bounds):
+        # A ProductGroup (Yoast's, for a variable product) has its offers on its
+        # variants; it's in stock if any of them is
+        offers = [jsonld.listify(v.get("offers")) for v in variants]
+        found = jsonld.offers([o for each in offers for o in each])
+        stock = [jsonld.in_stock(a) for each in offers if (a := jsonld.offers(each).availability)]
+        in_stock = any(stock) if stock else None
+    if jsonld.mixed_currencies(found):
+        found = jsonld.Offers(availability=found.availability)
+    return found, in_stock
 
 
 def _variations(
