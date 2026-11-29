@@ -152,6 +152,10 @@ class Seen:
     ids: set[str] = field(default_factory=set)  # every product emitted
     handles: set[str] = field(default_factory=set)  # lowercased, named by a product list
 
+    def empty(self) -> bool:
+        """Whether no source has read a product yet."""
+        return not (self.ids or self.handles)
+
 
 def _product_id(product: dict[str, Any]) -> str | None:
     """A product's ID as a string, so ``7`` from a list and ``"7"`` from a document match."""
@@ -324,10 +328,10 @@ async def _past_bulk(
         collections = await _collections(ctx, listing_emit, seen, paged.origin, None, kind=kind)
     walk = _sitemap_walk(ctx)
     # Taken before the sitemap's own documents are added to ``seen``
-    listed_any = bool(seen.ids or seen.handles)
+    none_listed = seen.empty()
     failed = await _fetch_documents(ctx, emit, _product_locs(walk), seen)
     _raise_if_none_read(ctx, failed)
-    return (not listed_any or walk.root_ok) and not walk.unread and not failed, collections
+    return (none_listed or walk.root_ok) and not walk.unread and not failed, collections
 
 
 async def _page_products(
@@ -348,10 +352,10 @@ async def _page_products(
     page 100 is as far as Shopify goes (page 101 answers 400).
 
     An ``overlapping`` list (a collection) shares products with lists paged before
-    it, so only products whose IDs weren't seen yet are emitted. It is paged to the end even
-    when its first pages add nothing: a collection in the bulk order repeats the
-    bulk window first, and its new products come after. It stops early once
-    ``remaining``, the handles still being looked for, is empty.
+    it, so only products whose IDs weren't seen yet are emitted. It is paged to the
+    end even when its first pages add nothing: a collection in the bulk order
+    repeats the bulk window first, and its new products come after. It stops early
+    once ``remaining``, the handles still being looked for, is empty.
     """
     base = origin(url)
     pages = found = 0
@@ -373,20 +377,9 @@ async def _page_products(
         pages += 1
         first = pages == 1
         base = origin(response.url)
-        if (unlisted := _unlisted(response, label, url, first)) is not None:
-            return done(unlisted)
-        data = response.json_or_none()
-        products = data.get("products") if isinstance(data, dict) else None
-        if products == [] and not first:
-            # The previous page was full, so the list was an exact multiple of the page size
-            return done(Paging.COMPLETE)
-        if not isinstance(products, list) or not products:
-            logger.info("%s empty for %s", label, url)
-            return done(Paging.FAILED)
-
-        parsed = urllib.parse.urlsplit(response.url)
-        store = parsed.netloc
-        base_url = f"{parsed.scheme}://{store}/products/"
+        products = _listed_products(response, label, url, first)
+        if isinstance(products, Paging):
+            return done(products)
         full_page = len(products) >= BULK_PAGE_SIZE
         products = [p for p in products if isinstance(p, dict)]
         handles = {str(p["handle"]).lower() for p in products if p.get("handle")}
@@ -408,23 +401,49 @@ async def _page_products(
             remaining -= handles
         # Without an ID a collection's product can't be told apart from one already
         # emitted, so it's left to the bulk list, which emits its ID-less products
-        for product in _unemitted(products, seen.ids, idless=not overlapping):
-            handle = product.get("handle", "")
-            await emit(
-                {
-                    "product": product,
-                    "url": f"{base_url}{handle}.json",
-                    "store": store,
-                    "platform": "shopify",
-                    "image_urls": image_urls(product, ctx.images),
-                }
-            )
+        unemitted = _unemitted(products, seen.ids, idless=not overlapping)
+        await _emit_listed(ctx, emit, unemitted, response.url)
         if not full_page or remaining == set():
             return done(Paging.COMPLETE)
         if pages >= MAX_PAGES:
             logger.info("%s reached Shopify's 100-page limit at %s", label, response.url)
             return done(Paging.CAPPED)
         url = next_page_url(response.url)
+
+
+def _listed_products(response: Response, label: str, url: str, first: bool) -> list[Any] | Paging:
+    """A list page's products, or how paging ends if it has none."""
+    if (unlisted := _unlisted(response, label, url, first)) is not None:
+        return unlisted
+    data = response.json_or_none()
+    products = data.get("products") if isinstance(data, dict) else None
+    if products == [] and not first:
+        # The previous page was full, so the list was an exact multiple of the page size
+        return Paging.COMPLETE
+    if not isinstance(products, list) or not products:
+        logger.info("%s empty for %s", label, url)
+        return Paging.FAILED
+    return products
+
+
+async def _emit_listed(
+    ctx: StoreContext, emit: Emit, products: list[dict[str, Any]], page_url: str
+) -> None:
+    """Emit products from a list page, each under its /products/<handle>.json URL."""
+    parsed = urllib.parse.urlsplit(page_url)
+    store = parsed.netloc
+    base_url = f"{parsed.scheme}://{store}/products/"
+    for product in products:
+        handle = product.get("handle", "")
+        await emit(
+            {
+                "product": product,
+                "url": f"{base_url}{handle}.json",
+                "store": store,
+                "platform": "shopify",
+                "image_urls": image_urls(product, ctx.images),
+            }
+        )
 
 
 def _unemitted(
@@ -690,89 +709,111 @@ async def _fetch_documents(
     than 404 or 410, or an answer without a product. A 404, a 410 or a redirect
     to another page means the product no longer exists.
     """
-    limiter = asyncio.Semaphore(FETCH_CONCURRENCY)
-    failed = 0
-    locales: dict[str, _Locale] = {}
-    deferred: list[tuple[str, _Locale]] = []
-    unlocalized = 0
+    documents = _Documents(ctx, emit, seen)
+    async with asyncio.TaskGroup() as tg:
+        async for loc in locs:
+            await documents.take(tg, loc)
+    async with asyncio.TaskGroup() as tg:
+        await documents.fetch_deferred(tg)
+    documents.log_skipped()
+    if documents.failed:
+        logger.warning("%d listed products couldn't be read", documents.failed)
+    return documents.failed
 
-    async def fetch(url: str, locale: _Locale | None) -> None:
-        nonlocal failed
+
+class _Documents:
+    """The sitemap documents of one ``_fetch_documents`` call."""
+
+    def __init__(self, ctx: StoreContext, emit: Emit, seen: Seen) -> None:
+        self.ctx = ctx
+        self.emit = emit
+        self.seen = seen
+        self.limiter = asyncio.Semaphore(FETCH_CONCURRENCY)
+        self.failed = 0
+        self.unlocalized = 0  # unlocalized entries listed, fetched or not
+        self.locales: dict[str, _Locale] = {}
+        self.deferred: list[tuple[str, _Locale]] = []
+
+    async def take(self, tg: asyncio.TaskGroup, loc: str) -> None:
+        """Fetch an unlocalized entry now, or hold a localized one for later."""
+        prefix = _locale(loc)
+        if prefix is None:
+            self.unlocalized += 1
+            handle = product_handle(loc)
+            if handle is None or handle not in self.seen.handles:
+                await self.start(tg, loc, None)
+            return
+        locale = self.locales.setdefault(prefix, _Locale())
+        locale.listed += 1
+        self.deferred.append((loc, locale))
+        if len(self.deferred) >= DEFERRED_LOCALIZED_MAX:
+            for entry in self.deferred:
+                await self.start(tg, *entry)
+            self.deferred.clear()
+
+    async def start(self, tg: asyncio.TaskGroup, loc: str, locale: _Locale | None) -> None:
+        # Take the slot before creating the task, so a huge sitemap doesn't
+        # queue one task per entry
+        await self.limiter.acquire()
+        tg.create_task(self.fetch(loc + ".json", locale))
+
+    async def fetch_deferred(self, tg: asyncio.TaskGroup) -> None:
+        for loc, locale in self.deferred:
+            # Checked once the slot is free, so the fetches that just finished count
+            await self.limiter.acquire()
+            if locale.repeats_only(self.unlocalized):
+                self.limiter.release()
+                locale.skipped += 1
+                continue
+            tg.create_task(self.fetch(loc + ".json", locale))
+
+    async def fetch(self, url: str, locale: _Locale | None) -> None:
         emitted = False
         # The slot is held until the item is handed off, so a paused consumer
         # stops the fetching too
         try:
-            response = await ctx.session.get(url)
-            if response is None:  # robots.txt, or a redirect target already fetched
-                return
-            data, missed = _listed_document(response, url)
-            if data is None:
-                if missed:
-                    failed += 1
-                return
-            # No await between the check and the add, so two concurrent fetches of
-            # one product can't both emit it
-            product_id = str(data["product"]["id"])
-            if product_id in seen.ids:
-                logger.debug("Product %s was already read; dropping %s", product_id, url)
-                return
-            seen.ids.add(product_id)
-            emitted = True
-            data["url"] = response.url
-            data["store"] = urllib.parse.urlsplit(response.url).netloc
-            data["platform"] = "shopify"
-            data["image_urls"] = image_urls(data, ctx.images)
-            await emit(data)
+            emitted = await self.read(url)
         except RequestFailed as exc:
             logger.info("Request failed: %s", exc)
-            failed += 1
+            self.failed += 1
         finally:
             if locale is not None:
                 locale.recent.append(emitted)
-            limiter.release()
+            self.limiter.release()
 
-    async def start(tg: asyncio.TaskGroup, loc: str, locale: _Locale | None) -> None:
-        # Take the slot before creating the task, so a huge sitemap doesn't
-        # queue one task per entry
-        await limiter.acquire()
-        tg.create_task(fetch(loc + ".json", locale))
+    async def read(self, url: str) -> bool:
+        """Emit the product at ``url`` unless its ID was read; return whether it was emitted."""
+        response = await self.ctx.session.get(url)
+        if response is None:  # robots.txt, or a redirect target already fetched
+            return False
+        data, missed = _listed_document(response, url)
+        if data is None:
+            if missed:
+                self.failed += 1
+            return False
+        # No await between the check and the add, so two concurrent fetches of
+        # one product can't both emit it
+        product_id = str(data["product"]["id"])
+        if product_id in self.seen.ids:
+            logger.debug("Product %s was already read; dropping %s", product_id, url)
+            return False
+        self.seen.ids.add(product_id)
+        data["url"] = response.url
+        data["store"] = urllib.parse.urlsplit(response.url).netloc
+        data["platform"] = "shopify"
+        data["image_urls"] = image_urls(data, self.ctx.images)
+        await self.emit(data)
+        return True
 
-    async with asyncio.TaskGroup() as tg:
-        async for loc in locs:
-            prefix = _locale(loc)
-            if prefix is None:
-                unlocalized += 1
-                handle = product_handle(loc)
-                if handle is None or handle not in seen.handles:
-                    await start(tg, loc, None)
-                continue
-            locale = locales.setdefault(prefix, _Locale())
-            locale.listed += 1
-            deferred.append((loc, locale))
-            if len(deferred) >= DEFERRED_LOCALIZED_MAX:
-                for entry in deferred:
-                    await start(tg, *entry)
-                deferred.clear()
-    async with asyncio.TaskGroup() as tg:
-        for loc, locale in deferred:
-            # Checked once the slot is free, so the fetches that just finished count
-            await limiter.acquire()
-            if locale.repeats_only(unlocalized):
-                limiter.release()
-                locale.skipped += 1
-                continue
-            tg.create_task(fetch(loc + ".json", locale))
-    for prefix, locale in locales.items():
-        if locale.skipped:
-            logger.info(
-                "Skipped %d localized entries under /%s/ after %d returned no new products",
-                locale.skipped,
-                prefix,
-                YIELD_WINDOW,
-            )
-    if failed:
-        logger.warning("%d listed products couldn't be read", failed)
-    return failed
+    def log_skipped(self) -> None:
+        for prefix, locale in self.locales.items():
+            if locale.skipped:
+                logger.info(
+                    "Skipped %d localized entries under /%s/ after %d returned no new products",
+                    locale.skipped,
+                    prefix,
+                    YIELD_WINDOW,
+                )
 
 
 def _listed_document(response: Response, url: str) -> tuple[dict[str, Any] | None, bool]:
