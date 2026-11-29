@@ -240,6 +240,9 @@ def _shopify_collection(item: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+WOO_FLAGS = ("on_sale", "is_purchasable")
+
+
 def _woocommerce(item: dict[str, Any]) -> list[dict[str, Any]]:
     summary = summarize(item)
     images = dicts(item.get("images"))
@@ -305,6 +308,8 @@ def _woocommerce(item: dict[str, Any]) -> list[dict[str, Any]]:
             | {f"option{i + 1}": values.get(n) for i, n in enumerate(names[:3])}
             # Entries the scrape merged the variation's record into have its prices
             | (_woo_offer(variation) if isinstance(variation.get("prices"), dict) else {})
+            # The variation's own flags, when its record was merged in; else the parent's
+            | {k: v for k in WOO_FLAGS if isinstance(v := variation.get(k), bool)}
         )
     return rows or [product]
 

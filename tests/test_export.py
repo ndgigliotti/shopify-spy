@@ -1706,3 +1706,22 @@ def test_generic_variant_whose_own_offers_mix_currencies_has_no_price():
     variant = _variant("S", [_offer("10", "USD"), _offer("1200", "JPY")])
     (row,) = flatten(_generic(_offer("10", "USD"), [variant]))
     assert (row["price"], row["compare_at_price"], row["currency"]) == (None, None, None)
+
+
+def _woo_variation(**flags):
+    small, large = WOO_PRODUCT["variations"]
+    record = {"prices": {"price": "2999", "regular_price": "2999", "currency_minor_unit": 2}}
+    return flatten(
+        WOO_PRODUCT | {"is_purchasable": True, "variations": [small, record | large | flags]}
+    )
+
+
+def test_woocommerce_variation_flags_override_the_parents():
+    rows = _woo_variation(on_sale=False, is_purchasable=False)
+    assert [(r["on_sale"], r["is_purchasable"]) for r in rows] == [(True, True), (False, False)]
+    assert rows[1]["price"] == Decimal("29.99")
+
+
+def test_woocommerce_variation_without_flags_keeps_the_parents():
+    rows = _woo_variation(on_sale=None)
+    assert [(r["on_sale"], r["is_purchasable"]) for r in rows] == [(True, True), (True, True)]
