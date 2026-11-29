@@ -555,11 +555,10 @@ def _spec_amounts(
         result.currency = result.currency or spec_code
         if term(spec.get("priceType")) in LIST_PRICES:
             result.listed.append(spec_price)
+            result.label(spec_code or code)
         elif own is None:
             result.current.append(spec_price)
-        else:
-            continue
-        result.label(spec_code or code)
+            result.label(spec_code or code)
 
 
 def _merge(result: Offers, each: list[Offers], code: str | None) -> None:
