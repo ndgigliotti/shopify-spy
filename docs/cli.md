@@ -147,7 +147,7 @@ Requests honor the `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` envir
 - Credentials in the URL are masked in logs and errors (`http://USER:***@gateway:PORT`).
 - `--proxy` takes credentials as typed. In the environment variables, a `/`, `?` or `#` in them must be percent-encoded (`%2F`, `%3F`, `%23`).
 - To keep a password out of shell history and process lists, or out of a coding agent's transcript, set it in the environment before starting the shell or agent rather than passing it to `--proxy`.
-- Through a proxy, only literal IP addresses and `localhost` names are checked against the [non-public address rule](troubleshooting.md#refused-requests-to-non-public-addresses), since the proxy resolves hostnames itself.
+- Through a proxy, only literal IP addresses and `localhost` names are checked against the [non-public address rule](troubleshooting.md#refused-requests-to-non-public-addresses), since the proxy resolves hostnames itself, and connections aren't pinned to checked addresses.
 - A proxy changes the address stores see, not the pace: the throttle, `Crawl-delay`, `Request-rate` and `Retry-After` apply the same way through it.
 
 A proxy's 407 (refused credentials) counts as [`no_response`](troubleshooting.md#store-statuses). A store that never answers while a proxy is in use gets a hint saying to check the proxy, or its credentials after a 407, in the CLI's end-of-run summary, the status file and `StoreResult.hint`.

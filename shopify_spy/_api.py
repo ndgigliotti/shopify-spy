@@ -555,7 +555,8 @@ _SCRAPE_DOC = """
             in it are masked in logs and errors. It gives a fixed egress, not a way
             around a store's rate limits. Ignored with a custom ``fetcher_factory``.
             Through a proxy, only literal IPs and localhost names are checked
-            against the refusal of non-public addresses.
+            against the refusal of non-public addresses, and connections aren't
+            pinned to checked addresses.
         impersonate: The browser profile a store's requests start with. By default
             (None), requests go through curl_cffi with a current browser's TLS and
             HTTP/2 settings and headers, starting as "{default_profile}"; a switch
@@ -599,7 +600,8 @@ _SCRAPE_DOC = """
         strict: Count any failed (or partial) store, not only all of them
             (default {strict}).
         fetcher_factory: Provisional. A callable returning a custom transport.
-            Hostnames aren't resolved for the refusal of non-public addresses.
+            Hostnames aren't resolved for the refusal of non-public addresses,
+            and connections aren't pinned to checked addresses.
 
     Failures: a store fails when it is blocked (403, robots.txt), rate limited
     (429), not found, unavailable (5xx), times out, can't be reached, or errors
@@ -618,7 +620,9 @@ _SCRAPE_DOC = """
     and ``products_from`` also name the ``myshopify.com`` domain a headless store's
     products came from. Invalid URLs and options raise ValueError at call time.
     Requests to non-public addresses (loopback, private networks, cloud metadata)
-    are refused with a warning unless the store's own URL is on one.
+    are refused with a warning unless the store's own URL is on one. Without a
+    proxy, a hostname is looked up once and connected to only at the addresses
+    checked.
 
     Items are each platform's native shape plus ``store``, ``platform``
     ("shopify", "woocommerce", "magento", "bigcommerce", "generic" or "squarespace")

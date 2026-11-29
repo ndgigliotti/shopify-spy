@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- Without a proxy, a store-supplied hostname is looked up once per host and port
+  for the run, and the connection goes only to the addresses checked against the
+  non-public address rule, so a name can no longer answer public for the check and
+  private for the connection (DNS rebinding). The `Host` header and certificate
+  checks still use the name. A failed lookup now fails the request as a DNS
+  failure instead of leaving the name to curl, and a connection to any other
+  address fails with a warning and isn't retried. Through a proxy or a custom
+  transport, hostnames are neither checked nor pinned
+  ([#97](https://github.com/ndgigliotti/shopify-spy/issues/97)).
+
 ## 0.6.1
 
 ### Added

@@ -90,10 +90,11 @@ Redirects, image URLs, sitemap entries and product links all come from the store
 
 A store whose own URL is on a non-public address, such as `http://127.0.0.1:8000` or a LAN host whose name resolves only to private addresses, is exempt: its requests aren't checked. There is no option to turn the check off. A refused redirect or link usually leaves the store as `0 items`, since the store did answer. A refused store URL, such as a name with both public and private addresses, shows as `no response`.
 
-- **Proxies:** with `--proxy` or a proxy environment variable, the proxy resolves hostnames, so only literal IP addresses and `localhost` names are checked. See [Proxies](cli.md#proxies).
-- **Custom transports:** with the library's `fetcher_factory`, hostnames aren't resolved for the check; literal IPs and `localhost` names still are.
+- **Direct connections:** without a proxy, each hostname is looked up once per host and port for the run, and the connection goes only to the addresses that were checked, so a name can't answer public for the check and private for the connection. The `Host` header and certificate checks still use the name. The checked addresses stay fixed for the run, so a store whose DNS moves it to new addresses mid-run keeps being connected at the old ones. A lookup that fails counts as a DNS failure and is retried like one, with a fresh lookup; the name is never left to a second, unchecked lookup. A non-public store's hostnames are pinned the same way, only not refused.
+- **`Connected to ADDR for URL, which is not a checked address (A, B)`:** a warning that the connection went to an address other than the checked ones. That means pinning didn't take, so please [report it as a bug](https://github.com/ndgigliotti/shopify-spy/issues). The request isn't retried, and if it was the store's own, the store can end as `no response`.
+- **Proxies:** with `--proxy` or a proxy environment variable, the proxy resolves hostnames and connects, so hostnames are neither checked nor pinned; only literal IP addresses and `localhost` names are checked. A proxy that can reach private networks is the proxy's own concern. See [Proxies](cli.md#proxies).
+- **Custom transports:** with the library's `fetcher_factory`, hostnames are neither checked nor pinned; literal IPs and `localhost` names are still checked.
 - **Local DNS that answers with fake or blocking addresses:** some tools answer public names with addresses that aren't public, such as the 198.18.0.0/15 fake-IP range of TUN-mode proxy tools, or `0.0.0.0` from ad-blocking DNS. Those answers show up as refusals, or exempt a store whose every name gets one. Point the scraper at that tool's proxy with `--proxy` instead.
-- **What it doesn't cover:** the check runs before each request, so a name whose DNS answer changes between the check and the connection isn't caught.
 
 ## Large Shopify catalogs
 
