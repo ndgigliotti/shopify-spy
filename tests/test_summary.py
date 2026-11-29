@@ -489,3 +489,10 @@ def test_generic_currency_without_an_amount_is_not_mixed():
 def test_generic_currencies_differing_in_case_keep_the_range():
     lower = {"price": "12", "priceCurrency": "usd"}
     assert _range({"offers": [lower, USD]}) == (Decimal(10), Decimal(12), "usd")
+
+
+def test_shopify_image_listed_twice_is_one_url():
+    image = {"src": "https://cdn.test/hat.jpg"}
+    product = {**SHOPIFY_PRODUCT["product"], "image": image, "images": [image]}
+    s = spy.summarize({**SHOPIFY_PRODUCT, "product": product, "image_urls": []})
+    assert s.image_urls == ["https://cdn.test/hat.jpg"]

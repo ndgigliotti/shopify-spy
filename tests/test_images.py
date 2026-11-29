@@ -1,12 +1,14 @@
 """Image downloads (plan §3.6 as amended by D1/D13, §4.9)."""
 
+import asyncio
 import hashlib
 import os
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from shopify_spy._images import image_extension
+from shopify_spy._images import ImageDownloader, image_extension
 from tests.flow_support import bulk_url, redirect, scrape
 
 PNG = b"\x89PNG\r\n\x1a\nfake-png-bytes"
@@ -79,6 +81,37 @@ def test_same_url_downloaded_once_per_store(tmp_path):
     for item in items:
         assert [r["url"] for r in item["scraped_images"]] == [url]
         assert item["scraped_images"][0]["checksum"] == md5(JPEG)
+
+
+def test_product_image_also_first_in_images_is_one_record(tmp_path):
+    url = "https://cdn.test/hat.jpg"
+    routes = shop([url, "https://cdn.test/back.jpg"])
+    routes[bulk_url(1)]["products"][0]["image"] = {"src": url}
+    routes |= {url: (200, JPEG), "https://cdn.test/back.jpg": (200, JPEG)}
+    items, _, fetcher = run_images(routes, tmp_path)
+    assert fetcher.count(url) == 1
+    assert items[0]["image_urls"].count(url) == 1
+    assert [r["url"] for r in items[0]["scraped_images"]].count(url) == 1
+
+
+def test_url_listed_twice_gives_one_record_in_first_seen_order(tmp_path):
+    first, second = "https://cdn.test/1.jpg", "https://cdn.test/2.jpg"
+    bad = "https://cdn.test/bad.jpg"
+    downloader = ImageDownloader(SimpleNamespace(stats=SimpleNamespace(images_failed=0)), tmp_path)
+    fetched = []
+
+    async def download(url):
+        fetched.append(url)
+        if url == bad:
+            raise OSError("refused")
+        return {"url": url}
+
+    downloader._download = download
+    item = {"image_urls": [second, first, bad, second, bad, first]}
+    asyncio.run(downloader.process(item))
+    assert item["scraped_images"] == [{"url": second}, {"url": first}]
+    assert sorted(fetched) == sorted([first, second, bad])
+    assert downloader.session.stats.images_failed == 1
 
 
 def test_fresh_file_reused_without_request(tmp_path):

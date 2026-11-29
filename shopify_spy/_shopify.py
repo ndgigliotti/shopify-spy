@@ -90,7 +90,18 @@ def product_handle(url: str) -> str | None:
 
 
 def image_urls(data: Any, enabled: bool) -> list[Any]:
-    return list(find_all_values("src", data)) if enabled else []
+    if not enabled:
+        return []
+    # A product's image is also its images' first, and is downloaded once
+    urls: list[Any] = []
+    seen: set[str] = set()
+    for value in find_all_values("src", data):
+        if isinstance(value, str):
+            if value in seen:
+                continue
+            seen.add(value)
+        urls.append(value)
+    return urls
 
 
 class ShopifyError(Exception):

@@ -98,7 +98,7 @@ def _images(item: dict[str, Any], payload: dict[str, Any]) -> list[str]:
         for image in [*(payload.get("images") or []), payload.get("image")]
         if isinstance(image, dict)
     ]
-    return [u for u in urls if isinstance(u, str)]
+    return list(dict.fromkeys(u for u in urls if isinstance(u, str)))
 
 
 def is_magento(item: dict[str, Any]) -> bool:
