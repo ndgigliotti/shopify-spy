@@ -370,11 +370,9 @@ async def _page_products(
         found += len(new)
         if remaining is not None:
             remaining -= new
-        if overlapping:
-            # Without a handle a product can't be told apart from one already emitted
-            by_handle = {str(p.get("handle") or "").lower(): p for p in products}
-            products = [p for h, p in by_handle.items() if h in new]
-        for product in products:
+        # Without a handle a collection's product can't be told apart from one already
+        # emitted, so it's left to the bulk list, which emits its handle-less products
+        for product in _unemitted(products, new, handleless=not overlapping):
             handle = product.get("handle", "")
             await emit(
                 {
@@ -391,6 +389,22 @@ async def _page_products(
             logger.info("%s reached Shopify's 100-page limit at %s", label, response.url)
             return done(Paging.CAPPED)
         url = next_page_url(response.url)
+
+
+def _unemitted(
+    products: list[dict[str, Any]], new: set[str], *, handleless: bool
+) -> list[dict[str, Any]]:
+    """The first product per handle in ``new`` (lowercased), so a page overlapping
+    an earlier one doesn't emit its products twice; ``handleless`` keeps products
+    without a handle."""
+    kept: list[dict[str, Any]] = []
+    pending = set(new)
+    for product in products:
+        handle = str(product.get("handle") or "").lower()
+        if handle in pending or (handleless and not handle):
+            pending.discard(handle)
+            kept.append(product)
+    return kept
 
 
 def _unlisted(response: Response, label: str, url: str, first: bool) -> Paging | None:
