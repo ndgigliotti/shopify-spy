@@ -1045,14 +1045,14 @@ def _run_paths(
 def _robots_notes(stores: list[StoreResult]) -> list[str]:
     """A note for each origin whose robots.txt couldn't be fetched, by store.
 
-    Left out for a store that got no response: its robots.txt fetch failed with the
-    rest, and its hint already says nothing answered.
+    Left out for a store that got no response (or failed its TLS handshake): its
+    robots.txt fetch failed with the rest, and its hint already says so.
     """
     return [
         f"{escape(_host(s.input_url))}: robots.txt couldn't be fetched for "
         f"{escape(origin)}; its rules weren't applied"
         for s in stores
-        if s.status != StoreStatus.no_response
+        if s.status not in (StoreStatus.no_response, StoreStatus.tls_error)
         for origin in s.robots_unreachable
     ]
 

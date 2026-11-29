@@ -1523,6 +1523,7 @@ def test_diagnose_tls_error_hints_insecure(cli):
     assert run.status()["urls"][0]["code"] == "tls_error"
     assert "TLS certificate verification failed" in run.stdout
     assert "--insecure" in run.stdout
+    assert "robots.txt couldn't be fetched" not in run.stdout
 
 
 def test_proxy_that_refuses_gets_proxy_hint(cli, tmp_path, monkeypatch, recording_proxy):
