@@ -1291,7 +1291,7 @@ def _rate_limited_hint(stores: list[StoreResult]) -> str:
     )
 
 
-# The zero-item status hints, in diagnosis order, from the stores that share them
+# The zero-item status hints, in the order the summary lists them, from the stores that share them
 _STATUS_HINTS: dict[StoreStatus, Callable[[list[StoreResult], Config], str]] = {
     StoreStatus.error: lambda stores, _: (
         f"{sum(s.status == StoreStatus.error for s in stores)} store(s) failed with an error."
@@ -1334,7 +1334,7 @@ _STATUS_HINTS: dict[StoreStatus, Callable[[list[StoreResult], Config], str]] = {
 
 
 def summary_hints(stores: list[StoreResult], config: Config) -> list[str]:
-    """Return one hint per distinct zero-item status, in diagnosis order, then each
+    """Return one hint per distinct zero-item status, in ``_STATUS_HINTS`` order, then each
     store's own hint.
 
     A store with its own hint is left out of the status hints, so that a proxy that
