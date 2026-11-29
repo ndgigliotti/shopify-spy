@@ -1,0 +1,650 @@
+"""Platform detection (platform="auto") flows through spy.scrape with a FakeFetcher.
+
+Most tests run the same routes pinned to the platform detection should pick and
+compare: a detected store must end as a pinned run on its platform would.
+"""
+
+import asyncio
+import logging
+
+import pytest
+
+import shopify_spy as spy
+from shopify_spy import _detect
+from shopify_spy._fetch import FakeFetcher, FetchConnectionError, Seq
+from shopify_spy._generic import SITEMAP_PATHS
+from shopify_spy._magento import STORE_CONFIG_PATH
+from tests.flow_support import (
+    FAST,
+    STORE,
+    WOO_API,
+    bc_token,
+    bigcommerce_api,
+    bulk_url,
+    magento_url,
+    product_page,
+    products,
+    redirect,
+    requested,
+    scrape,
+    urlset,
+)
+from tests.test_bigcommerce_flow import REJECTED, GraphQL
+from tests.test_bigcommerce_flow import homepage as bc_homepage
+from tests.test_bigcommerce_flow import page as bc_page
+from tests.test_magento_flow import page as mg_page
+from tests.test_squarespace_flow import store as sq_store
+from tests.test_woocommerce_flow import page as woo_page
+
+HOME = f"{STORE}/"
+ROBOTS = f"{STORE}/robots.txt"
+SITEMAP = f"{STORE}/sitemap.xml"
+STORE_API_PROBE = f"{STORE}{WOO_API}?per_page=1"
+STORE_CONFIG = f"{STORE}{STORE_CONFIG_PATH}"
+WOO_FIRST = f"{STORE}{WOO_API}?per_page=100&page=1&orderby=id&order=asc"
+WOO_SECOND = f"{STORE}{WOO_API}?per_page=100&page=2&orderby=id&order=asc"
+COLLECTIONS_PROBE = f"{STORE}/products.json?limit=1"
+
+
+def html(body: str, head: str = "") -> tuple[int, str, dict[str, str]]:
+    return 200, f"<html><head>{head}</head>{body}</html>", {"Content-Type": "text/html"}
+
+
+WOO_HOME = html('<body class="home page woocommerce-page"></body>')
+WOO_SCRIPT_HOME = html("<body></body>", "<script id='wc-cart-fragments-js' src='/x.js'></script>")
+MAGENTO_HOMES = {
+    "module path": html("<body></body>", '<link href="/static/Magento_Theme/css/a.css">'),
+    "mage script": html("<body></body>", '<script src="/static/mage/cookies.js"></script>'),
+    "data-mage-init": html("<body><div data-mage-init='{\"x\": {}}'></div></body>"),
+}
+SQUARESPACE_HOME = html("<body></body>", '<link href="https://static1.squarespace.com/a.css">')
+SHOPIFY_THEME = "<script>Shopify.theme = {};</script>"
+SHOPIFY_CDN = '<img src="https://cdn.shopify.com/s/files/1/logo.png">'
+TOKEN = bc_token(sid=1)
+FRESH = bc_token(sid=2)
+
+
+def auto(routes, **options):
+    return scrape(routes, platform="auto", **options)
+
+
+def both(make_routes, platform, **options):
+    """Run fresh routes with auto and pinned to ``platform``; return both runs."""
+    return auto(make_routes(), **options), scrape(make_routes(), platform=platform, **options)
+
+
+def store_of(run):
+    [store] = run[1].stores
+    return store
+
+
+def hang(seconds=30):
+    async def route(request):
+        await asyncio.sleep(seconds)
+        return (200, "")
+
+    return route
+
+
+def woo_store(home=WOO_HOME, **extra):
+    """A WooCommerce store with two products; ``home=None`` leaves the homepage a 404."""
+    routes = {WOO_FIRST: woo_page(2), WOO_SECOND: [], **extra}
+    if home is not None:
+        routes.setdefault(HOME, home)
+    return routes
+
+
+def assert_parity(detected, pinned, platform, *, identity=True):
+    a, p = store_of(detected), store_of(pinned)
+    assert a.platform == platform
+    assert a.detection == "detected"
+    assert p.detection is None
+    assert a.status == p.status
+    assert a.items == p.items
+    if identity:
+        assert a.identity_changes == p.identity_changes
+    assert detected[0] == pinned[0]
+
+
+# --- Shopify by /products.json ---
+
+
+def test_shopify_products_json_is_reused_as_page_1():
+    def routes():
+        return {bulk_url(1): products(3)}
+
+    detected, pinned = both(routes, "shopify")
+    assert_parity(detected, pinned, "shopify")
+    fetcher = detected[2]
+    assert fetcher.count(bulk_url(1)) == 1
+    assert fetcher.count(HOME) == 0
+    assert bulk_url(1) in [r.url for r in fetcher.requests]
+    assert store_of(detected).status == "ok"
+
+
+def test_shopify_max_items_emits_one_from_the_reused_page():
+    items, result, fetcher = auto({bulk_url(1): products(3)}, max_items_per_store=1)
+    assert len(items) == 1
+    assert result.stores[0].finish_reason == "item_limit"
+    assert fetcher.count(bulk_url(1)) == 1
+
+
+def test_collections_only_probes_limit_1():
+    collections = f"{STORE}/collections.json?limit=250&page=1"
+
+    def routes():
+        return {
+            COLLECTIONS_PROBE: products(1),
+            collections: {"collections": [{"id": 1, "handle": "a", "title": "A"}]},
+            f"{STORE}/collections.json?limit=250&page=2": {"collections": []},
+        }
+
+    options = {"products": False, "collections": True}
+    detected, pinned = both(routes, "shopify", **options)
+    assert_parity(detected, pinned, "shopify")
+    assert detected[0] and detected[0][0]["collection"]["handle"] == "a"
+    fetcher = detected[2]
+    assert fetcher.count(COLLECTIONS_PROBE) == 1
+    assert fetcher.count(bulk_url(1)) == 0
+
+
+def test_products_json_429_on_one_profile_switches_and_reads_shopify():
+    first: list[str] = []
+
+    def products_route(request):
+        first.append(first[0] if first else request.identity.name)
+        if request.identity.name == first[0]:
+            return (429, "")
+        return products(2)
+
+    items, result, _ = auto({bulk_url(1): products_route})
+    [s] = result.stores
+    assert (s.status, s.platform, s.detection) == ("ok", "shopify", "detected")
+    assert s.identity_changes == 1
+    assert len(items) == 2
+
+
+# --- Homepage markers ---
+
+
+@pytest.mark.parametrize("home", [WOO_HOME, WOO_SCRIPT_HOME], ids=["body class", "script"])
+def test_woocommerce_markers(home):
+    detected, pinned = both(lambda: woo_store(home), "woocommerce")
+    assert_parity(detected, pinned, "woocommerce")
+    assert detected[2].count(STORE_API_PROBE) == 0
+
+
+@pytest.mark.parametrize("marker", list(MAGENTO_HOMES))
+def test_magento_markers(marker):
+    def routes():
+        return {HOME: MAGENTO_HOMES[marker], magento_url(1): mg_page(2)}
+
+    detected, pinned = both(routes, "magento")
+    assert_parity(detected, pinned, "magento")
+    assert store_of(detected).status == "ok"
+
+
+def test_bigcommerce_reuses_the_detection_homepage():
+    def routes():
+        return {HOME: bc_homepage(TOKEN), ("POST", bigcommerce_api()): GraphQL({None: bc_page(2)})}
+
+    detected, pinned = both(routes, "bigcommerce")
+    assert_parity(detected, pinned, "bigcommerce")
+    assert detected[2].count(HOME) == 1
+    assert store_of(detected).status == "ok"
+
+
+def test_bigcommerce_401_still_refetches_the_homepage():
+    def routes():
+        graphql = GraphQL({None: bc_page(2, 0, "c1"), "c1": Seq([REJECTED, bc_page(2, 2)])})
+        home = Seq([bc_homepage(TOKEN), bc_homepage(FRESH)])
+        return {HOME: home, ("POST", bigcommerce_api()): graphql}
+
+    detected, pinned = both(routes, "bigcommerce")
+    assert_parity(detected, pinned, "bigcommerce")
+    assert detected[2].count(HOME) == 2
+    assert len(detected[0]) == 4
+
+
+def test_squarespace_markers():
+    def routes():
+        return {**sq_store(), HOME: SQUARESPACE_HOME}
+
+    detected, pinned = both(routes, "squarespace")
+    assert_parity(detected, pinned, "squarespace")
+    assert store_of(detected).status == "ok"
+
+
+def test_weak_shopify_marker_loses_to_another_platform():
+    home = html(
+        "<body></body>", f'<link href="https://static1.squarespace.com/a.css">{SHOPIFY_CDN}'
+    )
+    detected, pinned = both(lambda: {**sq_store(), HOME: home}, "squarespace")
+    assert_parity(detected, pinned, "squarespace")
+
+
+ACME = "https://acme.myshopify.com"
+
+
+def headless_home(markers):
+    return html(f'<body><a href="https://acme.myshopify.com/cart">cart</a>{markers}</body>')
+
+
+@pytest.mark.parametrize("marker", [SHOPIFY_THEME, SHOPIFY_CDN], ids=["theme", "cdn"])
+def test_headless_shopify_reuses_the_homepage_for_its_myshopify_domain(marker):
+    def routes():
+        return {bulk_url(1): (404, ""), HOME: headless_home(marker), bulk_url(1, ACME): products(3)}
+
+    detected, pinned = both(routes, "shopify")
+    assert_parity(detected, pinned, "shopify")
+    fetcher = detected[2]
+    assert fetcher.count(HOME) == 1
+    assert store_of(detected).products_from == "acme.myshopify.com"
+    # Criterion 12: no platform-hint probe under detection
+    assert not [u for u in requested(fetcher) if "/wp-json/" in u]
+
+
+def test_headless_shopify_on_www_requests_the_www_homepage_once():
+    www = "https://www.shop.test"
+
+    def routes():
+        return {
+            bulk_url(1): redirect(bulk_url(1, www)),
+            bulk_url(1, www): (404, ""),
+            HOME: redirect(f"{www}/"),
+            f"{www}/": headless_home(SHOPIFY_THEME),
+            bulk_url(1, ACME): products(3),
+        }
+
+    detected, pinned = both(routes, "shopify")
+    assert_parity(detected, pinned, "shopify")
+    assert detected[2].count(f"{www}/") == 1
+
+
+def test_detected_shopify_404_gets_no_woocommerce_hint_probe():
+    items, result, fetcher = auto({HOME: html(f"<body>{SHOPIFY_THEME}</body>")})
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status) == ("shopify", "detected", "not_found")
+    assert s.suggested_platform is None
+    assert not [u for u in requested(fetcher) if "/wp-json/" in u]
+
+
+# --- Endpoint probes ---
+
+
+def test_no_markers_probes_the_store_api():
+    def routes():
+        return woo_store(html("<body></body>"), **{STORE_API_PROBE: woo_page(1)})
+
+    detected, pinned = both(routes, "woocommerce")
+    assert_parity(detected, pinned, "woocommerce")
+    assert detected[2].count(STORE_API_PROBE) == 1
+    assert detected[2].count(STORE_CONFIG) == 0
+
+
+def test_no_markers_probes_magento_after_the_store_api():
+    magento = {"data": {"storeConfig": {"store_name": "Default"}}}
+
+    def routes():
+        return {STORE_CONFIG: magento, magento_url(1): mg_page(2)}
+
+    detected, pinned = both(routes, "magento")
+    assert_parity(detected, pinned, "magento")
+    order = requested(detected[2])
+    assert order.index(STORE_API_PROBE) < order.index(STORE_CONFIG)
+
+
+def test_wordpress_without_woocommerce_is_not_woocommerce():
+    routes = {
+        HOME: html('<body class="home blog"></body>'),
+        f"{STORE}/wp-json/": {"namespaces": ["wp/v2", "oembed/1.0"], "routes": {}},
+    }
+    _, result, fetcher = auto(routes)
+    [s] = result.stores
+    assert (s.platform, s.detection) == ("generic", "not_detected")
+    assert fetcher.count(f"{STORE}/wp-json/") == 0
+    assert fetcher.count(STORE_API_PROBE) == 1
+
+
+def test_conflicting_markers_resolved_by_a_probe():
+    home = html(f'<body class="woocommerce">{SHOPIFY_THEME}</body>')
+    detected, pinned = both(
+        lambda: woo_store(home, **{STORE_API_PROBE: woo_page(1)}), "woocommerce"
+    )
+    assert_parity(detected, pinned, "woocommerce")
+    # Only the conflicting platforms are probed
+    assert detected[2].count(STORE_CONFIG) == 0
+
+
+def test_unresolved_conflict_takes_the_first_in_order():
+    home = html('<body class="woocommerce"><div data-mage-init="{}"></div></body>')
+    detected, pinned = both(lambda: woo_store(home), "woocommerce")
+    assert_parity(detected, pinned, "woocommerce")
+    assert detected[2].count(STORE_API_PROBE) == 1
+    assert detected[2].count(STORE_CONFIG) == 1
+
+
+# --- Nothing detected: generic ---
+
+
+def generic_page(i):
+    node = {"@context": "https://schema.org", "@type": "Product", "name": f"P{i}"}
+    return product_page(node)
+
+
+def test_unmarked_store_is_read_as_generic():
+    def routes():
+        return {SITEMAP: urlset(f"{STORE}/products/p1"), f"{STORE}/products/p1": generic_page(1)}
+
+    detected, pinned = both(routes, "generic")
+    a, p = store_of(detected), store_of(pinned)
+    assert (a.platform, a.detection) == ("generic", "not_detected")
+    assert (a.status, a.items) == (p.status, p.items) == ("ok", 1)
+
+
+@pytest.mark.parametrize(
+    ("sitemap", "status"),
+    [((503, ""), "unavailable"), (hang(), "timed_out")],
+    ids=["sitemap 503", "sitemap hang"],
+)
+def test_generic_status_comes_from_its_own_requests(sitemap, status):
+    def routes():
+        return {f"{STORE}{path}": sitemap for path in SITEMAP_PATHS}
+
+    detected, pinned = both(routes, "generic", bail=0.5)
+    a, p = store_of(detected), store_of(pinned)
+    assert (a.platform, a.detection) == ("generic", "not_detected")
+    assert a.status == p.status == status
+
+
+def test_store_api_403_probe_doesnt_switch_the_profile():
+    def routes():
+        return {STORE_API_PROBE: (403, "")}
+
+    detected, pinned = both(routes, "generic")
+    a, p = store_of(detected), store_of(pinned)
+    assert (a.platform, a.detection) == ("generic", "not_detected")
+    assert a.identity_changes == p.identity_changes == 0
+    assert a.status == p.status
+
+
+# --- Detection failures keep their statuses ---
+
+
+@pytest.mark.parametrize(
+    ("routes", "status"),
+    [
+        ({ROBOTS: (200, "User-agent: *\nDisallow: /\n")}, "robots_blocked"),
+        ({bulk_url(1): (403, ""), HOME: (403, "")}, "forbidden"),
+        ({bulk_url(1): (429, ""), HOME: (429, "")}, "rate_limited"),
+        ({bulk_url(1): (429, ""), HOME: (429, "", {"Retry-After": "1"})}, "rate_limited"),
+        ({bulk_url(1): (404, ""), HOME: (503, "")}, "unavailable"),
+        (
+            {bulk_url(1): FetchConnectionError("down"), HOME: FetchConnectionError("down")},
+            "no_response",
+        ),
+        ({ROBOTS: (200, "User-agent: *\nDisallow: /*.json\n"), HOME: (503, "")}, "unavailable"),
+    ],
+    ids=[
+        "robots",
+        "403",
+        "429",
+        "429 retry-after",
+        "503",
+        "no response",
+        "json disallowed, 503",
+    ],
+)
+def test_detection_failure_keeps_the_status(routes, status):
+    _, result, fetcher = auto(routes, retries=0)
+    [s] = result.stores
+    assert (s.status, s.platform, s.detection) == (status, "auto", "failed")
+    assert requested(fetcher) in ([], [HOME], [bulk_url(1), HOME])
+
+
+def test_products_json_hang_past_bail_times_out():
+    _, result, fetcher = auto({bulk_url(1): hang()}, bail=0.3)
+    [s] = result.stores
+    assert (s.status, s.platform, s.detection) == ("timed_out", "auto", "failed")
+    assert fetcher.count(HOME) == 0
+
+
+@pytest.mark.parametrize(
+    "products_json",
+    [FetchConnectionError("reset"), "robots"],
+    ids=["request failed", "robots disallowed"],
+)
+def test_products_json_unavailable_then_markers(products_json):
+    def routes():
+        extra = (
+            {ROBOTS: (200, "User-agent: *\nDisallow: /products.json\n")}
+            if products_json == "robots"
+            else {bulk_url(1): products_json}
+        )
+        return woo_store(**extra)
+
+    detected, pinned = both(routes, "woocommerce")
+    assert_parity(detected, pinned, "woocommerce")
+
+
+@pytest.mark.parametrize("refusal", ["403", "robots"])
+def test_products_json_refused_then_shopify_markers(refusal):
+    def routes():
+        home = html(f"<body>{SHOPIFY_THEME}</body>")
+        if refusal == "robots":
+            return {ROBOTS: (200, "User-agent: *\nDisallow: /products.json\n"), HOME: home}
+        return {bulk_url(1): (403, ""), HOME: home}
+
+    detected, pinned = both(routes, "shopify")
+    assert_parity(detected, pinned, "shopify")
+    if refusal == "403":
+        # The adapter fetches page 1 itself, switching profile as a pinned run does
+        assert detected[2].count(bulk_url(1)) == 1 + pinned[2].count(bulk_url(1))
+
+
+def test_catch_all_products_json_doesnt_make_a_store_api_403_empty():
+    def routes():
+        return woo_store(**{bulk_url(1): html("<body>catch-all</body>"), WOO_FIRST: (403, "")})
+
+    detected, pinned = both(routes, "woocommerce")
+    assert_parity(detected, pinned, "woocommerce")
+    assert store_of(detected).status == "forbidden"
+
+
+# --- Parity when the adapter fails after detection ---
+
+
+@pytest.mark.parametrize(
+    ("store_api", "status"),
+    [((503, ""), "unavailable"), (hang(), "timed_out")],
+    ids=["503", "hang"],
+)
+def test_woocommerce_adapter_failure_matches_pinned(store_api, status):
+    detected, pinned = both(lambda: woo_store(**{WOO_FIRST: store_api}), "woocommerce", bail=0.5)
+    assert_parity(detected, pinned, "woocommerce")
+    assert store_of(detected).status == status
+
+
+def test_woocommerce_with_disallowed_products_json_and_a_503_store_api():
+    def routes():
+        robots = (200, "User-agent: *\nDisallow: /products.json\n")
+        return woo_store(**{ROBOTS: robots, WOO_FIRST: (503, "")})
+
+    detected, pinned = both(routes, "woocommerce")
+    assert_parity(detected, pinned, "woocommerce")
+    assert store_of(detected).status == "unavailable"
+
+
+def test_magento_with_403_products_json_and_graphql_404_matches_pinned_status():
+    def routes():
+        return {bulk_url(1): (403, ""), HOME: MAGENTO_HOMES["module path"]}
+
+    detected, pinned = both(routes, "magento")
+    a, p = store_of(detected), store_of(pinned)
+    assert (a.platform, a.detection) == ("magento", "detected")
+    assert a.status == p.status == "not_found"
+    assert a.identity_changes == 0
+
+
+# --- Refused, failed or slow homepage ---
+
+
+def test_homepage_403_after_answered_products_json_confirmed_by_store_api():
+    def routes():
+        return woo_store(**{HOME: (403, ""), STORE_API_PROBE: woo_page(1)})
+
+    detected, pinned = both(routes, "woocommerce")
+    assert_parity(detected, pinned, "woocommerce", identity=False)
+
+
+def test_homepage_403_unconfirmed_is_forbidden():
+    _, result, fetcher = auto({HOME: (403, "")})
+    [s] = result.stores
+    assert (s.status, s.platform, s.detection) == ("forbidden", "auto", "failed")
+    assert fetcher.count(STORE_API_PROBE) == 1
+    assert fetcher.count(STORE_CONFIG) == 1
+    assert fetcher.count(SITEMAP) == 0
+
+
+def test_homepage_429_ends_detection_without_probes():
+    _, result, fetcher = auto({HOME: (429, "")}, retries=0)
+    [s] = result.stores
+    assert (s.status, s.detection) == ("rate_limited", "failed")
+    assert fetcher.count(STORE_API_PROBE) == 0
+
+
+@pytest.mark.parametrize(
+    "home", [hang(), FetchConnectionError("reset")], ids=["hang", "request failed"]
+)
+def test_slow_or_failed_homepage_with_a_store_api(home):
+    def routes():
+        return woo_store(**{HOME: home, STORE_API_PROBE: woo_page(1)})
+
+    detected, pinned = both(routes, "woocommerce", bail=1)
+    assert_parity(detected, pinned, "woocommerce")
+
+
+@pytest.mark.parametrize(
+    "home", [hang(), FetchConnectionError("reset")], ids=["hang", "request failed"]
+)
+def test_slow_or_failed_homepage_without_a_probe_is_generic(home):
+    def routes():
+        return {HOME: home}
+
+    detected, pinned = both(routes, "generic", bail=1)
+    a, p = store_of(detected), store_of(pinned)
+    assert (a.platform, a.detection) == ("generic", "not_detected")
+    assert a.status == p.status
+
+
+def test_homepage_hang_after_a_refused_products_json_fails():
+    _, result, fetcher = auto({bulk_url(1): (503, ""), HOME: hang()}, bail=1, retries=0)
+    [s] = result.stores
+    assert (s.status, s.platform, s.detection) == ("unavailable", "auto", "failed")
+    assert fetcher.count(STORE_API_PROBE) == 0
+
+
+async def test_homepage_is_capped_at_half_the_bail():
+    fetcher = FakeFetcher(woo_store(hang(), **{STORE_API_PROBE: woo_page(1)}))
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    arrivals: dict[str, float] = {}
+    real_fetch = fetcher.fetch
+
+    async def fetch(request):
+        arrivals.setdefault(request.url, loop.time() - started)
+        return await real_fetch(request)
+
+    fetcher.fetch = fetch
+    run = spy.scrape_async(STORE, platform="auto", fetcher_factory=lambda: fetcher, bail=2, **FAST)
+    items = [item async for item in run]
+    assert len(items) == 2
+    assert 0.9 < arrivals[STORE_API_PROBE] < 1.5
+
+
+def test_everything_hanging_after_a_404_times_out():
+    routes = {HOME: hang(), STORE_API_PROBE: hang(), STORE_CONFIG: hang(), SITEMAP: hang()}
+    _, result, _ = auto(routes, bail=0.6)
+    [s] = result.stores
+    assert s.status == "timed_out"
+
+
+# --- Stopped, cancelled or broken detection ---
+
+
+def test_bail_during_step_3_after_a_homepage_404_times_out():
+    _, result, _ = auto({HOME: (404, ""), STORE_API_PROBE: hang()}, bail=0.4)
+    [s] = result.stores
+    assert (s.status, s.platform, s.detection) == ("timed_out", "auto", "failed")
+
+
+async def shut_down_during(routes, after=0.1):
+    fetcher = FakeFetcher(routes)
+    run = spy.scrape_async(STORE, platform="auto", fetcher_factory=lambda: fetcher, **FAST)
+    asyncio.get_running_loop().call_later(after, run.request_shutdown)
+    async with asyncio.timeout(5):
+        items = [item async for item in run]
+    return items, run.result, fetcher
+
+
+async def test_shutdown_during_detection_is_stopped():
+    _, result, _ = await shut_down_during({HOME: hang(0.3)})
+    [s] = result.stores
+    assert (s.status, s.platform, s.detection) == ("stopped", "auto", "failed")
+
+
+async def test_shutdown_during_step_3_is_stopped():
+    _, result, _ = await shut_down_during({HOME: (403, ""), STORE_API_PROBE: hang(0.3)})
+    [s] = result.stores
+    assert (s.status, s.platform, s.detection) == ("stopped", "auto", "failed")
+
+
+async def test_shutdown_in_the_detected_adapter_matches_pinned():
+    _, result, _ = await shut_down_during(woo_store(**{WOO_FIRST: hang(0.3)}))
+    [s] = result.stores
+    assert (s.status, s.platform, s.detection) == ("stopped", "woocommerce", "detected")
+
+
+def test_store_stopped_before_it_starts():
+    other = "https://other.test"
+    routes = {bulk_url(1): products(250), bulk_url(2): hang()}
+    run = spy.scrape(
+        [STORE, other],
+        platform="auto",
+        fetcher_factory=lambda: FakeFetcher(routes),
+        max_concurrent_stores=1,
+        **FAST,
+    )
+    with run:
+        for _ in run:
+            break
+    unstarted = run.result.stores[1]
+    assert (unstarted.status, unstarted.platform, unstarted.detection) == (
+        "stopped",
+        "auto",
+        "failed",
+    )
+
+
+def test_exception_in_detect_is_an_error(monkeypatch):
+    def broken(text):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(_detect, "markers", broken)
+    _, result, _ = auto({HOME: html("<body></body>")})
+    [s] = result.stores
+    assert (s.status, s.platform, s.detection) == ("error", "auto", "failed")
+
+
+def test_explicit_platform_has_no_detection():
+    _, result, _ = scrape({bulk_url(1): products(1)}, platform="shopify")
+    assert result.stores[0].detection is None
+    assert result.stores[0].platform == "shopify"
+
+
+def test_shopify_only_options_warn_on_another_detected_platform(caplog):
+    caplog.set_level(logging.WARNING, logger="shopify_spy")
+    items, result, _ = auto(woo_store(), collections=True)
+    assert result.stores[0].platform == "woocommerce"
+    assert len(items) == 2
+    assert "detected as WooCommerce" in caplog.text

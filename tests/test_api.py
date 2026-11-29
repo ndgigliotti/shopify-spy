@@ -85,10 +85,10 @@ def test_paths_ignored():
     assert fetcher.count(bulk_url(1)) == 1
 
 
-def test_platform_auto_rejected():
-    with pytest.raises(ValueError, match="auto-detection isn't supported yet") as exc:
-        spy.scrape(STORE, platform="auto")
-    assert "'squarespace'" in str(exc.value)
+def test_platform_auto_accepted_and_a_typo_rejected():
+    spy.scrape(STORE, platform="auto")  # nothing runs until iteration
+    with pytest.raises(ValueError, match="platform"):
+        spy.scrape(STORE, platform="aut")
 
 
 def test_platform_squarespace_accepted_and_a_typo_rejected():

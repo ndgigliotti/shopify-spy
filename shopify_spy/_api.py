@@ -63,7 +63,7 @@ class ScrapeOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
     platform: Literal[
-        "shopify", "woocommerce", "magento", "bigcommerce", "generic", "squarespace"
+        "auto", "shopify", "woocommerce", "magento", "bigcommerce", "generic", "squarespace"
     ] = "shopify"
     products: bool = True
     collections: bool = False
@@ -103,11 +103,6 @@ def _prepare(
     urls: str | Iterable[str], options: dict[str, Any]
 ) -> tuple[list[tuple[str, str]], ScrapeOptions, bool]:
     backoff = options.pop("_backoff", True)
-    if options.get("platform") == "auto":
-        raise ValueError(
-            "auto-detection isn't supported yet; "
-            "use 'shopify', 'woocommerce', 'magento', 'bigcommerce', 'generic' or 'squarespace'"
-        )
     proxy = options.get("proxy")
     if proxy is not None and not isinstance(proxy, str):
         # Checked here so pydantic never echoes the value, which may hold credentials
@@ -476,9 +471,26 @@ def _doc_default(value: object) -> str:
 _SCRAPE_DOC = """
     Args:
         urls: A store URL or an iterable of them. Only the host matters; paths are
-            ignored. One platform per call.
-        platform: "shopify", "woocommerce", "magento", "bigcommerce", "generic" or
-            "squarespace" (default {platform}). When a WooCommerce store's Store
+            ignored. With ``platform="auto"`` a list can mix platforms.
+        platform: "auto", "shopify", "woocommerce", "magento", "bigcommerce",
+            "generic" or "squarespace" (default {platform}). "auto" detects each
+            store's platform before scraping it: a ``/products.json`` that answers a
+            products list means Shopify (that response is reused as the first page);
+            otherwise the homepage is read for Shopify, WooCommerce, Magento,
+            BigCommerce and Squarespace markers (BigCommerce reuses it for its
+            token), and only when the markers are missing or conflict, or the
+            homepage refuses, fails or is slow, are the WooCommerce Store API and
+            Magento's GraphQL ``storeConfig`` probed. A store with no platform
+            detected is read as "generic". ``StoreResult.platform`` is the adapter
+            that ran (``"auto"`` when detection failed) and
+            ``StoreResult.detection`` is "detected", "not_detected" (read as
+            generic), "failed" or None (platform given). A detection request that is
+            blocked by robots.txt, refused (403), rate limited or times out gives
+            the store its usual status; a store that challenges or refuses its
+            homepage and whose endpoints confirm no platform needs an explicit
+            platform. ``products`` and ``collections`` are ignored, with a warning,
+            on a store detected as another platform than Shopify. An explicit
+            platform skips detection. When a WooCommerce store's Store
             API is unavailable, its product pages are read instead: partial items
             in the Store API's shape with ``source="product_page"``. Magento
             stores are read through the
@@ -614,16 +626,18 @@ _SCRAPE_DOC = """
     ignored, a Squarespace store whose collections gave no product either), or a
     Squarespace store whose sitemap lists no product page); ``run.result.failed``
     lists them with a status and, sometimes, a ``hint`` (e.g. a likely wrong
-    ``platform``). A store stopped by ``bail`` can also end ``error`` with a reason
-    when its adapter recorded one (generic pages, or Squarespace collection pages,
-    checked without a product). An empty store is not a failure. A store's ``hint``
+    ``platform``; with "auto" no such hint is given, since detection chose). A
+    store stopped by ``bail`` can also end ``error`` with a reason when its adapter
+    recorded one (generic pages, or Squarespace collection pages, checked without a
+    product). An empty store is not a failure. A store's ``hint``
     and ``products_from`` also name the ``myshopify.com`` domain a headless store's
     products came from. Invalid URLs and options raise ValueError at call time.
     Requests to non-public addresses (loopback, private networks, cloud metadata)
     are refused with a warning unless the store's own URL is on one.
 
     Items are each platform's native shape plus ``store``, ``platform``
-    ("shopify", "woocommerce", "magento", "bigcommerce", "generic" or "squarespace")
+    ("shopify", "woocommerce", "magento", "bigcommerce", "generic" or "squarespace";
+    with "auto", the detected adapter's, never "auto")
     and ``image_urls`` (Magento, BigCommerce, generic and Squarespace items also get
     ``html_url``; a generic item is the page's schema.org Product or ProductGroup
     node, with ``@type``, ``name``, ``offers`` and so on, and so is a Squarespace
