@@ -768,11 +768,7 @@ def apply_cli_overrides(
     if peek:
         sets += [("scrape", "limit", "--peek", 1), ("scrape", "images", "--peek", False)]
     merged, options = _merge_options(data, sets)
-    if schema is None and format in UNIFIED_ONLY_FORMATS:
-        _drop_native_schema(merged)
-    elif schema is not None and isinstance(out := merged.get("output"), dict):
-        # The file may name the field schema_; --schema replaces it, set as schema
-        merged["output"] = {k: v for k, v in out.items() if k != "schema_"}
+    _settle_schema(merged, schema, format)
     return merged, options
 
 
@@ -789,6 +785,17 @@ def _merge_options(
             merged[section] = {**current, key: value}
             options[section, key] = option
     return merged, options
+
+
+def _settle_schema(
+    data: dict[str, Any], schema: OutputSchema | None, format: OutputFormat | None
+) -> None:
+    """Drop the file's schema where the options replace or rule it out."""
+    if schema is None and format in UNIFIED_ONLY_FORMATS:
+        _drop_native_schema(data)
+    elif schema is not None and isinstance(out := data.get("output"), dict):
+        # The file may name the field schema_; --schema replaces it, set as schema
+        data["output"] = {k: v for k, v in out.items() if k != "schema_"}
 
 
 def _drop_native_schema(data: dict[str, Any]) -> None:
@@ -942,12 +949,15 @@ def run_scrape(
     paths = _run_paths(data_file, status_file, log_file)
     multi = len(urls) > 1
     if result.total_items > 0:
-        if not peek and not quiet:
+        if not peek:
             _print_done(
-                result.total_items, stores, show_counter=show_counter, multi=multi, paths=paths
+                result.total_items,
+                stores,
+                show_counter=show_counter,
+                multi=multi,
+                paths=paths,
+                quiet=quiet,
             )
-        elif not peek:
-            _print_store_warnings(out, stores)
         if failures := sum(s.status == StoreStatus.error for s in stores):
             out.print(f"[yellow]Warning: {failures} store(s) failed with an error.[/yellow]")
         for note in _robots_notes(stores):
@@ -1174,9 +1184,19 @@ def _host(url: str) -> str:
 
 
 def _print_done(
-    total: int, stores: list[StoreResult], *, show_counter: bool, multi: bool, paths: list[str]
+    total: int,
+    stores: list[StoreResult],
+    *,
+    show_counter: bool,
+    multi: bool,
+    paths: list[str],
+    quiet: bool = False,
 ) -> None:
-    """The end-of-run summary of a run that scraped items."""
+    """The end-of-run summary of a run that scraped items; with ``quiet``, only its
+    warnings."""
+    if quiet:
+        _print_store_warnings(console, stores)
+        return
     if show_counter:
         console.print("[green]Done![/green]")
     else:
