@@ -324,6 +324,134 @@ def test_partial_bulk_fetches_only_unseen_handles():
     assert sorted(i["product"]["handle"] for i in items[250:]) == sorted(unseen)
 
 
+# --- Localized sitemap entries: products matched by ID (issue #125) ---
+
+
+def test_sitemap_product_listed_under_several_locales_is_emitted_once():
+    # The unlocalized document answers last, so only deferring the others makes it win
+    async def slow_hat(request):
+        await asyncio.sleep(0.05)
+        return {"product": {"id": 7, "handle": "hat"}}
+
+    routes = {
+        bulk_url(1): (404, ""),
+        SITEMAP: urlset(
+            f"{STORE}/fr/products/chapeau", f"{STORE}/en-ca/products/hat", f"{STORE}/products/hat"
+        ),
+        f"{STORE}/fr/products/chapeau.json": {"product": {"id": 7, "handle": "chapeau"}},
+        f"{STORE}/en-ca/products/hat.json": {"product": {"id": "7", "handle": "hat"}},
+        f"{STORE}/products/hat.json": slow_hat,
+    }
+    items, result, fetcher = scrape(routes)
+    assert [i["url"] for i in items] == [f"{STORE}/products/hat.json"]
+    assert fetcher.count(f"{STORE}/fr/products/chapeau.json") == 1
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_failed_localized_entry_makes_the_store_partial():
+    routes = {
+        bulk_url(1): (404, ""),
+        SITEMAP: urlset(f"{STORE}/products/a", f"{STORE}/fr/products/b"),
+        f"{STORE}/products/a.json": {"product": {"id": 1, "handle": "a"}},
+        f"{STORE}/fr/products/b.json": (503, "busy"),
+    }
+    items, result, _ = scrape(routes)
+    assert [i["product"]["handle"] for i in items] == ["a"]
+    store = result.stores[0]
+    assert (store.status, store.complete) == (spy.StoreStatus.partial, False)
+
+
+LOCALE_COPY = 60
+ROOT_LOCS = [f"{STORE}/products/p{i}" for i in range(LOCALE_COPY)]
+FR_LOCS = [f"{STORE}/fr/products/produit-{i}" for i in range(LOCALE_COPY)]
+DE_LOC = f"{STORE}/de/products/x"
+
+
+def locale_copy_store(sitemap: dict) -> dict:
+    """A sitemap-only store listing every product unlocalized and again under /fr/,
+    plus one product listed only under /de/."""
+    return {
+        bulk_url(1): (404, ""),
+        **sitemap,
+        **{f"{loc}.json": {"product": product(i)} for i, loc in enumerate(ROOT_LOCS)},
+        **{
+            f"{loc}.json": {"product": product(i, handle=f"produit-{i}")}
+            for i, loc in enumerate(FR_LOCS)
+        },
+        f"{DE_LOC}.json": {"product": product(500, handle="x")},
+    }
+
+
+def fr_requests(fetcher: FakeFetcher) -> int:
+    return sum("/fr/products/" in u for u in requested(fetcher))
+
+
+def test_locale_repeating_read_products_stops_after_the_yield_window(caplog):
+    routes = locale_copy_store({SITEMAP: urlset(*ROOT_LOCS, *FR_LOCS, DE_LOC)})
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape(routes)
+    ids = [i["product"]["id"] for i in items]
+    assert sorted(ids) == [*range(LOCALE_COPY), 500]
+    assert fr_requests(fetcher) <= min(LOCALE_COPY - 1, YIELD_WINDOW + _shopify.FETCH_CONCURRENCY)
+    assert fetcher.count(f"{DE_LOC}.json") == 1
+    assert "localized entries under /fr/" in caplog.text
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_locale_child_listed_before_the_primary_child_is_still_deferred():
+    fr_child, root_child = (f"{STORE}/sitemap_products_{n}.xml" for n in (1, 2))
+    routes = locale_copy_store(
+        {
+            SITEMAP: sitemapindex(fr_child, root_child),
+            fr_child: urlset(*FR_LOCS, DE_LOC),
+            root_child: urlset(*ROOT_LOCS),
+        }
+    )
+    items, _, fetcher = scrape(routes)
+    ids = [i["product"]["id"] for i in items]
+    assert sorted(ids) == [*range(LOCALE_COPY), 500]
+    assert not [i["url"] for i in items if "/fr/" in i["url"]]
+    assert fr_requests(fetcher) <= min(LOCALE_COPY - 1, YIELD_WINDOW + _shopify.FETCH_CONCURRENCY)
+
+
+def test_products_listed_only_under_a_locale_are_all_fetched():
+    # The first entries name products bulk already read, but the rest are new
+    locs = [f"{STORE}/en-us/products/p{i}" for i in range(260)]
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): (500, "boom"),
+        SITEMAP: urlset(*locs),
+        **{f"{loc}.json": {"product": product(i)} for i, loc in enumerate(locs)},
+    }
+    items, result, _ = scrape(routes)
+    ids = [i["product"]["id"] for i in items]
+    assert sorted(ids) == list(range(260))
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+async def test_mostly_localized_sitemap_emits_before_the_walk_ends(monkeypatch):
+    monkeypatch.setattr(_shopify, "DEFERRED_LOCALIZED_MAX", 2)
+    never = asyncio.Event()
+
+    async def unanswered(request):
+        await never.wait()
+
+    first, second = (f"{STORE}/sitemap_products_{n}.xml" for n in (1, 2))
+    routes = {
+        bulk_url(1): (404, ""),
+        SITEMAP: sitemapindex(first, second),
+        first: urlset(f"{STORE}/fr/products/a", f"{STORE}/fr/products/b"),
+        second: unanswered,
+        f"{STORE}/fr/products/a.json": {"product": {"id": 1, "handle": "a"}},
+        f"{STORE}/fr/products/b.json": {"product": {"id": 2, "handle": "b"}},
+    }
+    fetcher = FakeFetcher(routes)
+    run = spy.scrape_async(STORE, fetcher_factory=lambda: fetcher, max_items_per_store=1, **FAST)
+    async with asyncio.timeout(5), run:
+        items = [item async for item in run]
+    assert len(items) == 1
+
+
 # --- Past the bulk limit: collections ---
 
 
@@ -476,6 +604,24 @@ def test_collection_product_with_a_null_handle_does_not_hide_one_named_none(capp
     page = {"products": [{"id": 1001, "handle": "none"}, {"id": 1002, "handle": None}]}
     items, _, _ = scrape({**capped, collection_url("all", 1): page})
     assert {"id": 1001, "handle": "none"} in [i["product"] for i in items]
+
+
+def test_collection_product_already_read_under_another_handle_is_not_emitted_again(capped):
+    page = {"products": [product(5, handle="chapeau"), product(750)]}
+    items, _, _ = scrape({**capped, collection_url("all", 1): page})
+    ids = [i["product"]["id"] for i in items]
+    assert len(ids) == len(set(ids)) == 751
+
+
+def test_collection_product_without_a_handle_is_emitted_once_by_id(capped):
+    last_bulk_page = {"products": [*products(249, 500)["products"], {"id": 950}]}
+    page = {"products": [{"id": 950}, {"id": 960}, {"id": 960}, {"title": "neither"}]}
+    routes = {**capped, bulk_url(3): last_bulk_page, collection_url("all", 1): page}
+    items, _, _ = scrape(routes)
+    assert [i["product"] for i in items if "handle" not in i["product"]] == [
+        {"id": 950},
+        {"id": 960},
+    ]
 
 
 def test_collections_all_at_the_limit_goes_on_to_the_collection_list(capped):
@@ -884,6 +1030,45 @@ def test_partial_myshopify_bulk_is_completed_from_the_sitemap():
     store = result.stores[0]
     assert store.status == "ok"
     assert store.products_from == "acme.myshopify.com"
+
+
+def partial_myshopify_bulk(*locs: str, **extra) -> dict:
+    """A headless store whose myshopify.com bulk read stops after page 1 (p0-p249)."""
+    return headless(
+        **{bulk_url(1, ACME): products(250), bulk_url(2, ACME): (500, ""), SITEMAP: urlset(*locs)},
+        **extra,
+    )
+
+
+def test_partial_myshopify_bulk_drops_a_localized_entry_already_read():
+    chapeau = f"{STORE}/fr/products/chapeau.json"
+    routes = partial_myshopify_bulk(
+        f"{STORE}/products/hat",
+        f"{STORE}/fr/products/chapeau",
+        **{chapeau: {"product": product(5, handle="chapeau")}},
+    )
+    items, result, fetcher = scrape(routes, retries=0)
+    assert fetcher.count(chapeau) == 1
+    ids = [i["product"]["id"] for i in items]
+    assert len(ids) == len(set(ids)) == 251
+    store = result.stores[0]
+    assert (store.status, store.complete) == ("ok", True)
+
+
+def test_localized_entry_matching_another_products_handle_is_fetched():
+    translated = f"{STORE}/fr/products/p1.json"
+    routes = partial_myshopify_bulk(
+        f"{STORE}/products/p1",
+        f"{STORE}/fr/products/p1",
+        **{translated: {"product": product(900, handle="p1")}},
+    )
+    items, result, fetcher = scrape(routes, retries=0)
+    assert fetcher.count(f"{STORE}/products/p1.json") == 0
+    assert fetcher.count(translated) == 1
+    assert len(items) == 251
+    assert (items[-1]["product"]["id"], items[-1]["url"]) == (900, translated)
+    store = result.stores[0]
+    assert (store.status, store.complete) == ("ok", True)
 
 
 def test_item_limit_during_myshopify_paging_keeps_products_from():
