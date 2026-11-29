@@ -1,9 +1,43 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
+
+### Added
+
+- An `auto` platform (`--platform auto`, `platform="auto"`) that detects each
+  store's platform before scraping it, so one run can mix platforms. A
+  `/products.json` that answers a products list means Shopify, and that response
+  is the bulk pass's first page, so a Shopify store costs no extra request.
+  Otherwise one homepage request is read for Shopify, WooCommerce, Magento,
+  BigCommerce and Squarespace markers (BigCommerce reuses it for its token), and
+  the WooCommerce Store API and Magento's GraphQL `storeConfig` are probed only
+  when the markers are missing or conflict. Every detection request obeys
+  robots.txt, retries and the throttle. A detection request that is blocked,
+  refused, rate limited or unanswered gives the store its usual status
+  ([Auto](docs/platforms.md#auto), [#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
+- `StoreResult.detection`: `"detected"`, `"not_detected"` (read as generic),
+  `"failed"` (no verdict; the status says why) or `None` when the platform was
+  given. The status file has each store's `platform` and `detection`, and the
+  end-of-run summary names each detected platform or says that none was
+  detected ([#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
 
 ### Changed
 
+- `auto` is the default platform, in the CLI, the config file and `scrape()`. Pass
+  `--platform shopify` (`platform="shopify"`) to read a store as Shopify without
+  detecting it, as the default did before ([#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
+- A default run's data, log and status files are named `auto_spider_<timestamp>…`
+  instead of `shopify_spider_<timestamp>…` ([#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
+- A `shopify-spy.yaml` written by `spy init` before 0.7.0 says
+  `platform: shopify`, so runs that read it keep reading every store as Shopify
+  until that line is changed to `auto` or removed ([#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
+- A store with no platform detected is read as `generic`, at one request per
+  product page, where a default run used to end `not_found` after its
+  `/products.json` 404. Pass `--platform` or `--limit` (`max_items_per_store`) to
+  bound it ([#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
+- `StoreResult.platform` is the adapter that ran: the detected platform under
+  `auto`, `"generic"` when none was detected, or `"auto"` when detection failed
+  ([#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
 - Command-line options are merged with the config file before anything is
   checked, so `--limit 1` (or `--peek`) overrides a file's invalid `limit: 0`.
   An invalid option value, such as `--limit 0`, `--concurrent 0` or `--bail -1`,
