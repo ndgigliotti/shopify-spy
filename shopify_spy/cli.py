@@ -582,8 +582,7 @@ def _read_config(path: Path) -> Any:
         reason = f"{path} is not UTF-8 text ({exc.reason} at byte {exc.start})"
     except OSError as exc:
         reason = f"could not read {path}: {exc.strerror or exc}"
-    err_console.print(f"[red]Error: Invalid config file: {escape(reason)}[/red]", soft_wrap=True)
-    raise typer.Exit(1)
+    _fail(f"Invalid config file: {reason}", 1)
 
 
 def _validated(data: Any, cli_locs: dict[tuple[str, str], str]) -> Config:
@@ -622,7 +621,7 @@ def _store_urls(urls: list[str] | None, url_file: Path | None) -> tuple[list[str
     # A malformed URL argument is a typo to fix; a long --url-file may hold a bad line
     for u in _url_args(urls):
         if not is_valid_url(u):
-            _input_error(f"Invalid store URL: {u}")
+            _fail(f"Invalid store URL: {u}", 2)
 
     all_urls = get_urls(urls, url_file)
     if not all_urls:
@@ -640,10 +639,10 @@ def _store_urls(urls: list[str] | None, url_file: Path | None) -> tuple[list[str
     return valid_urls, invalid_urls
 
 
-def _input_error(message: str) -> NoReturn:
-    """Print an input error on one line and exit with the usage-error code."""
+def _fail(message: str, code: int) -> NoReturn:
+    """Print an error on one line and exit with ``code`` (2 for an input error)."""
     err_console.print(f"[red]Error: {escape(message)}[/red]", soft_wrap=True)
-    raise typer.Exit(2)
+    raise typer.Exit(code)
 
 
 def _exit_on_invalid(check: Callable[[], object]) -> None:
@@ -813,11 +812,9 @@ def get_urls(urls: list[str] | None, url_file: Path | None) -> list[str]:
         try:
             return args + read_url_file(url_file)
         except UnicodeDecodeError as exc:
-            _input_error(
-                f"--url-file {url_file} is not UTF-8 text ({exc.reason} at byte {exc.start})"
-            )
+            _fail(f"--url-file {url_file} is not UTF-8 text ({exc.reason} at byte {exc.start})", 2)
         except OSError as exc:
-            _input_error(f"Could not read --url-file {url_file}: {exc.strerror or exc}")
+            _fail(f"Could not read --url-file {url_file}: {exc.strerror or exc}", 2)
     if args:
         return args
 
@@ -1025,12 +1022,7 @@ def _make_dir(path: Path) -> None:
     try:
         path.mkdir(parents=True, exist_ok=True)
     except OSError as e:
-        reason = e.strerror or str(e)
-        err_console.print(
-            f"[red]Error: Could not create {escape(str(path))}: {escape(reason)}[/red]",
-            soft_wrap=True,
-        )
-        raise typer.Exit(1) from None
+        _fail(f"Could not create {path}: {e.strerror or e}", 1)
 
 
 def _reserve_stem(base: str, output_dir: Path, ext: str, log_dir: Path) -> str:
