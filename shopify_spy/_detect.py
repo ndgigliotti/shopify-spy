@@ -252,10 +252,10 @@ class _Detection:
         else:
             return False
         try:
-            # Counted nowhere: an optional check, outside any pinned run's diagnosis
-            response = await self.session.get(
-                f"{self.ctx.url}{path}", kind=DETECT_PROBE, stats=StoreStats()
-            )
+            # Uncounted, an optional check outside any pinned run's diagnosis, but a 429
+            # that ends it counts toward rate_limits, as a PROBE's does: its host pause
+            # holds up the store
+            response = await self.session.get(f"{self.ctx.url}{path}", kind=DETECT_PROBE)
         except RequestFailed:
             return False
         if response is None or not response.ok:
@@ -271,7 +271,8 @@ async def detect(ctx: StoreContext) -> str | None:
     when its adapter takes it (``StoreContext.take_prefetched``); on a failed
     verdict, the homepage's, and the /products.json probe's unless the homepage got an
     HTTP error response; when detection is cancelled or raises, only the counted request in
-    flight's, so nothing joins during the uncounted endpoint probes.
+    flight's. An uncounted endpoint probe joins only a 429 that ended it, as
+    ``rate_limits``.
     """
     detection = _Detection(ctx)
     try:

@@ -611,6 +611,17 @@ def test_everything_hanging_after_a_404_times_out():
     assert s.status == "timed_out"
 
 
+def test_rate_limited_probe_held_up_until_bail_is_rate_limited():
+    routes = {
+        HOME: html("<body></body>"),
+        STORE_API_PROBE: (429, "", {"Retry-After": "120"}),
+    }
+    _, result, _ = auto(routes, bail=0.5)
+    [s] = result.stores
+    assert s.status == "rate_limited"
+    assert s.rate_limited_requests == 1
+
+
 # --- Stopped, cancelled or broken detection ---
 
 
