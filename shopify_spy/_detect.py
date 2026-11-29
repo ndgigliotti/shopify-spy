@@ -131,15 +131,14 @@ class _Detection:
             response = None
         self.in_flight = None
         self.answered = not _refused(response)
-        if response is not None and response.ok:
-            if woocommerce._looks_like_shopify(response.json_or_none()):
-                if ctx.products:
-                    ctx.prefetch(url, response, self.products_stats)
-                return self.found("shopify", "products.json")
+        if response is None:
+            return None
         # A 403 was never retried on a switched profile, so a Shopify adapter chosen
         # later fetches page 1 itself, as a pinned run would
-        if ctx.products and response is not None and response.status != 403:
+        if ctx.products and response.status != 403:
             ctx.prefetch(url, response, self.products_stats)
+        if response.ok and woocommerce._looks_like_shopify(response.json_or_none()):
+            return self.found("shopify", "products.json")
         return None
 
     async def homepage(self) -> str | None:
