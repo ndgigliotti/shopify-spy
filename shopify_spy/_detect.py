@@ -146,8 +146,8 @@ class _Detection:
         response, why = await self.fetch_homepage(url)
         if why is not None:
             return await self.no_homepage(why)
-        if response is None:
-            return self.failed(f"{url} skipped")
+        if response is None:  # robots.txt disallows it
+            return await self.refused_homepage(f"{url} skipped")
         self.homepage_failed = not response.ok
         status = response.status
         # Before the statuses that end detection: a challenge page may come as a 429 or 503
@@ -184,8 +184,9 @@ class _Detection:
         return response, why
 
     async def refused_homepage(self, why: str) -> str | None:
-        """A 403 or challenge page: stores that challenge only HTML pages often answer
-        their JSON APIs, so probe those when /products.json answered."""
+        """A 403, challenge page or robots.txt disallow: stores that refuse only HTML
+        pages often answer their JSON APIs, so probe those when /products.json
+        answered."""
         if not self.answered:
             return self.failed(why)
         platform = await self.probe(("woocommerce", "magento"))

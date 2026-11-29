@@ -516,6 +516,15 @@ def test_homepage_200_challenge_after_a_403_products_json_is_forbidden():
     assert (s.status, s.platform, s.detection) == ("forbidden", "auto", "failed")
 
 
+def test_robots_disallowed_homepage_after_answered_products_json_is_probed():
+    def routes():
+        robots = (200, "User-agent: *\nDisallow: /$\n")
+        return woo_store(**{ROBOTS: robots, STORE_API_PROBE: woo_page(1)})
+
+    detected, pinned = both(routes, "woocommerce")
+    assert_parity(detected, pinned, "woocommerce")
+
+
 def test_homepage_403_unconfirmed_is_forbidden():
     _, result, fetcher = auto({HOME: (403, "")})
     [s] = result.stores
