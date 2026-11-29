@@ -28,7 +28,7 @@ Every store ends with a status, which the CLI lists when a store fails and the [
 ## Exit status
 
 - **0:** at least one store produced items. Stores that failed are listed with their statuses.
-- **1:** no store produced items, the output couldn't be written (or an output directory couldn't be created), or the input was invalid (no URLs, or a `--url-file` with no valid ones, `--verbose` with `--quiet`, a bad `--proxy` or an unknown `--impersonate` browser, a config file with an unknown key or a bad value that no option overrides, `--impersonate` with `--user-agent`, or `--format xlsx` without the `excel` extra, which `--peek` doesn't check). The CLI prints the reason.
+- **1:** no store produced items, the output couldn't be written (or an output directory couldn't be created), or the input was invalid (no URLs, or a `--url-file` with no valid ones, `--verbose` with `--quiet`, a bad `--proxy` or an unknown `--impersonate` browser, a config file that isn't valid UTF-8 YAML or has an unknown key or a bad value that no option overrides, `--impersonate` with `--user-agent`, or `--format xlsx` without the `excel` extra, which `--peek` doesn't check). The CLI prints the reason.
 - **2:** a usage error: an unknown option, an option value out of range (such as `--limit 0` or `--bail -1`, even when the config file has a valid value), a malformed URL argument, or a `--url-file` that can't be read or isn't UTF-8 text. The CLI prints the reason on one line.
 
 ## The status file

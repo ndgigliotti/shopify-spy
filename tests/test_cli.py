@@ -2156,6 +2156,17 @@ def test_non_mapping_config_file_is_a_config_error(cli, tmp_path, text, extra):
     assert "Traceback" not in run.stderr + run.stdout
 
 
+@pytest.mark.parametrize("raw", [b"scrape: [\n", b"scrape:\n  limit: \xff\n"])
+def test_unparsable_config_file_is_a_config_error(cli, tmp_path, raw):
+    path = tmp_path / "spy.yaml"
+    path.write_bytes(raw)
+    run = cli(shop("store.com", 1), "-c", str(path), "store.com")
+    assert run.exit_code == 1
+    [line] = error_lines(run)
+    assert line.startswith("Error: Invalid config file: ")
+    assert "Traceback" not in run.stderr + run.stdout
+
+
 def test_peek_overrides_an_invalid_config_limit(cli, tmp_path):
     config = config_with(tmp_path, "scrape:\n  limit: 0\n")
     run = cli(shop("store.com", 3), "-c", config, "--peek", "store.com", output=False)

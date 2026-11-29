@@ -519,7 +519,7 @@ def scrape(
     """Scrape products and collections from Shopify, WooCommerce, Magento, BigCommerce
     and other stores."""
     config_file = find_config_file(config_path)
-    data = {} if config_file is None else read_config_file(config_file)
+    data = {} if config_file is None else _read_config(config_file)
 
     # Checked before the merge so a bad --proxy is a clean error that hides the URL
     if proxy is not None:
@@ -568,6 +568,23 @@ def scrape(
     run_scrape(
         valid_urls, config, peek=peek, verbose=verbose, quiet=quiet, skipped_urls=invalid_urls
     )
+
+
+def _read_config(path: Path) -> Any:
+    """The config file's parsed YAML, or print why it can't be read and exit 1."""
+    import yaml
+
+    try:
+        return read_config_file(path)
+    except yaml.YAMLError as exc:
+        # The parser's message spans lines; it already names the file and position
+        reason = " ".join(str(exc).split())
+    except UnicodeDecodeError as exc:
+        reason = f"{path} is not UTF-8 text ({exc.reason} at byte {exc.start})"
+    except OSError as exc:
+        reason = f"could not read {path}: {exc.strerror or exc}"
+    err_console.print(f"[red]Error: Invalid config file: {escape(reason)}[/red]", soft_wrap=True)
+    raise typer.Exit(1)
 
 
 def _validated(data: Any, cli_locs: dict[tuple[str, str], str]) -> Config:
