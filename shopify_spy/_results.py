@@ -47,6 +47,7 @@ class StoreStatus(StrEnum):
 
 
 _PLATFORM_NAMES = {
+    "auto": "automatic detection",
     "shopify": "Shopify",
     "woocommerce": "WooCommerce",
     "magento": "Magento",
@@ -84,6 +85,7 @@ class StoreResult:
     input_url: str  # as given
     url: str  # normalized store URL
     store: str  # host
+    # The adapter that ran, or "auto" when detection reached no verdict
     platform: str
     items: int
     status: StoreStatus
@@ -109,6 +111,10 @@ class StoreResult:
     # Origins whose robots.txt couldn't be fetched (no answer, or a 5xx or 429 with no
     # rules in its body), so their rules weren't applied
     robots_unreachable: list[str] = field(default_factory=list)
+    # With platform "auto": "detected", "not_detected" (read as generic) or "failed"
+    # (no verdict: detection was refused, failed or stopped, and the status says why);
+    # None when the platform was given
+    detection: str | None = None
 
     @property
     def failed(self) -> bool:

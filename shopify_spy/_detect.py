@@ -1,0 +1,247 @@
+"""Platform detection for ``platform="auto"``: pick a store's adapter before scraping.
+
+1. ``/products.json``: a products list means Shopify, and that page is page 1 of the
+   bulk pass.
+2. The homepage, read for each platform's markers.
+3. Endpoint probes (the WooCommerce Store API, Magento's ``storeConfig``) when the
+   markers are missing or conflict, or the homepage refused, failed or was slow
+   while ``/products.json`` answered.
+
+A store with no platform detected is read as ``generic``. Each counted detection
+request has its own ``StoreStats``, which join the store's only where a run pinned
+to the outcome would have sent that request (see ``detect``), so a ``/products.json``
+404 on a WooCommerce store doesn't outrank its adapter's own failure in ``diagnose()``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from typing import Any
+
+from shopify_spy import _bigcommerce as bigcommerce
+from shopify_spy import _magento as magento
+from shopify_spy import _shopify as shopify
+from shopify_spy import _woocommerce as woocommerce
+from shopify_spy._fetch import Response
+from shopify_spy._policy import is_challenge
+from shopify_spy._session import (
+    DETECT_HOMEPAGE,
+    DETECT_PROBE,
+    DETECT_PRODUCTS,
+    RequestFailed,
+    StoreContext,
+    StoreStats,
+)
+
+logger = logging.getLogger("shopify_spy")
+
+# In tie-break and probe order
+ORDER = ("shopify", "woocommerce", "magento", "bigcommerce", "squarespace")
+GENERIC = "generic"
+
+MARKERS: dict[str, tuple[re.Pattern[str], ...]] = {
+    "shopify": (re.compile(r"Shopify\.theme"),),
+    "woocommerce": (
+        re.compile(
+            r"""<body\b[^>]*\bclass\s*=\s*["'](?:[^"']*\s)?woocommerce(?:-[^\s"']*)?["'\s]""",
+            re.I,
+        ),
+        re.compile(r"""\bid\s*=\s*["']wc-[\w-]+-js["']""", re.I),
+        re.compile(r"/wp-content/plugins/woocommerce/", re.I),
+    ),
+    "magento": (
+        re.compile(r"\bMagento_[A-Z][A-Za-z0-9]*/"),
+        re.compile(r"/mage/"),
+        re.compile(r"\bdata-mage-init\b"),
+    ),
+    "bigcommerce": (bigcommerce._STENCIL,),
+    "squarespace": (re.compile(r"static1\.squarespace\.com", re.I),),
+}
+# Any page embedding a Shopify-hosted file carries it, so it counts only when no other
+# platform's markers matched
+WEAK_SHOPIFY = re.compile(r"cdn\.shopify\.com", re.I)
+
+# /products.json statuses that refuse rather than answer
+_REFUSALS = frozenset({403, 407, 429})
+
+
+def markers(text: str) -> list[str]:
+    """The platforms whose homepage markers ``text`` carries, in ``ORDER``."""
+    found = [p for p in ORDER if any(m.search(text) for m in MARKERS[p])]
+    if not found and WEAK_SHOPIFY.search(text):
+        found = ["shopify"]
+    return found
+
+
+def _refused(response: Response | None) -> bool:
+    return response is None or response.status in _REFUSALS or response.status >= 500
+
+
+class _Detection:
+    """One store's detection; ``run()`` returns the platform, or None if it failed."""
+
+    def __init__(self, ctx: StoreContext) -> None:
+        self.ctx = ctx
+        self.session = ctx.session
+        self.products_stats = StoreStats()
+        self.homepage_stats = StoreStats()
+        # The counted request in flight, whose counts join if detection is cancelled
+        self.in_flight: StoreStats | None = None
+        self.answered = False  # /products.json got a response that wasn't a refusal
+        self.homepage_responded = False  # the homepage got an HTTP response
+
+    def found(self, platform: str, source: str) -> str:
+        self.ctx.detection = "detected"
+        logger.info("Detected %s for %s (%s)", platform, self.ctx.url, source)
+        return platform
+
+    def not_detected(self) -> str:
+        self.ctx.detection = "not_detected"
+        logger.info("No platform detected for %s; reading it as generic", self.ctx.url)
+        return GENERIC
+
+    def failed(self, why: str) -> None:
+        """End detection without a verdict; ``ctx.detection`` stays "failed"."""
+        logger.info("Couldn't detect the platform of %s: %s", self.ctx.url, why)
+        self.session.stats.add(self.homepage_stats)
+        if not self.homepage_responded:
+            self.session.stats.add(self.products_stats)
+
+    async def run(self) -> str | None:
+        if (platform := await self.products()) is not None:
+            return platform
+        return await self.homepage()
+
+    async def products(self) -> str | None:
+        """Step 1: "shopify" if /products.json answers a products list, else None."""
+        ctx = self.ctx
+        if ctx.products:
+            url = shopify.get_bulk_products_url(ctx.url)
+        else:  # the collections-only adapter never pages products
+            url = f"{ctx.url}/products.json?limit=1"
+        self.in_flight = self.products_stats
+        try:
+            response = await self.session.get(url, kind=DETECT_PRODUCTS, stats=self.products_stats)
+        except RequestFailed as exc:
+            logger.info("Detection: %s failed: %s", url, exc)
+            response = None
+        self.in_flight = None
+        self.answered = not _refused(response)
+        if response is not None and response.ok:
+            if woocommerce._looks_like_shopify(response.json_or_none()):
+                if ctx.products:
+                    ctx.prefetch(url, response, self.products_stats)
+                return self.found("shopify", "products.json")
+        # A 403 was never retried on a switched profile, so a Shopify adapter chosen
+        # later fetches page 1 itself, as a pinned run would
+        if ctx.products and response is not None and response.status != 403:
+            ctx.prefetch(url, response, self.products_stats)
+        return None
+
+    async def homepage(self) -> str | None:
+        """Step 2, then step 3 when the markers don't settle it."""
+        ctx = self.ctx
+        url = f"{ctx.url}/"
+        left = self.session.bail_time_left()
+        budget = None if left is None else left / 2
+        deadline = asyncio.timeout(budget)
+        self.in_flight = self.homepage_stats
+        response: Response | None = None
+        why = None
+        try:
+            async with deadline:
+                response = await self.session.get(
+                    url, kind=DETECT_HOMEPAGE, stats=self.homepage_stats
+                )
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+            why = f"no answer from {url} within {budget:.1f}s"
+        except RequestFailed as exc:
+            why = f"{url} failed: {exc}"
+        self.in_flight = None
+        if why is not None:
+            return await self.no_homepage(why)
+        if response is None:
+            return self.failed(f"{url} skipped")
+        self.homepage_responded = True
+        status = response.status
+        if status in (407, 429) or status >= 500:
+            return self.failed(f"{url} returned {status}")
+        if status == 403 or is_challenge(response):
+            if not self.answered:
+                return self.failed(f"{url} refused ({status})")
+            platform = await self.probe(("woocommerce", "magento"))
+            if platform is None:
+                return self.failed(f"{url} refused ({status}) and no endpoint confirmed one")
+            return platform
+        ctx.prefetch(url, response, self.homepage_stats)
+        matched = markers(response.text) if response.ok else []
+        if len(matched) == 1:
+            return self.found(matched[0], "homepage markers")
+        if not matched:
+            return await self.probe(ORDER) or self.not_detected()
+        if (platform := await self.probe(matched)) is not None:
+            return platform
+        logger.info("%s has markers of %s; trying %s", ctx.url, ", ".join(matched), matched[0])
+        return self.found(matched[0], "homepage markers")
+
+    async def no_homepage(self, why: str) -> str | None:
+        """The homepage failed or ran past its time cap: nothing refused if
+        /products.json answered, so probe and fall back to generic."""
+        logger.info("Detection: %s", why)
+        if not self.answered:
+            return self.failed(why)
+        return await self.probe(("woocommerce", "magento")) or self.not_detected()
+
+    async def probe(self, candidates: tuple[str, ...] | list[str]) -> str | None:
+        """Step 3: the first candidate an endpoint confirms, else None."""
+        for platform in candidates:
+            if await self.confirms(platform):
+                return self.found(platform, "endpoint probe")
+        return None
+
+    async def confirms(self, platform: str) -> bool:
+        """Whether the platform's endpoint answers like it. Shopify's was step 1, and
+        BigCommerce and Squarespace have markers only."""
+        if platform == "woocommerce":
+            path, looks_right = f"{woocommerce.API_PATH}?per_page=1", _is_list
+        elif platform == "magento":
+            path, looks_right = magento.STORE_CONFIG_PATH, magento.looks_like_magento
+        else:
+            return False
+        try:
+            # Counted nowhere: an optional check, outside any pinned run's diagnosis
+            response = await self.session.get(
+                f"{self.ctx.url}{path}", kind=DETECT_PROBE, stats=StoreStats()
+            )
+        except RequestFailed:
+            return False
+        if response is None or not response.ok:
+            return False
+        return looks_right(response.json_or_none())
+
+
+def _is_list(data: Any) -> bool:
+    return isinstance(data, list)
+
+
+async def detect(ctx: StoreContext) -> str | None:
+    """The platform to read the store with, or None if detection failed.
+
+    Sets ``ctx.detection`` to "detected" or "not_detected" on a verdict (the runner
+    has already set "failed"). Counts join the store's like this: a reused response's
+    when its adapter takes it (``StoreContext.take_prefetched``); on a failed
+    verdict, the homepage's, and the /products.json probe's when the homepage got no
+    HTTP response; when detection is cancelled or raises, only the counted request in
+    flight's, so nothing joins during the uncounted endpoint probes.
+    """
+    detection = _Detection(ctx)
+    try:
+        return await detection.run()
+    except BaseException:
+        if detection.in_flight is not None:
+            ctx.session.stats.add(detection.in_flight)
+        raise
