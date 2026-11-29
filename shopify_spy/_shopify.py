@@ -655,14 +655,15 @@ async def _fetch_documents(
             read = False
         finally:
             limiter.release()
-        if read and handle is not None:
+        if read is False:
+            if handle is None:
+                failed += 1
+            else:
+                # Released, so a later entry for the product (another locale's) is tried
+                seen.handles.discard(handle)
+                unread.add(handle)
+        elif read and handle is not None:
             unread.discard(handle)
-        elif read is False and handle is None:
-            failed += 1
-        elif read is False and handle is not None:
-            # Released, so a later entry for the product (another locale's) is tried
-            seen.handles.discard(handle)
-            unread.add(handle)
 
     async with asyncio.TaskGroup() as tg:
         async for loc in locs:
