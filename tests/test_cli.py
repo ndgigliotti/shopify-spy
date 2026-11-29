@@ -21,7 +21,7 @@ import shopify_spy._config as config_module
 import shopify_spy._runner as engine
 import shopify_spy._xlsx as xlsx_module
 from shopify_spy import cli as cli_module
-from shopify_spy._config import Config, Platform, load_config
+from shopify_spy._config import Config, Platform, load_config, validate_config
 from shopify_spy._fetch import FakeFetcher, FetchConnectionError, FetchTLSError, Seq
 from shopify_spy._flatten import COLUMNS
 from shopify_spy._results import StoreResult, StoreStatus, run_finish_reason
@@ -397,7 +397,9 @@ def _overrides(config=None, **kwargs):
         user_agent=None,
     )
     base.update(kwargs)
-    return apply_cli_overrides(config or Config(), **base)
+    data = config.model_dump(mode="json", by_alias=True, exclude_unset=True) if config else {}
+    merged, cli_locs = apply_cli_overrides(data, **base)
+    return validate_config(merged, cli_locs)
 
 
 def test_apply_cli_overrides():
@@ -709,9 +711,16 @@ def test_cli_scrape_url_file_comments_not_scraped(cli, tmp_path):
     assert "Skipping invalid URL" not in run.stderr
 
 
-def test_cli_scrape_skips_invalid_urls(cli):
-    """Malformed URLs are skipped with a warning; valid ones are still scraped."""
-    run = cli(shop("store.com", 1), "https://[bad", "https://", "store.com")
+def write_url_file(tmp_path, *lines: str) -> str:
+    path = tmp_path / "urls.txt"
+    path.write_text("".join(f"{line}\n" for line in lines))
+    return str(path)
+
+
+def test_cli_scrape_skips_invalid_urls(cli, tmp_path):
+    """Malformed --url-file lines are skipped with a warning; valid ones are scraped."""
+    urls = write_url_file(tmp_path, "https://[bad", "https://", "store.com")
+    run = cli(shop("store.com", 1), "-f", urls)
 
     assert "Skipping invalid URL: https://[bad" in run.stderr
     assert "Skipping invalid URL: https://" in run.stderr
@@ -768,18 +777,20 @@ def test_is_valid_url_rejects(url):
     assert not is_valid_url(url)
 
 
-def test_cli_scrape_warning_escapes_markup(cli):
+def test_cli_scrape_warning_escapes_markup(cli, tmp_path):
     """A URL that looks like Rich markup is printed literally instead of crashing."""
-    run = cli(shop("store.com", 1), "https://[/bad]", "store.com")
+    run = cli(shop("store.com", 1), "-f", write_url_file(tmp_path, "https://[/bad]", "store.com"))
 
     assert run.exit_code == 0
     assert "Skipping invalid URL: https://[/bad]" in run.stderr
     assert run.status()["urls"][1]["url"] == "https://[/bad]"
 
 
-def test_status_file_lists_skipped_urls(cli):
+def test_status_file_lists_skipped_urls(cli, tmp_path):
     """Skipped invalid URLs are recorded in the status file (with a "code", §4.3)."""
-    run = cli(shop("store.com", 2), "https://store.com", "https://[bad")
+    run = cli(
+        shop("store.com", 2), "-f", write_url_file(tmp_path, "https://store.com", "https://[bad")
+    )
 
     assert run.status()["urls"][1] == {
         "url": "https://[bad",
@@ -802,9 +813,9 @@ def test_peek_zero_items_summary_goes_to_stderr(cli):
     assert "No responses received" in run.stderr
 
 
-def test_cli_scrape_all_urls_invalid(cli):
-    """The run fails if every URL is malformed, before any request."""
-    run = cli({}, "https://[bad")
+def test_cli_scrape_all_urls_invalid(cli, tmp_path):
+    """The run fails if every --url-file line is malformed, before any request."""
+    run = cli({}, "-f", write_url_file(tmp_path, "https://[bad", "https://"))
 
     assert run.exit_code == 1
     assert "No valid URLs provided" in run.stderr
@@ -2017,3 +2028,148 @@ def test_init_paths_with_markup_characters_print_as_typed(tmp_path):
     result = runner.invoke(app, ["init", str(config_file)])
     assert result.exit_code == 1
     assert str(config_file) in strip_ansi(result.stdout).replace("\n", "")
+
+
+# --- Input errors and precedence (#127) ---
+
+
+def error_lines(run) -> list[str]:
+    return [line for line in run.stderr.splitlines() if line.strip()]
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "message"),
+    [
+        ("--limit", "0", "Input should be greater than or equal to 1"),
+        ("--concurrent", "0", "Input should be greater than or equal to 1"),
+        ("--max-stores", "0", "Input should be greater than or equal to 1"),
+        ("--bail", "-1", "Input should be greater than or equal to 0"),
+    ],
+)
+def test_invalid_option_value_is_a_one_line_usage_error(cli, option, value, message):
+    run = cli(shop("store.com", 1), option, value, "store.com")
+    assert run.exit_code == 2
+    assert error_lines(run) == [f"Error: Invalid value for {option}: {message}"]
+    assert "Traceback" not in run.stderr + run.stdout
+    assert "ValidationError" not in run.stderr + run.stdout
+    assert run.fetchers == []
+
+
+@pytest.mark.parametrize("content", [b"\xff\xfeshop.com\n", b"shop.com\n\xff\n"])
+def test_non_utf8_url_file_is_a_one_line_usage_error(cli, tmp_path, content):
+    path = tmp_path / "urls.txt"
+    path.write_bytes(content)
+    run = cli(shop("shop.com", 1), "-f", str(path))
+    assert run.exit_code == 2
+    [line] = error_lines(run)
+    assert line.startswith(f"Error: --url-file {path} is not UTF-8 text (")
+    assert "Traceback" not in run.stderr + run.stdout
+    assert run.fetchers == []
+
+
+def test_unreadable_url_file_is_a_one_line_usage_error(cli, tmp_path, monkeypatch):
+    path = tmp_path / "urls.txt"
+    path.write_text("shop.com\n")
+
+    def refuse(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(cli_module, "read_url_file", refuse)
+    run = cli(shop("shop.com", 1), "-f", str(path))
+    assert run.exit_code == 2
+    assert error_lines(run) == [f"Error: Could not read --url-file {path}: Permission denied"]
+
+
+def config_with(tmp_path, text: str) -> str:
+    path = tmp_path / "spy.yaml"
+    path.write_text(text)
+    return str(path)
+
+
+def test_cli_limit_overrides_an_invalid_config_limit(cli, tmp_path):
+    config = config_with(tmp_path, "scrape:\n  limit: 0\n")
+    run = cli(shop("store.com", 3), "-c", config, "--limit", "1", "store.com")
+    assert run.exit_code == 0, run.stderr
+    assert len(run.items()) == 1
+
+
+def test_invalid_config_limit_without_an_override_is_a_config_error(cli, tmp_path):
+    config = config_with(tmp_path, "scrape:\n  limit: 0\n")
+    run = cli(shop("store.com", 3), "-c", config, "store.com")
+    assert run.exit_code == 1
+    assert "Error: Invalid config file:" in run.stderr
+    assert "Traceback" not in run.stderr
+
+
+def test_invalid_cli_value_with_a_valid_config_is_a_usage_error(cli, tmp_path):
+    config = config_with(tmp_path, "scrape:\n  limit: 5\n")
+    run = cli(shop("store.com", 3), "-c", config, "--limit", "0", "store.com")
+    assert run.exit_code == 2
+    assert error_lines(run) == [
+        "Error: Invalid value for --limit: Input should be greater than or equal to 1"
+    ]
+
+
+@pytest.mark.parametrize("text", ["- a\n", "shop.com other.com\n"])
+@pytest.mark.parametrize("extra", [[], ["--limit", "1"]])
+def test_non_mapping_config_file_is_a_config_error(cli, tmp_path, text, extra):
+    run = cli(shop("store.com", 1), "-c", config_with(tmp_path, text), *extra, "store.com")
+    assert run.exit_code == 1
+    assert "Error: Invalid config file:" in run.stderr
+    assert "Traceback" not in run.stderr + run.stdout
+
+
+def test_peek_overrides_an_invalid_config_limit(cli, tmp_path):
+    config = config_with(tmp_path, "scrape:\n  limit: 0\n")
+    run = cli(shop("store.com", 3), "-c", config, "--peek", "store.com", output=False)
+    assert run.exit_code == 0, run.stderr
+    assert len(run.stdout.splitlines()) == 1
+
+
+@pytest.mark.parametrize("with_file", [False, True])
+def test_malformed_url_argument_is_a_usage_error(cli, tmp_path, with_file):
+    extra = ["-f", write_url_file(tmp_path, "store.com")] if with_file else []
+    run = cli(shop("store.com", 1), *extra, "https://[bad")
+    assert run.exit_code == 2
+    assert error_lines(run) == ["Error: Invalid store URL: https://[bad"]
+    assert run.fetchers == []
+    assert not run.out.exists()
+
+
+@pytest.mark.parametrize("blank", ["", " "])
+def test_blank_url_argument_falls_back_to_url_file(cli, tmp_path, blank):
+    run = cli(shop("store.com", 1), blank, "-f", write_url_file(tmp_path, "store.com"))
+    assert run.exit_code == 0, run.stderr
+    assert run.status()["urls"][0]["url"] == "store.com"
+
+
+def test_padded_url_argument_is_stripped(cli):
+    run = cli(shop("store.com", 1), " store.com ")
+    assert run.exit_code == 0, run.stderr
+    assert run.status()["urls"][0]["url"] == "store.com"
+
+
+def test_positional_urls_and_url_file_are_combined(cli, tmp_path):
+    routes = merge(shop("a.com", 1), shop("b.com", 1), shop("c.com", 1))
+    run = cli(routes, "a.com", "b.com", "-f", write_url_file(tmp_path, "c.com"))
+    assert run.exit_code == 0, run.stderr
+    assert [u["url"] for u in run.status()["urls"]] == ["a.com", "b.com", "c.com"]
+
+
+def test_get_urls_combines_arguments_and_file(tmp_path):
+    path = write_url_file(tmp_path, "c.com")
+    assert get_urls(["a.com", " "], Path(path)) == ["a.com", "c.com"]
+
+
+def test_peek_with_verbose_logs_debug_to_stderr(cli):
+    run = cli(shop("store.com", 3), "--peek", "--verbose", "store.com", output=False)
+    assert run.exit_code == 0, run.stderr
+    [line] = run.stdout.splitlines()
+    assert isinstance(json.loads(line), dict)
+    assert "DEBUG" in run.stderr
+
+
+def test_verbose_with_quiet_still_conflicts(cli):
+    run = cli(shop("store.com", 1), "-v", "-q", "store.com")
+    assert run.exit_code == 1
+    assert "Cannot use both --verbose and --quiet" in run.stderr

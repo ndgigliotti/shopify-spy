@@ -12,11 +12,10 @@ import time
 from collections.abc import Callable, Container
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, NoReturn
 
 import platformdirs
 import typer
-from pydantic import ValidationError
 from rich.console import Console
 from rich.markup import escape
 from typer.core import MarkupMode, TyperCommand, TyperGroup
@@ -24,11 +23,14 @@ from typer.core import MarkupMode, TyperCommand, TyperGroup
 from shopify_spy._api import DOCS_URL, AsyncScrapeRun, scrape_async
 from shopify_spy._config import (
     Config,
+    ConfigError,
     OutputFormat,
     OutputSchema,
     Platform,
     create_default_config,
-    load_config,
+    find_config_file,
+    read_config_file,
+    validate_config,
 )
 from shopify_spy._export import (
     EXTENSIONS,
@@ -49,7 +51,13 @@ from shopify_spy._fetch import (
 )
 from shopify_spy._flatten import default_columns
 from shopify_spy._results import _PLATFORM_NAMES, RunResult, StoreResult, StoreStatus
-from shopify_spy._utils import blank_to_none, normalize_url, read_url_file, split_valid_urls
+from shopify_spy._utils import (
+    blank_to_none,
+    is_valid_url,
+    normalize_url,
+    read_url_file,
+    split_valid_urls,
+)
 from shopify_spy._xlsx import require_xlsxwriter
 
 if TYPE_CHECKING:
@@ -503,20 +511,18 @@ def scrape(
 ) -> None:
     """Scrape products and collections from Shopify, WooCommerce, Magento, BigCommerce
     and other stores."""
-    try:
-        config = load_config(config_path)
-    except ValidationError as exc:
-        err_console.print(f"[red]Error: Invalid config file: {escape(str(exc))}[/red]")
-        raise typer.Exit(1) from None
+    config_file = find_config_file(config_path)
+    data = {} if config_file is None else read_config_file(config_file)
 
-    # Checked before the overrides so a bad --proxy is a clean error, not a
-    # ValidationError traceback from Config()
+    # Checked before the merge so a bad --proxy is a clean error that hides the URL
     if proxy is not None:
         _exit_on_invalid(lambda: validate_proxy(proxy))
 
-    # Apply CLI overrides
-    config = apply_cli_overrides(
-        config,
+    # Defaults -> config file -> command line, validated once after merging, so an
+    # option overrides an invalid file value; --peek prints one item in total and
+    # downloads no images
+    data, cli_locs = apply_cli_overrides(
+        data,
         platform=platform,
         products=products,
         collections=collections,
@@ -537,14 +543,20 @@ def scrape(
         insecure=insecure,
         max_stores=max_stores,
         proxy=proxy,
+        peek=peek,
     )
+    try:
+        config = validate_config(data, cli_locs)
+    except ConfigError as exc:
+        if exc.cli_errors:
+            for line in exc.cli_errors:
+                err_console.print(f"[red]Error: {escape(line)}[/red]", soft_wrap=True)
+            raise typer.Exit(2) from None
+        err_console.print(f"[red]Error: Invalid config file: {escape(str(exc.file_error))}[/red]")
+        raise typer.Exit(1) from None
 
-    # --peek prints one item in total, logs quietly and downloads no images
-    if peek:
-        scrape_update = {"limit": 1, "images": False}
-        config = config.model_copy(
-            update={"scrape": config.scrape.model_copy(update=scrape_update)}
-        )
+    # --peek logs quietly, unless --verbose asks for debug logs on stderr
+    if peek and not verbose:
         quiet = True
 
     # Validate flag combinations
@@ -567,6 +579,11 @@ def scrape(
                 f"({name} always scrapes products).[/yellow]"
             )
 
+    # A malformed URL argument is a typo to fix; a long --url-file may hold a bad line
+    for u in _url_args(urls):
+        if not is_valid_url(u):
+            _input_error(f"Invalid store URL: {u}")
+
     # Get URLs
     all_urls = get_urls(urls, url_file)
     if not all_urls:
@@ -574,7 +591,7 @@ def scrape(
         err_console.print("Provide a URL argument, --url-file, or run interactively.")
         raise typer.Exit(1)
 
-    # Skip malformed URLs and record them in the status file
+    # Skip malformed --url-file lines and record them in the status file
     valid_urls, invalid_urls = split_valid_urls(all_urls)
     for u in invalid_urls:
         err_console.print(f"[yellow]Warning: Skipping invalid URL: {escape(u)}[/yellow]")
@@ -585,6 +602,12 @@ def scrape(
     run_scrape(
         valid_urls, config, peek=peek, verbose=verbose, quiet=quiet, skipped_urls=invalid_urls
     )
+
+
+def _input_error(message: str) -> NoReturn:
+    """Print an input error on one line and exit with the usage-error code."""
+    err_console.print(f"[red]Error: {escape(message)}[/red]", soft_wrap=True)
+    raise typer.Exit(2)
 
 
 def _exit_on_invalid(check: Callable[[], object]) -> None:
@@ -644,12 +667,8 @@ def init(
     console.print(f"[green]Created config file: {escape(str(created))}[/green]")
 
 
-def _given(**values: Any) -> dict[str, Any]:
-    return {key: value for key, value in values.items() if value is not None}
-
-
 def apply_cli_overrides(
-    config: Config,
+    data: Any,
     *,
     platform: Platform | None,
     products: bool | None,
@@ -671,59 +690,85 @@ def apply_cli_overrides(
     proxy: str | None = None,
     min_delay: float | None = None,
     image_delay: float | None = None,
-) -> Config:
-    """Apply CLI argument overrides to config. ``None`` keeps the config value."""
+    peek: bool = False,
+) -> tuple[Any, dict[tuple[str, str], str]]:
+    """Merge CLI options into the config file's raw data. ``None`` keeps the file's
+    value.
+
+    Returns the merged data and the option that set each ``(section, key)``, for
+    ``validate_config`` to report errors against. Data whose top level or section
+    isn't a mapping is left as it is there, for validation to reject as the file's.
+    """
+    if not isinstance(data, dict):
+        return data, {}
     user_agent = blank_to_none(user_agent)
-    scrape_dict = config.scrape.model_dump() | _given(
-        platform=platform,
-        products=products,
-        collections=collections,
-        images=images,
-        limit=limit,
-        bail=bail,
-    )
-    output_dict = config.output.model_dump() | _given(dir=output, format=format, schema_=schema)
-    if schema is None and format in UNIFIED_ONLY_FORMATS and output_dict["schema_"] == "native":
-        # A config's native schema (meant for JSONL, say) doesn't block -F csv
-        output_dict["schema_"] = None
-    network_dict = config.network.model_dump() | _given(
-        concurrent_requests=concurrent,
-        max_concurrent_stores=max_stores,
-        user_agent=user_agent,
-        proxy=proxy,
-        impersonate=impersonate,
-        rotate=rotate,
-    )
+    given = [
+        ("scrape", "platform", "--platform", platform),
+        ("scrape", "products", "--products", products),
+        ("scrape", "collections", "--collections", collections),
+        ("scrape", "images", "--images", images),
+        ("scrape", "limit", "--limit", limit),
+        ("scrape", "bail", "--bail", bail),
+        ("output", "dir", "--output", output),
+        ("output", "format", "--format", format),
+        ("output", "schema", "--schema", schema),
+        ("network", "concurrent_requests", "--concurrent", concurrent),
+        ("network", "max_concurrent_stores", "--max-stores", max_stores),
+        ("network", "user_agent", "--user-agent", user_agent),
+        ("network", "proxy", "--proxy", proxy),
+        ("network", "impersonate", "--impersonate", impersonate),
+        ("network", "rotate", "--rotate", rotate),
+        ("network", "respect_robots_txt", "--ignore-robots", False if ignore_robots else None),
+        ("network", "verify_tls", "--insecure", False if insecure else None),
+        ("throttle", "enabled", "--throttle", throttle),
+        ("throttle", "min_delay", "--min-delay", min_delay),
+        ("throttle", "image_delay", "--image-delay", image_delay),
+    ]
+    sets = [entry for entry in given if entry[3] is not None]
     # The two pick the transport, so one given here replaces the config file's other
     if user_agent is not None and impersonate is None:
-        network_dict["impersonate"] = None
+        sets.append(("network", "impersonate", "--user-agent", None))
     if impersonate is not None and user_agent is None:
-        network_dict["user_agent"] = None
-    if ignore_robots:
-        network_dict["respect_robots_txt"] = False
-    if insecure:
-        network_dict["verify_tls"] = False
-    throttle_dict = config.throttle.model_dump() | _given(
-        enabled=throttle, min_delay=min_delay, image_delay=image_delay
-    )
+        sets.append(("network", "user_agent", "--impersonate", None))
+    if peek:
+        sets += [("scrape", "limit", "--peek", 1), ("scrape", "images", "--peek", False)]
 
-    return Config(
-        scrape=scrape_dict,
-        output=output_dict,
-        network=network_dict,
-        throttle=throttle_dict,
-    )
+    merged = dict(data)
+    options: dict[tuple[str, str], str] = {}
+    for section, key, option, value in sets:
+        current = merged.get(section, {})
+        if not isinstance(current, dict):
+            continue
+        merged[section] = {**current, key: value}
+        options[section, key] = option
+    out = merged.get("output")
+    if schema is None and format in UNIFIED_ONLY_FORMATS and isinstance(out, dict):
+        # A config's native schema (meant for JSONL, say) doesn't block -F csv
+        merged["output"] = {
+            k: v for k, v in out.items() if not (k in ("schema", "schema_") and v == "native")
+        }
+    return merged, options
+
+
+def _url_args(urls: list[str] | None) -> list[str]:
+    """URL arguments, stripped; blank ones (e.g. an empty shell variable) dropped."""
+    return [u.strip() for u in urls or [] if u.strip()]
 
 
 def get_urls(urls: list[str] | None, url_file: Path | None) -> list[str]:
-    """Get URLs from arguments or file, with interactive fallback."""
-    # Blank arguments (e.g. an empty shell variable) fall through to --url-file
-    args = [u.strip() for u in urls or [] if u.strip()]
+    """URL arguments followed by --url-file's URLs, with an interactive fallback."""
+    args = _url_args(urls)
+    if url_file:
+        try:
+            return args + read_url_file(url_file)
+        except UnicodeDecodeError as exc:
+            _input_error(
+                f"--url-file {url_file} is not UTF-8 text ({exc.reason} at byte {exc.start})"
+            )
+        except OSError as exc:
+            _input_error(f"Could not read --url-file {url_file}: {exc.strerror or exc}")
     if args:
         return args
-
-    if url_file:
-        return read_url_file(url_file)
 
     # Interactive prompt if stdin is a TTY
     if sys.stdin.isatty():
