@@ -460,6 +460,10 @@ class StoreSession:
         if self._store_is_private is None:
             url = self.store_url
             resolved = await self.registry.resolved(url, self.request_timeout)
+            if resolved == []:
+                # A failed lookup isn't kept, so neither is its verdict: a later
+                # answer with private addresses must still exempt the store
+                return False
             self._store_is_private = is_private_host(hostname(url), resolved or [])
         return self._store_is_private
 

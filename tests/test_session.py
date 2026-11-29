@@ -474,13 +474,14 @@ async def test_stalled_lookup_counts_as_failed():
         assert (await session.get("https://slow.test/x")).status == 200
         assert (await session.get("https://slow.test/y")).status == 200
     assert fetcher.count("https://slow.test/x") == 1
-    # The store's own lookup stalls too (once: its private status is kept); a failed
-    # lookup isn't kept, so each later request to the host, robots.txt included, looks
-    # it up again
+    # A failed lookup isn't kept, so each request, robots.txt included, looks the
+    # host up again, and the store's own (which stalls too) before it
     assert calls == [
         "https://shop.example",
         "https://slow.test/x",
+        "https://shop.example",
         "https://slow.test/robots.txt",
+        "https://shop.example",
         "https://slow.test/y",
     ]
 
@@ -644,6 +645,22 @@ async def test_retry_lookup_that_turns_private_is_refused():
         await get(session, "https://cdn.test/a")
     assert str(excinfo.value.cause).startswith("refused:")
     assert fetcher.count("https://cdn.test/a") == 1
+
+
+async def test_private_store_failed_lookup_does_not_cache_it_as_public():
+    calls = []
+    session, fetcher = make_session(
+        {
+            "http://internal.test/x": Seq(
+                [FetchConnectionError("could not resolve host"), (200, "ok")]
+            )
+        },
+        robots=False,
+        store_url="http://internal.test",
+        resolver=flaky_resolver({"internal.test": [[], [], ["10.0.0.5"]]}, calls),
+    )
+    assert (await get(session, "http://internal.test/x")).status == 200
+    assert connect_tos(fetcher, "internal.test") == [(), ("10.0.0.5",)]
 
 
 async def test_private_store_hostnames_are_pinned():
