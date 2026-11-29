@@ -2242,6 +2242,16 @@ def test_quiet_still_prints_the_failed_store_warning(cli):
     assert "Scraping" not in run.stdout
 
 
+def test_quiet_still_prints_a_store_without_items_and_its_hint(cli):
+    routes = merge(shop("a.com", 2), {"https://woo.com/wp-json/": {"namespaces": ["wc/store/v1"]}})
+    run = cli(routes, "--quiet", "a.com", "woo.com")
+    assert run.exit_code == 0
+    assert "Warning: woo.com: " in run.stdout
+    assert "woo.com: looks like WooCommerce; use the woocommerce platform" in run.stdout
+    assert "a.com" not in run.stdout
+    assert "Done" not in run.stdout
+
+
 def test_quiet_still_prints_the_zero_item_warning(cli):
     run = cli(forbidden("store.com"), "--quiet", "store.com")
     assert run.exit_code == 1

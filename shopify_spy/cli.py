@@ -949,6 +949,8 @@ def run_scrape(
             _print_done(
                 result.total_items, stores, show_counter=show_counter, multi=multi, paths=paths
             )
+        elif not peek:
+            _print_store_warnings(out, stores)
         if failures := sum(s.status == StoreStatus.error for s in stores):
             out.print(f"[yellow]Warning: {failures} store(s) failed with an error.[/yellow]")
         for note in _robots_notes(stores):
@@ -1196,6 +1198,18 @@ def _print_done(
             console.print(f"  {escape(_host(s.input_url))}: {_display_status(s)}")
     for hint in _store_hints(stores):
         console.print(f"  {hint}")
+
+
+def _print_store_warnings(out: Console, stores: list[StoreResult]) -> None:
+    """--quiet's part of the summary: each store that failed or produced nothing, and
+    the stores' hints."""
+    for s in stores:
+        if s.failed or s.items == 0:
+            out.print(
+                f"[yellow]Warning: {escape(_host(s.input_url))}: {_display_status(s)}[/yellow]"
+            )
+    for hint in _store_hints(stores):
+        out.print(f"  {hint}")
 
 
 def _display_status(store: StoreResult) -> str:
