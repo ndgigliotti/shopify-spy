@@ -20,8 +20,8 @@
   The status file gains a top-level `data_file`, and each store entry gains
   `complete`, `finish_reason`, `suggested_platform` and `robots_unreachable`; the
   run-level `finish_reason` and the exit codes are unchanged ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
-- A run started in the same second as another one with the same output or log
-  directory gets file names ending `-2` (then `-3`, ...) instead of sharing files
+- A run started in the same second as another one with the same log directory
+  gets file names ending `-2` (then `-3`, ...) instead of sharing files
   ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
 - A robots.txt that couldn't be fetched (no answer, or a final 5xx or 429 with no
   rules in its body) is still treated as allowing everything, but is now reported
