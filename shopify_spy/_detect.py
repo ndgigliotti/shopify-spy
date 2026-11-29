@@ -90,7 +90,9 @@ class _Detection:
         # The counted request in flight, whose counts join if detection is cancelled
         self.in_flight: StoreStats | None = None
         self.answered = False  # /products.json got a response that wasn't a refusal
-        self.homepage_responded = False  # the homepage got an HTTP response
+        # The homepage got an HTTP error response, whose counts name the failure (a
+        # 200 challenge page's don't: alone they would make the store "empty")
+        self.homepage_failed = False
 
     def found(self, platform: str, source: str) -> str:
         self.ctx.detection = "detected"
@@ -106,7 +108,7 @@ class _Detection:
         """End detection without a verdict; ``ctx.detection`` stays "failed"."""
         logger.info("Couldn't detect the platform of %s: %s", self.ctx.url, why)
         self.session.stats.add(self.homepage_stats)
-        if not self.homepage_responded:
+        if not self.homepage_failed:
             self.session.stats.add(self.products_stats)
 
     async def run(self) -> str | None:
@@ -148,7 +150,7 @@ class _Detection:
             return await self.no_homepage(why)
         if response is None:
             return self.failed(f"{url} skipped")
-        self.homepage_responded = True
+        self.homepage_failed = not response.ok
         status = response.status
         # Before the statuses that end detection: a challenge page may come as a 429 or 503
         if status == 403 or is_challenge(response):
@@ -250,8 +252,8 @@ async def detect(ctx: StoreContext) -> str | None:
     Sets ``ctx.detection`` to "detected" or "not_detected" on a verdict (the runner
     has already set "failed"). Counts join the store's like this: a reused response's
     when its adapter takes it (``StoreContext.take_prefetched``); on a failed
-    verdict, the homepage's, and the /products.json probe's when the homepage got no
-    HTTP response; when detection is cancelled or raises, only the counted request in
+    verdict, the homepage's, and the /products.json probe's unless the homepage got an
+    HTTP error response; when detection is cancelled or raises, only the counted request in
     flight's, so nothing joins during the uncounted endpoint probes.
     """
     detection = _Detection(ctx)

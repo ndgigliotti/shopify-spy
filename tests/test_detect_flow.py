@@ -509,6 +509,13 @@ def test_homepage_503_challenge_after_answered_products_json_is_probed():
     assert_parity(detected, pinned, "woocommerce")
 
 
+def test_homepage_200_challenge_after_a_403_products_json_is_forbidden():
+    challenge = (200, "<html></html>", {"cf-mitigated": "challenge"})
+    _, result, _ = auto({bulk_url(1): (403, ""), HOME: challenge})
+    [s] = result.stores
+    assert (s.status, s.platform, s.detection) == ("forbidden", "auto", "failed")
+
+
 def test_homepage_403_unconfirmed_is_forbidden():
     _, result, fetcher = auto({HOME: (403, "")})
     [s] = result.stores
