@@ -471,7 +471,19 @@ class Offers:
     listed: list[Decimal] = field(default_factory=list)  # before a sale (ListPrice)
     bounds: list[Decimal] = field(default_factory=list)  # AggregateOffer low/high
     currency: str | None = None
+    # The distinct codes labelling the amounts above, compared ignoring case (first
+    # spelling kept); unlike ``currency``, a code given with no amount isn't counted
+    currencies: list[str] = field(default_factory=list)
     availability: str | None = None  # the first offer's, e.g. "InStock"
+
+    def label(self, code: str | None) -> None:
+        if code and code.casefold() not in {c.casefold() for c in self.currencies}:
+            self.currencies.append(code)
+
+
+def mixed_currencies(*found: Offers) -> bool:
+    """Whether the amounts in ``found`` are in more than one currency (ignoring case)."""
+    return len({c.casefold() for o in found for c in o.currencies}) > 1
 
 
 def in_stock(availability: str | None) -> bool | None:
@@ -486,15 +498,18 @@ def offers(value: Any, *, nested: bool = True) -> Offers:
     availability (an in-stock offer's, if any)."""
     result = Offers()
     for offer in _dicts(value):
-        result.currency = result.currency or text(offer.get("priceCurrency"))
+        code = text(offer.get("priceCurrency"))
+        result.currency = result.currency or code
         availability = term(offer.get("availability"))
         amounts = len(result.current) + len(result.bounds)
         for key in ("lowPrice", "highPrice"):
             if (bound := amount(offer.get(key))) is not None:
                 result.bounds.append(bound)
+                result.label(code)
         own = amount(offer.get("price"))
         if own is not None:
             result.current.append(own)
+            result.label(code)
         raw = offer.get("priceSpecification")
         specs = _dicts(raw)
         if isinstance(raw, dict):  # Yoast merges specifications into {"0": {...}, ...}
@@ -503,11 +518,15 @@ def offers(value: Any, *, nested: bool = True) -> Offers:
             spec_price = amount(spec.get("price"))
             if spec_price is None:
                 continue
-            result.currency = result.currency or text(spec.get("priceCurrency"))
+            spec_code = text(spec.get("priceCurrency"))
+            result.currency = result.currency or spec_code
             if term(spec.get("priceType")) in LIST_PRICES:
                 result.listed.append(spec_price)
             elif own is None:
                 result.current.append(spec_price)
+            else:
+                continue
+            result.label(spec_code or code)
         if nested and offer.get("offers"):
             each = [offers(o, nested=False) for o in _dicts(offer["offers"])]
             if amounts == len(result.current) + len(result.bounds):
@@ -515,6 +534,10 @@ def offers(value: Any, *, nested: bool = True) -> Offers:
                     result.current += inner.current
                     result.listed += inner.listed
                     result.bounds += inner.bounds
+                    for inner_code in inner.currencies or (
+                        [code] if inner.current or inner.listed or inner.bounds else []
+                    ):
+                        result.label(inner_code)
             result.currency = result.currency or next(
                 (i.currency for i in each if i.currency), None
             )
