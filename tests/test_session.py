@@ -11,6 +11,7 @@ import pytest
 from shopify_spy import _address
 from shopify_spy._fetch import (
     FakeFetcher,
+    FetchAddressMismatch,
     FetchConnectionError,
     FetchTimeout,
     FetchTLSError,
@@ -401,6 +402,7 @@ async def test_failed_lookup_not_refused():
         await get(session, "https://nowhere.test/x")
     assert isinstance(excinfo.value.cause, FetchConnectionError)
     assert fetcher.count("https://nowhere.test/x") == 3
+    assert [r.connect_to for r in fetcher.requests if r.url.endswith("/x")] == [(), (), ()]
 
 
 async def test_origin_resolved_once():
@@ -499,6 +501,196 @@ async def test_direct_resolver_skips_proxied_urls(clean_proxy_env):
     assert await resolver("https://proxied.test/") is None
     assert await resolver("https://direct.test/") == [ipaddress.ip_address("10.0.0.5")]
     assert calls == ["https://direct.test/"]
+
+
+async def test_direct_resolver_with_a_proxy_looks_nothing_up(clean_proxy_env):
+    async def offline(url):
+        raise AssertionError(f"looked up {url}")
+
+    clean_proxy_env.setattr(_address, "resolve", offline)
+    resolver = _direct_resolver("http://127.0.0.1:9")
+    for url in ("https://example.com/", "http://10.0.0.5/", "http://localhost:8000/x"):
+        assert await resolver(url) is None
+
+
+# --- Pinning to checked addresses (#97) -----------------------------------------------
+
+
+def connect_tos(fetcher, host):
+    return [r.connect_to for r in fetcher.requests if urllib.parse.urlsplit(r.url).hostname == host]
+
+
+async def test_resolved_hostname_is_pinned_to_its_addresses():
+    session, fetcher = make_session(
+        {"https://cdn.test/a": (200, "a")},
+        resolver=static_resolver({"cdn.test": ["8.8.8.8", "2606:4700::1111"]}),
+    )
+    assert (await get(session, "https://cdn.test/a")).status == 200
+    assert (
+        connect_tos(fetcher, "cdn.test") == [("8.8.8.8", "2606:4700::1111")] * 2
+    )  # robots.txt too
+
+
+@pytest.mark.parametrize(
+    ("url", "store_url", "with_resolver"),
+    [
+        ("https://cdn.test/a", "https://shop.example", False),
+        ("http://8.8.8.8/a", "https://shop.example", True),
+        ("http://localhost:8001/a", "http://localhost:8000", True),
+    ],
+)
+async def test_destinations_not_looked_up_are_not_pinned(url, store_url, with_resolver):
+    resolver = static_resolver({"cdn.test": ["8.8.8.8"]}) if with_resolver else None
+    session, fetcher = make_session(
+        {url: (200, "ok")}, robots=False, store_url=store_url, resolver=resolver
+    )
+    assert (await get(session, url)).status == 200
+    assert [r.connect_to for r in fetcher.requests] == [None]
+
+
+async def test_proxied_lookup_is_not_pinned_and_asked_again():
+    calls = []
+
+    async def proxied(url):
+        calls.append(url)
+        return None
+
+    session, fetcher = make_session(
+        {"https://internal.test/a": (200, "a"), "https://internal.test/b": (200, "b")},
+        robots=False,
+        resolver=proxied,
+    )
+    assert (await get(session, "https://internal.test/a")).status == 200
+    assert (await get(session, "https://internal.test/b")).status == 200
+    assert connect_tos(fetcher, "internal.test") == [None, None]
+    assert calls == ["https://shop.example", "https://internal.test/a", "https://internal.test/b"]
+
+
+def flaky_resolver(answers, calls):
+    """Answers each host's lookups in turn from ``answers`` (the last repeats)."""
+
+    async def resolver(url):
+        host = urllib.parse.urlsplit(url).hostname
+        calls.append(host)
+        seen = calls.count(host)
+        listed = answers.get(host, [[]])
+        return [ipaddress.ip_address(a) for a in listed[min(seen, len(listed)) - 1]]
+
+    return resolver
+
+
+async def test_failed_lookup_is_looked_up_again_before_the_retry():
+    calls = []
+    session, fetcher = make_session(
+        {"https://cdn.test/a": Seq([FetchConnectionError("could not resolve host"), (200, "ok")])},
+        robots=False,
+        resolver=flaky_resolver({"cdn.test": [[], ["8.8.8.8"]]}, calls),
+    )
+    assert (await get(session, "https://cdn.test/a")).status == 200
+    assert connect_tos(fetcher, "cdn.test") == [(), ("8.8.8.8",)]
+    assert calls.count("cdn.test") == 2
+
+
+async def test_failed_lookup_is_looked_up_again_by_the_next_request():
+    calls = []
+    session, fetcher = make_session(
+        {"https://cdn.test/a": (200, "a"), "https://cdn.test/b": (200, "b")},
+        robots=False,
+        resolver=static_resolver({}, calls),
+    )
+    await get(session, "https://cdn.test/a")
+    await get(session, "https://cdn.test/b")
+    assert connect_tos(fetcher, "cdn.test") == [(), ()]
+    assert calls.count("cdn.test") == 2
+
+
+async def test_spellings_of_one_host_and_port_share_a_lookup():
+    calls = []
+    urls = ["https://cdn.test/a", "https://cdn.test:443/b", "https://user@cdn.test/c"]
+    session, fetcher = make_session(
+        {url: (200, "ok") for url in urls},
+        robots=False,
+        resolver=static_resolver({"cdn.test": ["8.8.8.8"]}, calls),
+    )
+    for url in urls:
+        assert (await get(session, url)).status == 200
+    assert connect_tos(fetcher, "cdn.test") == [("8.8.8.8",)] * 3
+    assert calls.count("cdn.test") == 1
+
+
+async def test_unicode_host_and_its_punycode_share_a_lookup():
+    calls = []
+    resolver = flaky_resolver({"münchen.test": [["8.8.8.8"]]}, calls)
+    registry = HostRegistry(
+        concurrent_requests=16,
+        throttle=ThrottleSettings(enabled=False),
+        respect_robots_txt=False,
+        resolver=resolver,
+    )
+    first = await registry.resolved("https://münchen.test/", 1)
+    second = await registry.resolved("https://xn--mnchen-3ya.test:443/", 1)
+    assert first == second == [ipaddress.ip_address("8.8.8.8")]
+    assert calls == ["münchen.test"]
+
+
+async def test_retry_lookup_that_turns_private_is_refused():
+    calls = []
+    session, fetcher = make_session(
+        {"https://cdn.test/a": FetchConnectionError("could not resolve host")},
+        robots=False,
+        resolver=flaky_resolver({"cdn.test": [[], ["10.0.0.5"]]}, calls),
+    )
+    with pytest.raises(RequestFailed) as excinfo:
+        await get(session, "https://cdn.test/a")
+    assert str(excinfo.value.cause).startswith("refused:")
+    assert fetcher.count("https://cdn.test/a") == 1
+
+
+async def test_private_store_hostnames_are_pinned():
+    session, fetcher = make_session(
+        {"http://lan.test/x": (200, "x"), "http://internal.test/y": (200, "y")},
+        robots=False,
+        store_url="http://lan.test",
+        resolver=static_resolver({"lan.test": ["192.168.1.10"], "internal.test": ["10.0.0.5"]}),
+    )
+    assert (await get(session, "http://lan.test/x")).status == 200
+    assert (await get(session, "http://internal.test/y")).status == 200
+    assert [r.connect_to for r in fetcher.requests] == [("192.168.1.10",), ("10.0.0.5",)]
+
+
+async def test_address_mismatch_is_not_retried():
+    session, fetcher = make_session(
+        {"https://cdn.test/a": FetchAddressMismatch("Connected to 10.9.9.9 ...")},
+        robots=False,
+        resolver=static_resolver({"cdn.test": ["8.8.8.8"]}),
+    )
+    with pytest.raises(RequestFailed) as excinfo:
+        await get(session, "https://cdn.test/a")
+    assert isinstance(excinfo.value.cause, FetchAddressMismatch)
+    assert fetcher.count("https://cdn.test/a") == 1
+
+
+async def test_concurrent_requests_share_a_stalled_lookup():
+    calls = []
+
+    async def stalls(url):
+        host = urllib.parse.urlsplit(url).hostname
+        calls.append(host)
+        if host == "slow.test":
+            await asyncio.sleep(5)
+        return [ipaddress.ip_address("8.8.8.8")]
+
+    urls = [f"https://slow.test/{i}" for i in range(5)]
+    session, fetcher = make_session(
+        {url: (200, "ok") for url in urls}, robots=False, resolver=stalls, request_timeout=0.3
+    )
+    start = time.monotonic()
+    async with asyncio.timeout(2):
+        responses = await asyncio.gather(*(session.get(url) for url in urls))
+    assert [r.status for r in responses] == [200] * 5
+    assert time.monotonic() - start < 0.6  # one request_timeout, not one per request
+    assert calls.count("slow.test") == 1
+    assert connect_tos(fetcher, "slow.test") == [()] * 5
 
 
 # --- Retries --------------------------------------------------------------------------
@@ -1258,6 +1450,27 @@ async def test_single_flight_shares_one_fetch_and_survives_owner_cancellation():
     async with asyncio.timeout(2):
         assert await waiter == 2
         assert await flight.get("k", fetch) == 2  # cached afterwards
+    assert calls == 2
+
+
+async def test_single_flight_rejected_value_reaches_only_current_waiters():
+    calls = 0
+    gate = asyncio.Event()
+
+    async def fetch():
+        nonlocal calls
+        calls += 1
+        await gate.wait()
+        return []
+
+    flight = SingleFlight()
+    tasks = [asyncio.ensure_future(flight.get("k", fetch, keep=bool)) for _ in range(3)]
+    await asyncio.sleep(0)
+    gate.set()
+    async with asyncio.timeout(2):
+        assert await asyncio.gather(*tasks) == [[], [], []]
+        assert calls == 1
+        assert await flight.get("k", fetch, keep=bool) == []
     assert calls == 2
 
 
