@@ -512,17 +512,27 @@ def offers(value: Any, *, nested: bool = True, currency: str | None = None) -> O
         own = _own_amounts(result, offer, code)
         _spec_amounts(result, offer, code, own)
         if nested and offer.get("offers"):
-            each = [offers(o, nested=False, currency=code) for o in _dicts(offer["offers"])]
-            if amounts == len(result.current) + len(result.bounds):
-                _merge(result, each)
-            result.currency = result.currency or next(
-                (i.currency for i in each if i.currency), None
+            inner = _inner_offers(
+                result,
+                offer["offers"],
+                code,
+                merge=amounts == len(result.current) + len(result.bounds),
             )
-            states = [i.availability for i in each if i.availability]
-            in_stock = [s for s in states if s not in OUT_OF_STOCK]
-            availability = availability or next(iter(in_stock or states), None)
+            availability = availability or inner
         result.availability = result.availability or availability
     return result
+
+
+def _inner_offers(result: Offers, value: Any, code: str | None, *, merge: bool) -> str | None:
+    """Read an AggregateOffer's inner offers in its ``code``, adding their amounts
+    when ``merge``; return their availability (an in-stock offer's, if any)."""
+    each = [offers(o, nested=False, currency=code) for o in _dicts(value)]
+    if merge:
+        _merge(result, each)
+    result.currency = result.currency or next((i.currency for i in each if i.currency), None)
+    states = [i.availability for i in each if i.availability]
+    in_stock = [s for s in states if s not in OUT_OF_STOCK]
+    return next(iter(in_stock or states), None)
 
 
 def _own_amounts(result: Offers, offer: dict[str, Any], code: str | None) -> Decimal | None:
