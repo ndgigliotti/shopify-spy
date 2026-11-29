@@ -651,16 +651,9 @@ def _is_checked_address(primary_ip: str, checked: tuple[str, ...]) -> bool:
     An empty or unparseable address isn't: the connection can't be shown to be one.
     """
     try:
-        connected = ipaddress.ip_address(primary_ip)
+        return ipaddress.ip_address(primary_ip) in {ipaddress.ip_address(a) for a in checked}
     except ValueError:
         return False
-    for address in checked:
-        try:
-            if ipaddress.ip_address(address) == connected:
-                return True
-        except ValueError:
-            continue
-    return False
 
 
 def _socks_on_proxy(proxy: str) -> str:
