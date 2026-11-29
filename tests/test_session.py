@@ -1063,10 +1063,10 @@ async def test_crawl_delay_applied_to_the_slot_and_logged_once(caplog):
         await first.registry.robots(f"{STORE}/a", first)
         await first.registry.robots(f"{STORE}/b", second)
     assert first.registry.slot(STORE).crawl_delay == 5.0
-    records = [r for r in caplog.records if "Crawl-delay" in r.getMessage()]
+    records = [r for r in caplog.records if "robots.txt delay" in r.getMessage()]
     assert len(records) == 1
     assert records[0].levelname == "INFO"
-    assert records[0].getMessage() == f"Using robots.txt Crawl-delay of 5s for {STORE}"
+    assert records[0].getMessage() == f"Using robots.txt delay of 5s for {STORE}"
 
 
 async def test_crawl_delay_applied_to_each_slot_that_reaches_the_origin(caplog):
@@ -1080,7 +1080,7 @@ async def test_crawl_delay_applied_to_each_slot_that_reaches_the_origin(caplog):
     assert registry.slot(shop, MYSHOPIFY.slot).crawl_delay == 5.0
     assert registry.slot(shop).crawl_delay == 5.0
     assert fetcher.count(f"{shop}/robots.txt") == 1
-    assert len([r for r in caplog.records if "Crawl-delay" in r.getMessage()]) == 1
+    assert len([r for r in caplog.records if "robots.txt delay" in r.getMessage()]) == 1
 
 
 async def test_crawl_delay_spaces_requests_with_throttle_off():
@@ -1109,7 +1109,7 @@ async def test_crawl_delay_capped_at_max_delay(caplog):
     async with asyncio.timeout(2):
         await registry.robots(f"{STORE}/a", session)
     assert registry.slot(STORE).crawl_delay == 60.0
-    records = [r for r in caplog.records if "Crawl-delay" in r.getMessage()]
+    records = [r for r in caplog.records if "robots.txt delay" in r.getMessage()]
     assert len(records) == 1
     assert records[0].levelname == "WARNING"
     assert "600s" in records[0].getMessage() and "60s" in records[0].getMessage()

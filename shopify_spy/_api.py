@@ -537,8 +537,9 @@ _SCRAPE_DOC = """
             user agent and HTTP/1.1. Can't be combined with an ``impersonate``
             profile. A blank one counts as unset.
         respect_robots_txt: Obey robots.txt (default {respect_robots_txt}), including
-            its Crawl-delay as a minimum gap between requests to that host, capped
-            at ``throttle_max_delay`` and applied even with ``throttle=False``.
+            its Crawl-delay (or Request-rate, as one request per that many seconds)
+            as a minimum gap between requests to that host, capped at
+            ``throttle_max_delay`` and applied even with ``throttle=False``.
             Rules are matched against the "shopify-spy" token's group (else ``*``)
             whatever user agent is sent; with a ``user_agent``, that agent's group
             applies too, and the more restrictive wins (disallowed by either, the

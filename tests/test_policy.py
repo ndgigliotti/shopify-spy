@@ -788,6 +788,30 @@ def test_crawl_delay_falls_back_to_star():
 
 
 @pytest.mark.parametrize(
+    ("rate", "gap"),
+    [("1/5", 5.0), ("1/5s", 5.0), ("2/10", 5.0), ("1/1m", 60.0), ("1/5 0600-0845", 5.0)],
+    ids=["bare", "seconds", "two-per", "minute", "window-ignored"],
+)
+def test_request_rate_is_a_gap(rate, gap):
+    rules = RobotsRules(f"User-agent: *\nRequest-rate: {rate}\n")
+    assert rules.crawl_delay(policy.ROBOTS_TOKEN) == gap
+
+
+def test_longer_of_crawl_delay_and_request_rate_wins():
+    both = "User-agent: *\nCrawl-delay: 2\nRequest-rate: 1/10\n"
+    assert RobotsRules(both).crawl_delay(policy.ROBOTS_TOKEN) == 10.0
+    slower_delay = "User-agent: *\nCrawl-delay: 20\nRequest-rate: 1/10\n"
+    assert RobotsRules(slower_delay).crawl_delay(policy.ROBOTS_TOKEN) == 20.0
+
+
+def test_request_rate_reads_the_token_group():
+    rules = RobotsRules(
+        "User-agent: shopify-spy\nRequest-rate: 1/3\n\nUser-agent: *\nRequest-rate: 1/30\n"
+    )
+    assert rules.crawl_delay(policy.ROBOTS_TOKEN) == 3.0
+
+
+@pytest.mark.parametrize(
     "text",
     [
         None,
@@ -797,8 +821,22 @@ def test_crawl_delay_falls_back_to_star():
         "User-agent: *\nCrawl-delay: abc\n",
         "User-agent: *\nCrawl-delay: nan\n",
         "User-agent: *\nCrawl-delay: inf\n",
+        "User-agent: *\nRequest-rate: 0/5\n",
+        "User-agent: *\nRequest-rate: 1/0\n",
+        "User-agent: *\nRequest-rate: fast\n",
     ],
-    ids=["no-robots", "no-directive", "zero", "negative", "junk", "nan", "inf"],
+    ids=[
+        "no-robots",
+        "no-directive",
+        "zero",
+        "negative",
+        "junk",
+        "nan",
+        "inf",
+        "rate-no-requests",
+        "rate-no-time",
+        "rate-junk",
+    ],
 )
 def test_crawl_delay_unusable_is_none(text):
     assert RobotsRules(text).crawl_delay(policy.ROBOTS_TOKEN) is None
