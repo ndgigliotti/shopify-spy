@@ -152,6 +152,13 @@ class _Detection:
         status = response.status
         # Before the statuses that end detection: a challenge page may come as a 429 or 503
         if status == 403 or is_challenge(response):
+            if response.ok:
+                # Counted as the 403 it means, which diagnose() reads as forbidden: with
+                # only 2xx counts, a failed detection would make the store "empty"
+                counts = self.homepage_stats.by_status
+                counts[status] -= 1
+                counts[403] += 1
+                self.homepage_stats.by_status = +counts
             return await self.refused_homepage(f"{url} refused ({status})")
         if _refused(response):
             return self.failed(f"{url} returned {status}")

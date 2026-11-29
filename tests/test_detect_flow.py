@@ -516,6 +516,27 @@ def test_homepage_200_challenge_after_a_403_products_json_is_forbidden():
     assert (s.status, s.platform, s.detection) == ("forbidden", "auto", "failed")
 
 
+def test_challenged_products_json_and_homepage_are_forbidden_not_empty():
+    challenge = (200, "<html></html>", {"cf-mitigated": "challenge"})
+    _, result, fetcher = auto({bulk_url(1): challenge, HOME: challenge})
+    [s] = result.stores
+    assert (s.platform, s.detection) == ("auto", "failed")
+    assert s.status == "forbidden"
+    assert s.failed
+
+
+def test_challenged_products_json_and_homepage_raise_scrape_failed():
+    challenge = (200, "<html></html>", {"cf-mitigated": "challenge"})
+    fetcher = FakeFetcher({bulk_url(1): challenge, HOME: challenge})
+    run = spy.scrape(
+        STORE,
+        fetcher_factory=lambda: fetcher,
+        **{**FAST, "platform": "auto", "on_failure": "raise"},
+    )
+    with pytest.raises(spy.ScrapeFailed):
+        list(run)
+
+
 def test_robots_disallowed_homepage_after_answered_products_json_is_probed():
     def routes():
         robots = (200, "User-agent: *\nDisallow: /$\n")
