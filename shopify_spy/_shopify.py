@@ -636,9 +636,10 @@ async def _fetch_documents(
     seen is skipped, and a document whose product ID was seen isn't emitted.
 
     Returns how many listed products failed: no response, an error status other
-    than 404 or 410, or an answer without a product, unless another entry for the
-    product (another locale's) was read. A 404, a 410 or a redirect to another page
-    means the product no longer exists.
+    than 404 or 410, or an answer without a product, unless another locale's entry
+    with the same handle was read (a failed copy under a translated handle can't be
+    matched to its product, so it still counts). A 404, a 410 or a redirect to
+    another page means the product no longer exists.
     """
     limiter = asyncio.Semaphore(FETCH_CONCURRENCY)
     # Failed products no other entry read: by handle, or by URL for an entry without one
