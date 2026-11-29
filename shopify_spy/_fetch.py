@@ -628,6 +628,24 @@ def _resolve_entry(host: str, port: int, addresses: tuple[str, ...]) -> str:
     return f"{host}:{port}:{listed}"
 
 
+def _pin_entries(url: str, pin: tuple[str, ...] | None) -> list[str] | None:
+    """The CURLOPT_RESOLVE entries pinning ``url`` to ``pin``; None without a pin."""
+    return [_resolve_entry(*_pin_key(url), pin)] if pin else None
+
+
+def _check_connected(primary_ip: str, pin: tuple[str, ...] | None, url: str) -> None:
+    """Raise FetchAddressMismatch, with a warning, if a pinned request connected to
+    an address outside ``pin``."""
+    if not pin or _is_checked_address(primary_ip, pin):
+        return
+    message = (
+        f"Connected to {primary_ip or 'no address'} for {url}, "
+        f"which is not a checked address ({', '.join(pin)})"
+    )
+    logger.warning("%s", message)
+    raise FetchAddressMismatch(message)
+
+
 def _is_checked_address(primary_ip: str, checked: tuple[str, ...]) -> bool:
     """Whether curl's connected address is one of ``checked``, however it's spelled.
 
@@ -879,7 +897,7 @@ class CurlCffiFetcher:
             if request.identity.user_agent:
                 sent["User-Agent"] = request.identity.user_agent
         start = loop.time()  # the loop clock excludes time the sync API is paused
-        token = _PIN.set([_resolve_entry(*_pin_key(request.url), pin)]) if pin else None
+        token = _PIN.set(_pin_entries(request.url, pin))
         try:
             resp = await session.request(
                 request.method,
@@ -898,15 +916,8 @@ class CurlCffiFetcher:
                 exc, received=first_byte is not None, raw=raw, proxy=proxy
             ) from exc
         finally:
-            if token is not None:
-                _PIN.reset(token)
-        if pin and not _is_checked_address(resp.primary_ip, pin):
-            message = (
-                f"Connected to {resp.primary_ip or 'no address'} for {request.url}, "
-                f"which is not a checked address ({', '.join(pin)})"
-            )
-            logger.warning("%s", message)
-            raise FetchAddressMismatch(message)
+            _PIN.reset(token)
+        _check_connected(resp.primary_ip, pin, request.url)
         latency = (loop.time() if first_byte is None else first_byte) - start
         body = b"".join(chunks)
         headers = {k.lower(): v for k, v in resp.headers.items()}

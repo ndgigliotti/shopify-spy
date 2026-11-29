@@ -61,6 +61,16 @@ STORE_CONCURRENCY = 16  # per-store cap, like Scrapy's CONCURRENT_REQUESTS
 
 T = TypeVar("T")
 
+# Transport errors a retry can't fix. A mismatch means pinning failed, and a retry
+# would connect to the unchecked address again
+_FINAL_ERRORS = (
+    FetchTLSError,
+    FetchTooLarge,
+    FetchInvalidURL,
+    FetchUndecodable,
+    FetchAddressMismatch,
+)
+
 
 @dataclass(frozen=True)
 class RequestKind:
@@ -627,6 +637,75 @@ class StoreSession:
             "Switching browser profile for %s: %s -> %s", hostname(url), before.name, after.name
         )
 
+    async def _connect_to_for(
+        self, url: str, attempt: int, connect_to: tuple[str, ...] | None
+    ) -> tuple[str, ...] | None:
+        """The addresses an attempt connects to: a retry after a failed lookup (which
+        isn't kept) looks the host up again."""
+        if attempt and connect_to == ():
+            return await self._check_destination(url)
+        return connect_to
+
+    def _will_retry(self, status: int, kind: RequestKind, attempt: int, challenge: bool) -> bool:
+        # Whatever the transport rotates on, a 403 to such a kind is final, and no
+        # retry gets past a challenge page
+        refused = challenge or (not kind.rotate and status == 403)
+        return not refused and self.retry.should_retry_status(status, attempt)
+
+    def _end_on_error(self, url: str, kind: RequestKind, error: FetchError, attempt: int) -> None:
+        """Count a transport error; raise RequestFailed if it ends the request."""
+        self._count_error(error, kind)
+        logger.debug("Error fetching %s: %s", url, error)
+        if isinstance(error, _FINAL_ERRORS) or attempt >= self.retry.retries:
+            raise RequestFailed(url, error) from error
+
+    async def _back_off(
+        self,
+        url: str,
+        slot: HostSlot,
+        kind: RequestKind,
+        attempt: int,
+        retry_after: float | None,
+        rate_limited: bool,
+        reason: str,
+    ) -> None:
+        """Wait before retry ``attempt``, pausing the host's slot for a rate limit."""
+        delay, excused_until = self._retry_delay(attempt - 1, retry_after, rate_limited)
+        if rate_limited:
+            slot.pause(delay, kind.image)
+        logger.info("Retrying %s (attempt %d, %s) in %.1fs", url, attempt, reason, delay)
+        await self._sleep_before_retry(delay, excused_until)
+
+    async def _send(
+        self,
+        url: str,
+        slot: HostSlot,
+        kind: RequestKind,
+        method: str,
+        body: bytes | None,
+        headers: Mapping[str, str] | None,
+        connect_to: tuple[str, ...] | None,
+    ) -> tuple[Response | None, FetchError | None, Identity, float]:
+        """Send one attempt in its turn: the response or transport error, the identity
+        it went as and when it was sent."""
+        async with self._store_slots, slot.semaphore:
+            sent_at = await slot.wait_turn(kind.image)
+            self.stats.requests += 1
+            sent = self.identity.current
+            request = Request(
+                method=method,
+                url=url,
+                identity=sent,
+                timeout=self.request_timeout,
+                headers=headers or {},
+                body=body,
+                connect_to=connect_to,
+            )
+            try:
+                return await self.fetcher.fetch(request), None, sent, sent_at
+            except FetchError as exc:
+                return None, exc, sent, sent_at
+
     async def _fetch_with_retries(
         self,
         url: str,
@@ -648,30 +727,11 @@ class StoreSession:
             while True:
                 if self.registry.shutdown.is_set():
                     raise ShutdownRequested
-                if attempt and connect_to == ():
-                    # The last lookup failed and isn't kept; outside the slots, since
-                    # a lookup can stall for request_timeout
-                    connect_to = await self._check_destination(url)
-                response: Response | None = None
-                error: FetchError | None = None
-                async with self._store_slots, slot.semaphore:
-                    sent_at = await slot.wait_turn(kind.image)
-                    self.stats.requests += 1
-                    sent = self.identity.current
-                    try:
-                        response = await self.fetcher.fetch(
-                            Request(
-                                method=method,
-                                url=url,
-                                identity=sent,
-                                timeout=self.request_timeout,
-                                headers=headers or {},
-                                body=body,
-                                connect_to=connect_to,
-                            )
-                        )
-                    except FetchError as exc:
-                        error = exc
+                # Outside the slots, since a lookup can stall for request_timeout
+                connect_to = await self._connect_to_for(url, attempt, connect_to)
+                response, error, sent, sent_at = await self._send(
+                    url, slot, kind, method, body, headers, connect_to
+                )
                 if response is not None:
                     slot.adjust(response.latency, response.status, sent_at)
                     self._count_response(response, kind)
@@ -688,12 +748,7 @@ class StoreSession:
                     retry_after = parse_retry_after(response.headers.get("retry-after"))
                     rate_limited = response.status in RATE_LIMIT_STATUSES
                     challenge = is_challenge(response)
-                    # Whatever the transport rotates on, a 403 to such a kind is final,
-                    # and no retry gets past a challenge page
-                    refused = challenge or (not kind.rotate and response.status == 403)
-                    will_retry = not refused and self.retry.should_retry_status(
-                        response.status, attempt
-                    )
+                    will_retry = self._will_retry(response.status, kind, attempt, challenge)
                     swap = self._note_identity(url, kind, sent, response.status, challenge)
                     if self._ends_request(
                         url, slot, kind.image, attempt, retry_after, rate_limited, will_retry
@@ -705,29 +760,11 @@ class StoreSession:
                 else:
                     assert error is not None
                     limited = False
-                    name = type(error).__name__
-                    self._count_error(error, kind)
-                    logger.debug("Error fetching %s: %s", url, error)
-                    # A mismatch means pinning failed, and a retry would connect
-                    # to the unchecked address again
-                    final = (
-                        FetchTLSError,
-                        FetchTooLarge,
-                        FetchInvalidURL,
-                        FetchUndecodable,
-                        FetchAddressMismatch,
-                    )
-                    retryable = not isinstance(error, final)
-                    if not (retryable and attempt < self.retry.retries):
-                        raise RequestFailed(url, error) from error
+                    self._end_on_error(url, kind, error, attempt)
                     retry_after = None
                     rate_limited = False
-                    reason = name
-                delay, excused_until = self._retry_delay(attempt, retry_after, rate_limited)
-                if rate_limited:
-                    slot.pause(delay, kind.image)
+                    reason = type(error).__name__
                 attempt += 1
-                logger.info("Retrying %s (attempt %d, %s) in %.1fs", url, attempt, reason, delay)
-                await self._sleep_before_retry(delay, excused_until)
+                await self._back_off(url, slot, kind, attempt, retry_after, rate_limited, reason)
         finally:
             self.stats.rate_limits += limited and kind.rate_limits
