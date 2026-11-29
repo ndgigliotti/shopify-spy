@@ -281,7 +281,7 @@ def scrape(
             "before scraping it: a /products.json products list means Shopify, else the "
             "homepage's markers name the platform, else the WooCommerce Store API and Magento's "
             "GraphQL are probed; a store with none detected is read as generic, and one whose "
-            "detection requests fail keeps their status. shopify, woocommerce, magento and "
+            "homepage request fails keeps its status. shopify, woocommerce, magento and "
             "bigcommerce read the platform's own API. squarespace reads a Squarespace store's "
             "product pages, or with --ignore-robots its collections' ?format=json data. "
             "generic is for any other store (Wix, custom sites): it reads schema.org product "

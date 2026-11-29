@@ -484,9 +484,11 @@ _SCRAPE_DOC = """
             detected is read as "generic". ``StoreResult.platform`` is the adapter
             that ran (``"auto"`` when detection failed) and
             ``StoreResult.detection`` is "detected", "not_detected" (read as
-            generic), "failed" or None (platform given). A detection request that is
-            blocked by robots.txt, refused (403), rate limited or times out gives
-            the store its usual status; a store that challenges or refuses its
+            generic), "failed" or None (platform given). A homepage that is blocked
+            by robots.txt, refused (403), rate limited or times out gives the store
+            its usual status, and so does a ``/products.json`` request that failed
+            the same way; a ``/products.json`` refusal alone only moves detection
+            on to the homepage. A store that challenges or refuses its
             homepage and whose endpoints confirm no platform needs an explicit
             platform. ``products`` and ``collections`` are ignored, with a warning,
             on a store detected as another platform than Shopify. An explicit

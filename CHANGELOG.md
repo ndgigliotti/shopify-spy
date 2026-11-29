@@ -12,8 +12,9 @@
   BigCommerce and Squarespace markers (BigCommerce reuses it for its token), and
   the WooCommerce Store API and Magento's GraphQL `storeConfig` are probed only
   when the markers are missing or conflict. Every detection request obeys
-  robots.txt, retries and the throttle. A detection request that is blocked,
-  refused, rate limited or unanswered gives the store its usual status
+  robots.txt, retries and the throttle. A homepage request that is blocked,
+  refused, rate limited or unanswered gives the store its usual status (a
+  `/products.json` refusal alone moves on to the homepage)
   ([Auto](docs/platforms.md#auto), [#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
 - `StoreResult.detection`: `"detected"`, `"not_detected"` (read as generic),
   `"failed"` (no verdict; the status says why) or `None` when the platform was
