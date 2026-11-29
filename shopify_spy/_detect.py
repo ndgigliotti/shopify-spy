@@ -164,13 +164,35 @@ class _Detection:
         homepage leaves the JSON endpoints time to answer."""
         left = self.session.bail_time_left()
         budget = None if left is None else left / 2
-        deadline = asyncio.timeout(budget)
+        deadline = asyncio.timeout(None)
+        loop = asyncio.get_running_loop()
+        bail_at = self.session.bail_deadline
+        cap = None if budget is None else loop.time() + budget
+        timer: asyncio.TimerHandle | None = None
+
+        def expire() -> None:
+            nonlocal timer
+            assert cap is not None and bail_at is not None
+            # A Retry-After wait excused from --bail moves the bail deadline; the cap
+            # moves with it, or the retry that wait is for is cut short
+            end = cap + (self.session.bail_deadline or bail_at) - bail_at
+            if loop.time() < end:
+                timer = loop.call_at(end, expire)
+            else:
+                deadline.reschedule(loop.time())
+
         self.in_flight = self.homepage_stats
         try:
             async with deadline:
-                response = await self.session.get(
-                    url, kind=DETECT_HOMEPAGE, stats=self.homepage_stats
-                )
+                if cap is not None:
+                    timer = loop.call_at(cap, expire)
+                try:
+                    response = await self.session.get(
+                        url, kind=DETECT_HOMEPAGE, stats=self.homepage_stats
+                    )
+                finally:
+                    if timer is not None:
+                        timer.cancel()
         except TimeoutError:
             if not deadline.expired():
                 raise

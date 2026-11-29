@@ -592,6 +592,18 @@ async def test_homepage_is_capped_at_half_the_bail():
     assert 0.9 < arrivals[STORE_API_PROBE] < 1.5
 
 
+def test_homepage_retry_after_excused_from_bail_isnt_cut_by_the_half_bail_cap():
+    def routes():
+        return {
+            HOME: Seq([(429, "", {"Retry-After": "1"}), bc_homepage(TOKEN)]),
+            ("POST", bigcommerce_api()): GraphQL({None: bc_page(2)}),
+        }
+
+    detected, pinned = both(routes, "bigcommerce", bail=0.5, _backoff=True)
+    assert store_of(pinned).items == 2
+    assert_parity(detected, pinned, "bigcommerce")
+
+
 def test_everything_hanging_after_a_404_times_out():
     routes = {HOME: hang(), STORE_API_PROBE: hang(), STORE_CONFIG: hang(), SITEMAP: hang()}
     _, result, _ = auto(routes, bail=0.6)
