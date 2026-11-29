@@ -755,6 +755,9 @@ def apply_cli_overrides(
     merged, options = _merge_options(data, sets)
     if schema is None and format in UNIFIED_ONLY_FORMATS:
         _drop_native_schema(merged)
+    elif schema is not None and isinstance(out := merged.get("output"), dict):
+        # The file may name the field schema_; --schema replaces it, set as schema
+        merged["output"] = {k: v for k, v in out.items() if k != "schema_"}
     return merged, options
 
 

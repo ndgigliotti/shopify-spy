@@ -2132,6 +2132,12 @@ def test_invalid_cli_value_with_a_valid_config_is_a_usage_error(cli, tmp_path):
     ]
 
 
+def test_schema_option_overrides_a_config_schema_field_name(cli, tmp_path):
+    config = config_with(tmp_path, "output:\n  schema_: unified\n")
+    run = cli(shop("store.com", 1), "-c", config, "--schema", "native", "store.com")
+    assert run.exit_code == 0, run.stderr
+
+
 def test_invalid_cli_value_and_config_value_are_both_reported(cli, tmp_path):
     config = config_with(tmp_path, "network:\n  concurrent_requests: 0\n")
     run = cli(shop("store.com", 3), "-c", config, "--limit", "0", "store.com")
