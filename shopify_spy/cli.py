@@ -841,7 +841,7 @@ def get_urls(urls: list[str] | None, url_file: Path | None) -> list[str]:
         # On stderr, so --peek's stdout holds only JSONL (typer.prompt(err=True)
         # still writes a space to stdout)
         try:
-            url = err_console.input("Enter Shopify store URL: ").strip()
+            url = err_console.input("Enter store URL: ").strip()
         except (EOFError, KeyboardInterrupt):
             raise typer.Abort() from None
         if url:

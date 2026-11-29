@@ -471,7 +471,7 @@ def _doc_default(value: object) -> str:
 _SCRAPE_DOC = """
     Args:
         urls: A store URL or an iterable of them. Only the host matters; paths are
-            ignored. With ``platform="auto"`` a list can mix platforms.
+            ignored. With "auto", the default platform, a list can mix platforms.
         platform: "auto", "shopify", "woocommerce", "magento", "bigcommerce",
             "generic" or "squarespace" (default {platform}). "auto" detects each
             store's platform before scraping it: a ``/products.json`` that answers a

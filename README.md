@@ -40,10 +40,10 @@ A `uv tool` install provides only the command, so `import shopify_spy` needs the
 ### Command line
 
 ```bash
-# Scrape a Shopify store (the default platform)
+# Scrape a store, detecting its platform (the default)
 spy scrape https://www.example.com
 
-# Scrape a WooCommerce store
+# Name the platform to skip detection, here a WooCommerce store
 spy scrape --platform woocommerce https://www.example.com
 
 # Scrape a Magento store
@@ -58,7 +58,7 @@ spy scrape --platform squarespace https://www.example.com --limit 100
 # Any other store, from its product pages' schema.org data (one request per product)
 spy scrape --platform generic https://www.example.com --limit 100
 
-# Several stores, with collections (Shopify only) and images
+# Several stores of any platforms, with collections (Shopify only) and images
 spy scrape https://store1.com https://store2.com --collections --images
 
 # Sample 10 items
@@ -77,7 +77,8 @@ The same engine is a library, so a script can scrape, filter and save in one pas
 ```python
 import shopify_spy as spy
 
-# Items are plain dicts, yielded while the stores are scraped
+# Items are plain dicts in their platform's shape (a Shopify store's here),
+# yielded while the stores are scraped
 for item in spy.scrape("https://www.example.com", max_items_per_store=100):
     print(item["product"]["title"])
 
@@ -102,6 +103,7 @@ An agent needs nothing installed. `uvx shopify-spy scrape --peek URL` shows an i
   - `--peek` prints one item to stdout for a quick look at its shape; warnings go to stderr, so stdout stays valid JSONL.
   - Every run writes a machine-readable status file with each store's status and a suggested fix for some failures (such as a likely wrong platform), and the exit code says whether any store produced items.
 - **Failure diagnostics.** A failed store gets a status saying what went wrong (403, 404, robots.txt, 429 rate limits, 5xx errors, TLS errors, timeout, no response). When a run returns 0 items, the tool explains the likely cause and suggests flags to try, including the other `--platform` when a store looks like it runs on it. See [Troubleshooting](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/troubleshooting.md).
+- **Platform detection.** Each store's platform is detected by default, from `/products.json` and then the homepage, so one run can mix platforms; a store with no platform detected is read from its product pages, as `--platform generic` would.
 - **Python library.** `import shopify_spy` gives the same scraping engine as the CLI, with items as typed plain dicts and failures that are never silent.
 - **Spreadsheet-ready output.** JSONL, JSON, CSV, Excel and XML, with a unified schema shared by every platform.
 - **Polite by default.** Robots.txt and its `Crawl-delay` or `Request-rate` are honored, each host gets at most one page or API request a second (slower when it struggles), and a store that produces nothing within `--bail` seconds (default 30) is abandoned instead of hanging the run.
@@ -109,6 +111,8 @@ An agent needs nothing installed. `uvx shopify-spy scrape --peek URL` shows an i
 - **Retries.** Timeouts, dropped connections, transient 5xx errors and 429 rate limits are retried, honoring `Retry-After`. Requests use a current browser's TLS and HTTP/2 settings and headers, and a 403 or 429 is retried once as another browser after the usual backoff; see [Retries and identities](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/troubleshooting.md#retries-and-identities).
 
 ## Supported Platforms
+
+By default (`--platform auto`) each store's platform is detected before it is scraped, and a store with no platform detected is read as Generic; naming a platform skips detection.
 
 | Platform | Mechanism | Notes |
 |---|---|---|

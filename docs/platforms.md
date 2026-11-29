@@ -1,6 +1,6 @@
 # Platforms
 
-Each store is read by the adapter for its platform, chosen with `--platform` (`platform=` in the library). Shopify is the default; every other platform has to be named, or detected per store with `auto`. This page says how each adapter reads a store, what it returns, and where it stops. [Output](output.md) lists the fields, and [Troubleshooting](troubleshooting.md) covers what to do when a store fails.
+Each store is read by the adapter for its platform, chosen with `--platform` (`platform=` in the library). The default, `auto`, detects each store's platform; naming a platform skips detection. This page says how each adapter reads a store, what it returns, and where it stops. [Output](output.md) lists the fields, and [Troubleshooting](troubleshooting.md) covers what to do when a store fails.
 
 | Platform | Reads | Products per request | Variants | Stock | GTIN/MPN | Ratings | Collections |
 |---|---|---|---|---|---|---|---|
@@ -16,7 +16,7 @@ Each store is read by the adapter for its platform, chosen with `--platform` (`p
 
 ## Choosing a platform
 
-Pass the platform the store runs on, or `auto` to have each store's detected (see [Auto](#auto)): its own adapter reads far more than `generic`, in far fewer requests. A store read with the wrong platform usually fails with a 404. When a store yields nothing and its site answers like Shopify, WooCommerce or Magento, its hint names that platform, in the CLI's end-of-run summary, the [status file](troubleshooting.md#the-status-file) and `StoreResult.hint`. `generic` is for everything else: Wix, PrestaShop, Shopware, custom sites, and BigCommerce stores whose theme doesn't expose a token.
+Leave the default, `auto`, to have each store's platform detected (see [Auto](#auto)), or pass the platform the store runs on: its own adapter reads far more than `generic`, in far fewer requests. A store read with the wrong platform usually fails with a 404. When a store yields nothing and its site answers like Shopify, WooCommerce or Magento, its hint names that platform, in the CLI's end-of-run summary, the [status file](troubleshooting.md#the-status-file) and `StoreResult.hint`. `generic` is for everything else: Wix, PrestaShop, Shopware, custom sites, and BigCommerce stores whose theme doesn't expose a token.
 
 Every adapter obeys robots.txt by default, matched against the `shopify-spy` token's group (see [For site owners](site-owners.md)), and keeps to the throttle: at least one second between requests to a host, longer when the host slows down or asks for a `Crawl-delay` or `Request-rate`.
 
@@ -26,7 +26,7 @@ A store that produced items ends `ok`, or `partial` when part of its catalog was
 
 ## Auto
 
-`auto` detects each store's platform before scraping it, so one run can mix platforms. Detection costs a Shopify store no extra request and most other stores one, and every detection request keeps to robots.txt, retries and the throttle, as the adapters' do.
+`auto`, the default, detects each store's platform before scraping it, so one run can mix platforms. Detection costs a Shopify store no extra request and most other stores one, and every detection request keeps to robots.txt, retries and the throttle, as the adapters' do.
 
 1. **`/products.json`:** an answer with a `products` list means Shopify, and that response is the bulk pass's first page.
 2. **The homepage:** otherwise one homepage request is read for each platform's markers: `Shopify.theme` or `cdn.shopify.com` (Shopify), a `woocommerce` body class, a `wc-…-js` script or the WooCommerce plugin's path (WooCommerce), `Magento_` module paths, `mage/` scripts or `data-mage-init` (Magento), the `bigcommerce.stencil` platform meta tag (BigCommerce) and `static1.squarespace.com` (Squarespace). One platform's markers settle it, and BigCommerce takes its token from that same response. `cdn.shopify.com` alone counts only when no other platform's markers are there, since any page can embed a file hosted by Shopify.
