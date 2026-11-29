@@ -871,3 +871,17 @@ def test_robots_sitemaps_keep_values_as_written():
 @pytest.mark.parametrize("text", [None, "", "User-agent: *\nDisallow: /cart\n"])
 def test_robots_without_sitemap_lines_lists_none(text):
     assert RobotsRules(text).sitemaps == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("<html><body>Service Unavailable</body></html>", False),
+        ("Sitemap: https://a.com/sitemap.xml\n", False),
+        ("User-agent: *\nDisallow: /\n", True),
+        (None, False),
+    ],
+)
+def test_robots_has_groups(text, expected):
+    # Reads Protego's private _user_agents; this fails if an upgrade renames it
+    assert RobotsRules(text).has_groups is expected
