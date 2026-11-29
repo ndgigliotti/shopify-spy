@@ -16,6 +16,7 @@ to the outcome would have sent that request (see ``detect``), so a ``/products.j
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import re
 
@@ -92,6 +93,7 @@ class _Detection:
         # The homepage got an HTTP error response, whose counts name the failure (a
         # 200 challenge page's don't: alone they would make the store "empty")
         self.homepage_failed = False
+        self.identity_before = ctx.session.identity
 
     def found(self, platform: str, source: str) -> str:
         self.ctx.detection = "detected"
@@ -143,6 +145,7 @@ class _Detection:
     async def homepage(self) -> str | None:
         """Step 2, then step 3 when the markers don't settle it."""
         url = f"{self.ctx.url}/"
+        self.identity_before = copy.copy(self.session.identity)
         response, why = await self.fetch_homepage(url)
         if why is not None:
             return await self.no_homepage(why)
@@ -218,6 +221,7 @@ class _Detection:
         answered."""
         if not self.answered:
             return self.failed(why)
+        self.restore_identity()
         platform = await self.probe(("woocommerce", "magento"))
         if platform is None:
             return self.failed(f"{why} and no endpoint confirmed a platform")
@@ -240,7 +244,13 @@ class _Detection:
         logger.info("Detection: %s", why)
         if not self.answered:
             return self.failed(why)
+        self.restore_identity()
         return await self.probe(("woocommerce", "magento")) or self.not_detected()
+
+    def restore_identity(self) -> None:
+        """Undo the homepage's profile switches: a store that refuses its HTML pages on
+        every profile may answer its JSON APIs on the first, as a pinned run sends."""
+        self.session.identity = self.identity_before
 
     async def probe(self, candidates: tuple[str, ...] | list[str]) -> str | None:
         """Step 3: the first candidate an endpoint confirms, else None."""

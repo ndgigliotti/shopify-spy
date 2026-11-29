@@ -11,7 +11,7 @@ import pytest
 
 import shopify_spy as spy
 from shopify_spy import _detect
-from shopify_spy._fetch import FakeFetcher, FetchConnectionError, Seq
+from shopify_spy._fetch import DEFAULT_IMPERSONATE, FakeFetcher, FetchConnectionError, Seq
 from shopify_spy._generic import SITEMAP_PATHS
 from shopify_spy._magento import STORE_CONFIG_PATH
 from shopify_spy._session import StoreContext
@@ -544,6 +544,22 @@ def test_robots_disallowed_homepage_after_answered_products_json_is_probed():
 
     detected, pinned = both(routes, "woocommerce")
     assert_parity(detected, pinned, "woocommerce")
+
+
+def test_homepage_403_on_every_profile_leaves_the_store_api_its_first_profile():
+    def first_profile_only(spec):
+        def route(request):
+            return spec if request.identity.name == DEFAULT_IMPERSONATE else (403, "")
+
+        return route
+
+    def routes():
+        api = {url: first_profile_only(spec) for url, spec in woo_store(home=None).items()}
+        return {**api, HOME: (403, ""), STORE_API_PROBE: first_profile_only(woo_page(1))}
+
+    detected, pinned = both(routes, "woocommerce")
+    assert store_of(pinned).items == 2
+    assert_parity(detected, pinned, "woocommerce", identity=False)
 
 
 def test_homepage_403_unconfirmed_is_forbidden():
