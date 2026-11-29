@@ -12,6 +12,7 @@ import io
 import json
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -800,6 +801,10 @@ def test_status_file_lists_skipped_urls(cli, tmp_path):
         "products_from": None,
         "identity_changes": 0,
         "hint": None,
+        "complete": False,
+        "finish_reason": None,
+        "suggested_platform": None,
+        "robots_unreachable": [],
     }
 
 
@@ -1032,6 +1037,10 @@ def test_multi_url_store_that_failed(cli):
         "products_from": None,
         "identity_changes": 0,
         "hint": None,
+        "complete": False,
+        "finish_reason": "error",
+        "suggested_platform": None,
+        "robots_unreachable": [],
     }
 
 
@@ -1068,6 +1077,10 @@ def test_store_that_failed_after_scraping_items(cli):
         "products_from": None,
         "identity_changes": 0,
         "hint": None,
+        "complete": False,
+        "finish_reason": "error",
+        "suggested_platform": None,
+        "robots_unreachable": [],
     }
     assert data["finish_reason"] == "crawler_failed"
 
@@ -1148,6 +1161,10 @@ def test_diagnose_items(cli):
         "products_from": None,
         "identity_changes": 0,
         "hint": None,
+        "complete": True,
+        "finish_reason": "finished",
+        "suggested_platform": None,
+        "robots_unreachable": [],
     }
 
 
@@ -1635,6 +1652,10 @@ def test_status_file_written_on_success(cli):
             "products_from": None,
             "identity_changes": 0,
             "hint": None,
+            "complete": True,
+            "finish_reason": "finished",
+            "suggested_platform": None,
+            "robots_unreachable": [],
         }
     ]
 
@@ -2173,3 +2194,132 @@ def test_verbose_with_quiet_still_conflicts(cli):
     run = cli(shop("store.com", 1), "-v", "-q", "store.com")
     assert run.exit_code == 1
     assert "Cannot use both --verbose and --quiet" in run.stderr
+
+
+# --- --quiet, output paths and run artifacts (#127) ---
+
+
+def test_quiet_success_prints_nothing(cli):
+    run = cli(shop("store.com", 3), "--quiet", "store.com")
+    assert run.exit_code == 0
+    assert run.stdout == ""
+    assert run.stderr == ""
+    assert len(run.items()) == 3
+
+
+def test_quiet_still_prints_the_failed_store_warning(cli):
+    run = cli(merge(shop("a.com", 2), broken("b.com")), "--quiet", "a.com", "b.com")
+    assert run.exit_code == 0
+    assert "Warning: 1 store(s) failed with an error." in run.stdout + run.stderr
+    assert "Done" not in run.stdout
+    assert "Scraping" not in run.stdout
+
+
+def test_quiet_still_prints_the_zero_item_warning(cli):
+    run = cli(forbidden("store.com"), "--quiet", "store.com")
+    assert run.exit_code == 1
+    assert "Warning: Scraped 0 items." in run.stdout
+    assert "HTTP 403" in run.stdout
+    assert "Log: " in run.stdout
+
+
+def test_no_images_ignores_a_file_where_images_would_go(cli):
+    run = cli(shop("store.com", 1), "store.com")  # creates the output directory
+    images = run.out / "images"
+    images.write_text("not a directory")
+    run = cli(shop("store.com", 1), "--no-images", "store.com")
+    assert run.exit_code == 0, run.stderr
+    assert images.is_file()
+
+
+def test_images_creates_the_images_directory(cli):
+    run = cli(shop("store.com", 1), "--images", "store.com")
+    assert run.exit_code == 0, run.stderr
+    assert (run.out / "images").is_dir()
+
+
+def test_images_with_a_file_in_the_way_is_an_error(cli, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "images").write_text("not a directory")
+    run = cli(shop("store.com", 1), "--images", "store.com")
+    assert run.exit_code == 1
+    [line] = error_lines(run)
+    assert line.startswith(f"Error: Could not create {out / 'images'}: ")
+    assert run.fetchers == []
+
+
+def test_reserve_stem_gives_a_second_run_in_the_same_second_its_own_name(tmp_path):
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    base = "shopify_spider_2026-01-01T00-00-00+00-00"
+    first = cli_module._reserve_stem(base, tmp_path, ".jsonl", log_dir)
+    second = cli_module._reserve_stem(base, tmp_path, ".jsonl", log_dir)
+    assert (first, second) == (base, f"{base}-2")
+    assert (log_dir / f"{base}.log").exists()
+    assert (log_dir / f"{base}-2.log").exists()
+
+
+def test_reserve_stem_skips_a_name_taken_in_the_output_directory(tmp_path):
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    (tmp_path / "status").mkdir()
+    (tmp_path / "status" / "run_status.json").write_text("{}")
+    assert cli_module._reserve_stem("run", tmp_path, ".jsonl", log_dir) == "run-2"
+
+
+def test_run_prints_the_exact_paths_of_its_files(cli):
+    run = cli(shop("store.com", 2), "store.com")
+    assert run.exit_code == 0
+    [data] = run.data_files()
+    [status] = run.out.glob("status/*_status.json")
+    [log] = run.log_dir.glob("*.log")
+    assert f"Data: {data}" in run.stdout
+    assert f"Status: {status}" in run.stdout
+    assert f"Log: {log}" in run.stdout
+    assert run.status()["data_file"] == str(data)
+
+
+def test_runs_in_the_same_second_get_distinct_files(cli, monkeypatch):
+    class FrozenTime:
+        @staticmethod
+        def now(tz=None):
+            return datetime(2026, 1, 1, tzinfo=tz)
+
+    monkeypatch.setattr(cli_module, "datetime", FrozenTime)
+    cli(shop("store.com", 1), "store.com")
+    run = cli(shop("store.com", 1), "store.com")
+    assert len(run.data_files()) == 2
+    assert len(list(run.out.glob("status/*_status.json"))) == 2
+    assert len(list(run.log_dir.glob("*.log"))) == 2
+    assert any(p.stem.endswith("-2") for p in run.data_files())
+
+
+def test_status_file_records_store_finish_reason_and_completeness(cli):
+    run = cli(shop("store.com", 5), "--limit", "2", "store.com")
+    [entry] = run.status()["urls"]
+    assert entry["complete"] is False
+    assert entry["finish_reason"] == "item_limit"
+    assert entry["suggested_platform"] is None
+    assert entry["robots_unreachable"] == []
+    assert run.status()["finish_reason"] == "item_limit"
+
+
+@pytest.mark.parametrize("quiet", [[], ["--quiet"]])
+def test_unreachable_robots_is_noted_in_the_summary_and_status(cli, quiet):
+    routes = merge(shop("store.com", 2), {"https://store.com/robots.txt": (503, "<html></html>")})
+    run = cli(routes, *quiet, "store.com")
+    assert run.exit_code == 0
+    note = (
+        "store.com: robots.txt couldn't be fetched for https://store.com; its rules weren't applied"
+    )
+    assert note in run.stdout
+    assert run.status()["urls"][0]["robots_unreachable"] == ["https://store.com"]
+
+
+def test_dead_store_gets_no_robots_note(cli):
+    run = cli(unreachable("dead.com"), "dead.com")
+    assert run.exit_code == 1
+    assert run.status()["urls"][0]["code"] == "no_response"
+    assert run.status()["urls"][0]["robots_unreachable"] == ["https://dead.com"]
+    assert "robots.txt couldn't be fetched" not in run.stdout

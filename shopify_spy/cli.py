@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import itertools
 import json
 import logging
 import signal
@@ -834,14 +835,19 @@ def run_scrape(
 
     output_dir = config.output.dir.expanduser().resolve()
     log_file: Path | None = None
+    status_file: Path | None = None
     writer: ItemWriter | None = None
     if not peek:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        (output_dir / config.output.images_subdir).mkdir(parents=True, exist_ok=True)
-        log_file = _log_dir() / f"{name}_{timestamp}.log"
+        _make_dir(output_dir)
+        if config.scrape.images:
+            _make_dir(output_dir / config.output.images_subdir)
         ext = EXTENSIONS[config.output.format]
+        log_dir = _log_dir()
+        stem = _reserve_stem(f"{name}_{timestamp}", output_dir, ext, log_dir)
+        log_file = log_dir / f"{stem}.log"
+        status_file = output_dir / "status" / f"{stem}_status.json"
         writer = ItemWriter(
-            output_dir / "data" / f"{name}_{timestamp}{ext}",
+            output_dir / "data" / f"{stem}{ext}",
             config.output.format,
             schema=config.output.schema_,
         )
@@ -851,7 +857,7 @@ def run_scrape(
     if FETCHER_FACTORY is not None:
         kwargs["fetcher_factory"] = FETCHER_FACTORY
 
-    if not peek:
+    if not peek and not quiet:
         console.print(f"[bold]Scraping {len(urls)} store(s)...[/bold]")
         console.print(f"  Platform: {config.scrape.platform.value}")
         if config.scrape.platform == Platform.shopify:
@@ -891,11 +897,15 @@ def run_scrape(
     multi = len(urls) > 1
     failures = sum(s.status == StoreStatus.error for s in stores)
 
-    if not peek:
+    data_file: Path | None = None
+    if writer is not None and (writer.count or writer.path.exists()):
+        data_file = writer.path
+    if status_file is not None:
+        assert writer is not None
         # A failed write stops the run early, like Ctrl-C
         finish_reason = "shutdown" if forced or write_error else result.finish_reason
         write_status(
-            output_dir / "status" / f"{name}_{timestamp}_status.json",
+            status_file,
             stores,
             finish_reason=finish_reason,
             duration=result.duration,
@@ -903,6 +913,7 @@ def run_scrape(
             skipped_urls=skipped_urls,
             output_error=output_error,
             items_written=writer.count,
+            data_file=str(data_file) if data_file else None,
         )
 
     if output_error is not None:
@@ -916,26 +927,88 @@ def run_scrape(
             err_console.print(f"  Log: {escape(str(log_file))}")
         raise typer.Exit(1)
 
+    # --peek reserves stdout for JSONL
+    out = err_console if peek else console
+    paths = _run_paths(data_file, status_file, log_file)
     if total > 0:
-        if not peek:
-            _print_done(total, stores, show_counter=show_counter, multi=multi, log_file=log_file)
+        if not peek and not quiet:
+            _print_done(total, stores, show_counter=show_counter, multi=multi, paths=paths)
         if failures:
-            (err_console if peek else console).print(
-                f"[yellow]Warning: {failures} store(s) failed with an error.[/yellow]"
-            )
+            out.print(f"[yellow]Warning: {failures} store(s) failed with an error.[/yellow]")
+        for note in _robots_notes(stores):
+            out.print(f"[yellow]{note}[/yellow]")
         return
 
-    # Diagnose why nothing was scraped; --peek reserves stdout for JSONL
-    out = err_console if peek else console
+    # Diagnose why nothing was scraped
     out.print("[yellow]Warning: Scraped 0 items.[/yellow]")
     if multi:
         for s in stores:
             out.print(f"  {escape(_host(s.input_url))}: {_display_status(s)}")
     for hint in summary_hints(stores, config):
         out.print(f"  {hint}")
-    if log_file:
-        out.print(f"  Log: {escape(str(log_file))}")
+    for note in _robots_notes(stores):
+        out.print(f"  [yellow]{note}[/yellow]")
+    for line in paths:
+        out.print(f"  {line}")
     raise typer.Exit(1)
+
+
+def _make_dir(path: Path) -> None:
+    """Create an output directory, or print why it can't be and exit 1."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        reason = e.strerror or str(e)
+        err_console.print(
+            f"[red]Error: Could not create {escape(str(path))}: {escape(reason)}[/red]",
+            soft_wrap=True,
+        )
+        raise typer.Exit(1) from None
+
+
+def _reserve_stem(base: str, output_dir: Path, ext: str, log_dir: Path) -> str:
+    """The first of ``base``, ``base-2``, ``base-3``, ... whose data, status and log
+    files don't exist yet, reserved by creating its log file.
+
+    The log directory is shared by every run, so creating the log file exclusively
+    keeps two runs started in the same second from writing to the same files.
+    """
+    for n in itertools.count(1):
+        stem = base if n == 1 else f"{base}-{n}"
+        data = output_dir / "data" / f"{stem}{ext}"
+        status = output_dir / "status" / f"{stem}_status.json"
+        if data.exists() or status.exists():
+            continue
+        try:
+            with open(log_dir / f"{stem}.log", "x", encoding="utf-8"):
+                pass
+        except FileExistsError:
+            continue
+        return stem
+    raise AssertionError("unreachable")
+
+
+def _run_paths(
+    data_file: Path | None, status_file: Path | None, log_file: Path | None
+) -> list[str]:
+    """The summary's lines naming the run's files (none for --peek)."""
+    named = [("Data", data_file), ("Status", status_file), ("Log", log_file)]
+    return [f"{label}: {escape(str(path))}" for label, path in named if path is not None]
+
+
+def _robots_notes(stores: list[StoreResult]) -> list[str]:
+    """A note for each origin whose robots.txt couldn't be fetched, by store.
+
+    Left out for a store that got no response: its robots.txt fetch failed with the
+    rest, and its hint already says nothing answered.
+    """
+    return [
+        f"{escape(_host(s.input_url))}: robots.txt couldn't be fetched for "
+        f"{escape(origin)}; its rules weren't applied"
+        for s in stores
+        if s.status != StoreStatus.no_response
+        for origin in s.robots_unreachable
+    ]
 
 
 async def _scrape(
@@ -1041,7 +1114,7 @@ def _host(url: str) -> str:
 
 
 def _print_done(
-    total: int, stores: list[StoreResult], *, show_counter: bool, multi: bool, log_file: Path | None
+    total: int, stores: list[StoreResult], *, show_counter: bool, multi: bool, paths: list[str]
 ) -> None:
     """The end-of-run summary of a run that scraped items."""
     if show_counter:
@@ -1050,8 +1123,8 @@ def _print_done(
         console.print(f"[green]Done! Scraped {total} item(s).[/green]")
     if not multi and stores and stores[0].products_from:
         console.print(f"  Products came from {escape(stores[0].products_from)}.")
-    if log_file:
-        console.print(f"  Log: {escape(str(log_file))}")
+    for line in paths:
+        console.print(f"  {line}", soft_wrap=True)
     if multi:
         for s in stores:
             console.print(f"  {escape(_host(s.input_url))}: {_display_status(s)}")

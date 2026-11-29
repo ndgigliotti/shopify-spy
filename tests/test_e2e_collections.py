@@ -147,6 +147,10 @@ def test_capped_store_is_scraped_through_collections_then_the_sitemap(tmp_path, 
             "products_from": None,
             "identity_changes": 0,
             "hint": None,
+            "complete": True,
+            "finish_reason": "finished",
+            "suggested_platform": None,
+            "robots_unreachable": [],
         }
     ]
     items = [

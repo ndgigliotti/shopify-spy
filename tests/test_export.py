@@ -389,6 +389,10 @@ def test_status_file(tmp_path):
             "products_from": None,
             "identity_changes": 0,
             "hint": None,
+            "complete": True,
+            "finish_reason": "finished",
+            "suggested_platform": None,
+            "robots_unreachable": [],
         },
         {
             "url": "bad url",
@@ -398,11 +402,16 @@ def test_status_file(tmp_path):
             "products_from": None,
             "identity_changes": 0,
             "hint": None,
+            "complete": False,
+            "finish_reason": None,
+            "suggested_platform": None,
+            "robots_unreachable": [],
         },
     ]
     assert data["duration_seconds"] == 1.2
     assert data["output_error"] is None
     assert data["items_written"] is None
+    assert data["data_file"] is None
 
 
 def test_csv_description_keeps_inline_markup_together(tmp_path):
