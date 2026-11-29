@@ -40,9 +40,6 @@
 - A proxy that answers 407 to `CONNECT` gets the credentials hint (`the proxy
   refused its credentials (407); check the proxy URL`) in the summary, the status
   file and `StoreResult.hint`, and isn't retried ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
-- A `*.myshopify.com` host reached both directly and through the shared
-  myshopify slot is paced by one clock, so the two kinds of request no longer
-  space themselves separately ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
 
 ## 0.6.1
 
