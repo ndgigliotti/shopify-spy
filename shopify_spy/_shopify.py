@@ -152,10 +152,6 @@ class Seen:
     ids: set[str] = field(default_factory=set)  # every product emitted
     handles: set[str] = field(default_factory=set)  # lowercased, named by a product list
 
-    def empty(self) -> bool:
-        """Whether no source has read a product yet."""
-        return not (self.ids or self.handles)
-
 
 def _product_id(product: dict[str, Any]) -> str | None:
     """A product's ID as a string, so ``7`` from a list and ``"7"`` from a document match."""
@@ -328,7 +324,7 @@ async def _past_bulk(
         collections = await _collections(ctx, listing_emit, seen, paged.origin, None, kind=kind)
     walk = _sitemap_walk(ctx)
     # Taken before the sitemap's own documents are added to ``seen``
-    none_listed = seen.empty()
+    none_listed = not (seen.ids or seen.handles)
     failed = await _fetch_documents(ctx, emit, _product_locs(walk), seen)
     _raise_if_none_read(ctx, failed)
     return (none_listed or walk.root_ok) and not walk.unread and not failed, collections
@@ -668,9 +664,9 @@ async def _each(items: list[str]) -> AsyncIterator[str]:
 
 def _locale(loc: str) -> str | None:
     """A localized sitemap entry's prefix (``fr`` for /fr/products/...), or None for
-    an unlocalized /products/... entry."""
-    path = urllib.parse.urlsplit(loc).path
-    return None if path.startswith("/products/") else path.split("/")[1]
+    any other entry, which is matched by handle like /products/..."""
+    parts = urllib.parse.urlsplit(loc).path.split("/")
+    return parts[1] if len(parts) > 3 and parts[2] == "products" else None
 
 
 @dataclass
@@ -793,7 +789,8 @@ class _Documents:
             return False
         # No await between the check and the add, so two concurrent fetches of
         # one product can't both emit it
-        product_id = str(data["product"]["id"])
+        product_id = _product_id(data["product"])
+        assert product_id is not None  # _is_product_document requires an ID
         if product_id in self.seen.ids:
             logger.debug("Product %s was already read; dropping %s", product_id, url)
             return False
