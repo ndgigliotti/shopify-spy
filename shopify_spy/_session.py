@@ -2,8 +2,8 @@
 throttling, retries, redirects.
 
 ``HostRegistry`` holds per-host state shared by every store in a run (robots.txt
-rules, resolved addresses, concurrency and throttle slots), keyed by origin
-(scheme://host:port).
+rules, concurrency and throttle slots keyed by origin, scheme://host:port; resolved
+addresses keyed by the host and port a connection is pinned on).
 ``StoreSession`` holds one store's state: identity, cookies, seen URLs, stats.
 """
 
@@ -14,7 +14,7 @@ import dataclasses
 import logging
 import urllib.parse
 from collections import Counter
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Hashable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Generic, TypeVar
 
@@ -36,6 +36,7 @@ from shopify_spy._fetch import (
     Identity,
     Request,
     Response,
+    _pin_key,
 )
 from shopify_spy._policy import (
     RATE_LIMIT_STATUSES,
@@ -122,13 +123,19 @@ class SingleFlight(Generic[T]):
     """Runs one fetch per key; concurrent callers for that key await its result.
 
     If the caller doing the fetch is cancelled, a waiting caller fetches instead of
-    getting a result that was never produced.
+    getting a result that was never produced. A result ``keep`` rejects goes to the
+    callers already waiting, but the next caller fetches again.
     """
 
     def __init__(self) -> None:
-        self._futures: dict[str, asyncio.Future[tuple[bool, T | None]]] = {}
+        self._futures: dict[Hashable, asyncio.Future[tuple[bool, T | None]]] = {}
 
-    async def get(self, key: str, fetch: Callable[[], Awaitable[T]]) -> T:
+    async def get(
+        self,
+        key: Hashable,
+        fetch: Callable[[], Awaitable[T]],
+        keep: Callable[[T], bool] | None = None,
+    ) -> T:
         while (future := self._futures.get(key)) is not None:
             done, value = await asyncio.shield(future)
             if done:
@@ -142,6 +149,8 @@ class SingleFlight(Generic[T]):
             future.set_result((False, None))
             raise
         future.set_result((True, value))
+        if keep is not None and not keep(value):
+            del self._futures[key]
         return value
 
 
@@ -168,7 +177,7 @@ class HostRegistry:
         self._refused: dict[str, set[str]] = {}
         # None: hostnames aren't looked up (a proxy or custom transport resolves them)
         self.resolver = resolver
-        self._resolved: SingleFlight[list[IPAddress]] = SingleFlight()
+        self._resolved: SingleFlight[list[IPAddress] | None] = SingleFlight()
 
     def refused_identities(self, url: str, key: str | None = None) -> set[str]:
         """The identity names the URL's origin (or shared slot ``key``) refused."""
@@ -225,15 +234,25 @@ class HostRegistry:
             logger.info("Using robots.txt delay of %gs for %s", applied, key)
         self._crawl_delays[key] = applied
 
-    async def resolved(self, url: str, timeout: float) -> list[IPAddress]:
-        """The addresses the URL's host resolves to, looked up once per origin per run;
-        [] without a resolver, for a literal IP or local name, or if the lookup fails."""
+    async def resolved(self, url: str, timeout: float) -> list[IPAddress] | None:
+        """The addresses the URL's host resolves to, or [] if the lookup fails.
+
+        None when nothing is looked up here: no resolver, a literal IP or local name,
+        a URL the transport refuses, or one the resolver leaves to a proxy. An answer
+        is kept for the run per pin key, the host and port the transport pins
+        connections on, so every request there is pinned to one checked set (#97).
+        Failures and None are shared with callers already waiting, not kept.
+        """
         host = hostname(url)
         resolver = self.resolver
         if resolver is None or not host or literal_ip(host) is not None or is_local_name(host):
-            return []
+            return None
+        try:
+            key = _pin_key(url)
+        except ValueError:
+            return None
 
-        async def lookup() -> list[IPAddress]:
+        async def lookup() -> list[IPAddress] | None:
             # A stalled lookup counts as a failed one, so the transport (whose own
             # lookup runs under request_timeout) reports what happens next
             try:
@@ -243,7 +262,7 @@ class HostRegistry:
                 logger.debug("Address lookup timed out for %s", host)
                 return []
 
-        return await self._resolved.get(origin(url), lookup)
+        return await self._resolved.get(key, lookup, keep=bool)
 
 
 async def _fetch_robots(key: str, session: StoreSession, kind: RequestKind) -> RobotsRules:
@@ -430,7 +449,7 @@ class StoreSession:
         if self._store_is_private is None:
             url = self.store_url
             resolved = await self.registry.resolved(url, self.request_timeout)
-            self._store_is_private = is_private_host(hostname(url), resolved)
+            self._store_is_private = is_private_host(hostname(url), resolved or [])
         return self._store_is_private
 
     async def _check_destination(self, url: str) -> None:
@@ -438,7 +457,7 @@ class StoreSession:
         if await self._store_private():
             return
         resolved = await self.registry.resolved(url, self.request_timeout)
-        reason = non_public_reason(hostname(url), resolved)
+        reason = non_public_reason(hostname(url), resolved or [])
         if reason is not None:
             logger.warning("Refused request to %s: %s", url, reason)
             raise RequestFailed(url, f"refused: {reason}")

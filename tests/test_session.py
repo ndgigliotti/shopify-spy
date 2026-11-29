@@ -468,12 +468,19 @@ async def test_stalled_lookup_counts_as_failed():
         resolver=slow,
         request_timeout=0.2,
     )
-    async with asyncio.timeout(1):
+    async with asyncio.timeout(2):
         assert (await session.get("https://slow.test/x")).status == 200
         assert (await session.get("https://slow.test/y")).status == 200
     assert fetcher.count("https://slow.test/x") == 1
-    # The store's own lookup stalls too; each origin waits once
-    assert calls == ["https://shop.example", "https://slow.test/x"]
+    # The store's own lookup stalls too (once: its private status is kept); a failed
+    # lookup isn't kept, so each later request to the host, robots.txt included, looks
+    # it up again
+    assert calls == [
+        "https://shop.example",
+        "https://slow.test/x",
+        "https://slow.test/robots.txt",
+        "https://slow.test/y",
+    ]
 
 
 async def test_direct_resolver_skips_proxied_urls(clean_proxy_env):
@@ -487,9 +494,9 @@ async def test_direct_resolver_skips_proxied_urls(clean_proxy_env):
     clean_proxy_env.setenv("HTTPS_PROXY", "http://proxy.test:3128")
     clean_proxy_env.setenv("NO_PROXY", "direct.test")
 
-    assert await _direct_resolver("http://proxy.test:3128")("https://direct.test/") == []
+    assert await _direct_resolver("http://proxy.test:3128")("https://direct.test/") is None
     resolver = _direct_resolver(None)
-    assert await resolver("https://proxied.test/") == []
+    assert await resolver("https://proxied.test/") is None
     assert await resolver("https://direct.test/") == [ipaddress.ip_address("10.0.0.5")]
     assert calls == ["https://direct.test/"]
 

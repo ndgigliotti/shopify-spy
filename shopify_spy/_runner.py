@@ -469,9 +469,9 @@ def _unwrap(exc: BaseException) -> BaseException:
 def _direct_resolver(proxy: str | None) -> _address.Resolver:
     """Resolve only URLs this machine connects to itself: a proxy resolves the rest."""
 
-    async def resolver(url: str) -> list[_address.IPAddress]:
+    async def resolver(url: str) -> list[_address.IPAddress] | None:
         if uses_proxy(url, proxy):
-            return []
+            return None
         return await _address.resolve(url)
 
     return resolver
