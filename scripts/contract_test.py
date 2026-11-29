@@ -202,7 +202,8 @@ def cases(work):
         "collections": [s["shop"], "--collections"],
         "collections-only": [s["shop"], "--no-products", "--collections"],
         "limit": [s["shop"], "-n", "5"],
-        "sitemap-fallback": [s["fallback"]],
+        # Its store shows no platform markers, so auto would read it as generic
+        "sitemap-fallback": [s["fallback"], "-p", "shopify"],
         "woo": [s["woo"], "-p", "woocommerce"],
         "woo-csv": [s["woo"], "-p", "woocommerce", "-F", "csv"],
         "images": [s["shop"], "--images", "-n", "5"],
@@ -248,8 +249,8 @@ EXPECT = {
     ),
     "all-failed": (1, {"notfound": ("not_found", 0)}),
     "peek": (0, {}),
-    # The URL file's WooCommerce store is read as Shopify, the default platform
-    "url-file": (0, {"shop": ("ok", 2), "invalid": ("invalid_url", 0), "woo": ("not_found", 0)}),
+    # The URL file's WooCommerce store is detected from its Store API under auto, the default
+    "url-file": (0, {"shop": ("ok", 2), "invalid": ("invalid_url", 0), "woo": ("ok", 2)}),
     "url-file-comments": (0, {"shop": ("ok", 2)}),
     "config-file": (0, {"shop": ("ok", 4)}),
     "ignore-robots": (0, {"blocked": ("ok", 2)}),
