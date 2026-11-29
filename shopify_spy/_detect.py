@@ -150,10 +150,11 @@ class _Detection:
             return self.failed(f"{url} skipped")
         self.homepage_responded = True
         status = response.status
-        if status in (407, 429) or status >= 500:
-            return self.failed(f"{url} returned {status}")
+        # Before the statuses that end detection: a challenge page may come as a 429 or 503
         if status == 403 or is_challenge(response):
             return await self.refused_homepage(f"{url} refused ({status})")
+        if status in (407, 429) or status >= 500:
+            return self.failed(f"{url} returned {status}")
         self.ctx.prefetch(url, response, self.homepage_stats)
         return await self.read_markers(markers(response.text) if response.ok else [])
 

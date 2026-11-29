@@ -499,6 +499,16 @@ def test_homepage_403_after_answered_products_json_confirmed_by_store_api():
     assert_parity(detected, pinned, "woocommerce", identity=False)
 
 
+def test_homepage_503_challenge_after_answered_products_json_is_probed():
+    challenge = (503, "<html><head><title>Just a moment...</title></head></html>")
+
+    def routes():
+        return woo_store(**{HOME: challenge, STORE_API_PROBE: woo_page(1)})
+
+    detected, pinned = both(routes, "woocommerce", retries=0)
+    assert_parity(detected, pinned, "woocommerce")
+
+
 def test_homepage_403_unconfirmed_is_forbidden():
     _, result, fetcher = auto({HOME: (403, "")})
     [s] = result.stores
