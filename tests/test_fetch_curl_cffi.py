@@ -28,6 +28,7 @@ from shopify_spy._api import _PausedClockLoop
 from shopify_spy._fetch import (
     IMPERSONATE_PROFILES,
     CurlCffiFetcher,
+    FetchAddressMismatch,
     FetchConnectionError,
     FetchIncomplete,
     FetchInvalidURL,
@@ -366,17 +367,16 @@ async def test_plain_requests_default_to_any_accept(server):
 async def test_plain_session_uses_http1(monkeypatch):
     """Shopify answers 429 to plain requests over HTTP/2; the local servers speak
     only HTTP/1.1, so this checks what curl_cffi is asked for."""
-    import curl_cffi.requests
     from curl_cffi import CurlHttpVersion, CurlOpt
 
     built = []
 
-    class Recording(curl_cffi.requests.AsyncSession):
+    class Recording(_fetch._pinning_session()):
         def __init__(self, **kwargs):
             built.append(kwargs)
             super().__init__(**kwargs)
 
-    monkeypatch.setattr(curl_cffi.requests, "AsyncSession", Recording)
+    monkeypatch.setattr(_fetch, "_pinning_session", lambda: Recording)
     async with CurlCffiFetcher(None) as fetcher:
         fetcher._session(None)
     [kwargs] = built
@@ -833,5 +833,106 @@ async def test_socks_proxy_resolves_the_name(
     else:
         clean_proxy_env.setenv("ALL_PROXY", proxy)
     response = await fetch(f"http://{SOCKS_NAME}:{port}/ok", transport, **kwargs)
+    assert (response.status, response.body) == (200, b"ok")
+    assert socks_proxy.records == [(3, SOCKS_NAME, port)]
+
+
+# --- Pinning to checked addresses (#97) ---------------------------------------------------
+
+PINNED = "pinned.test"  # no DNS answers it: only a pin can reach a server by this name
+
+
+def pinned_request(url: str, connect_to: tuple[str, ...]) -> Request:
+    return dataclasses.replace(make_request(url), connect_to=connect_to)
+
+
+class _QuietHandler(Handler):
+    """Handler without the traceback a kept-alive TLS connection's close can print."""
+
+    def handle(self):
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+            pass
+
+
+@pytest.fixture(scope="module")
+def pinned_tls(tmp_path_factory):
+    """A CA, a server whose certificate names only PINNED and one naming only 127.0.0.1."""
+    ca = trustme.CA()
+    directory = tmp_path_factory.mktemp("pinned-tls")
+    ca_path = str(directory / "ca.pem")
+    ca.cert_pem.write_to_path(ca_path)
+    servers = []
+    for name in (PINNED, "127.0.0.1"):
+        issued = ca.issue_cert(name)
+        paths = SimpleNamespace(
+            cert=str(directory / f"{name}.pem"), key=str(directory / f"{name}.key")
+        )
+        issued.cert_chain_pems[0].write_to_path(paths.cert)
+        issued.private_key_pem.write_to_path(paths.key)
+        servers.append(_serve(_QuietHandler, tls=paths, paths=[]))
+    named, ip_only = (httpd.server_address[1] for httpd in servers)
+    yield SimpleNamespace(ca=ca_path, named_port=named, ip_only_port=ip_only)
+    for httpd in servers:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+@pytest.mark.parametrize("transport", ["profile", "plain"])
+@pytest.mark.parametrize("host", [PINNED, PINNED.upper(), f"{PINNED}."])
+async def test_pinned_request_reaches_the_checked_address(server, clean_proxy_env, transport, host):
+    port = int(server.url.rsplit(":", 1)[1])
+    async with _fetcher(transport) as fetcher:
+        response = await fetcher.fetch(pinned_request(f"http://{host}:{port}/echo", ("127.0.0.1",)))
+    assert response.status == 200
+    assert response.json()["host"] == f"{host}:{port}"
+
+
+@pytest.mark.parametrize("transport", ["profile", "plain"])
+async def test_pinned_https_checks_the_hostname(pinned_tls, clean_proxy_env, ca_env, transport):
+    ca_env.setenv("SSL_CERT_FILE", pinned_tls.ca)
+    async with _fetcher(transport) as fetcher:
+        response = await fetcher.fetch(
+            pinned_request(f"https://{PINNED}:{pinned_tls.named_port}/ok", ("127.0.0.1",))
+        )
+        assert (response.status, response.body) == (200, b"ok")
+        # SNI and verification use the name, which this certificate doesn't hold
+        with pytest.raises(FetchTLSError):
+            await fetcher.fetch(
+                pinned_request(f"https://{PINNED}:{pinned_tls.ip_only_port}/ok", ("127.0.0.1",))
+            )
+
+
+@pytest.mark.parametrize("transport", ["profile", "plain"])
+async def test_empty_connect_to_never_connects(server, clean_proxy_env, transport):
+    port = int(server.url.rsplit(":", 1)[1])
+    async with _fetcher(transport) as fetcher:
+        with pytest.raises(FetchConnectionError, match=f"could not resolve host: {PINNED}"):
+            await fetcher.fetch(pinned_request(f"http://{PINNED}:{port}/connect-to-empty", ()))
+    assert "/connect-to-empty" not in server.paths
+
+
+@pytest.mark.parametrize("transport", ["profile", "plain"])
+async def test_address_mismatch_is_raised(server, clean_proxy_env, monkeypatch, caplog, transport):
+    """With the pin hook off, curl connects to the URL's own address, not the pin."""
+    monkeypatch.setattr(_fetch, "_apply_pin", lambda curl: None)
+    url = f"{server.url}/ok"
+    message = f"Connected to 127.0.0.1 for {url}, which is not a checked address (10.9.9.9)"
+    async with _fetcher(transport) as fetcher:
+        with pytest.raises(FetchAddressMismatch) as info:
+            await fetcher.fetch(pinned_request(url, ("10.9.9.9",)))
+    assert str(info.value) == message
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == [message]
+
+
+@pytest.mark.parametrize("transport", ["profile", "plain"])
+async def test_proxy_ignores_connect_to(server, clean_proxy_env, socks_proxy, transport):
+    port = int(server.url.rsplit(":", 1)[1])
+    proxy = f"socks5h://127.0.0.1:{socks_proxy.port}"
+    async with _fetcher(transport, proxy=proxy) as fetcher:
+        response = await fetcher.fetch(
+            pinned_request(f"http://{SOCKS_NAME}:{port}/ok", ("10.9.9.9",))
+        )
     assert (response.status, response.body) == (200, b"ok")
     assert socks_proxy.records == [(3, SOCKS_NAME, port)]

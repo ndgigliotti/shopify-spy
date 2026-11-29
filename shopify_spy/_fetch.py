@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
+import functools
 import gzip
 import ipaddress
 import json
@@ -585,6 +587,65 @@ class _UndecodableBody(Exception):
     """libcurl refused a Content-Encoding before writing any body."""
 
 
+# The CURLOPT_RESOLVE entries for the request being sent in this task. curl_cffi has
+# no per-request curl options, and its session-wide ones are read after an await,
+# so a shared dict changed per request would race
+_PIN: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("_PIN", default=None)
+
+
+def _apply_pin(curl: Any) -> None:
+    """Pin the handle to the current request's checked addresses, if it has any."""
+    from curl_cffi import CurlOpt
+
+    if entries := _PIN.get():
+        curl.setopt(CurlOpt.RESOLVE, entries)
+
+
+@functools.cache
+def _pinning_session() -> type:
+    """curl_cffi's AsyncSession, pinning each handle it hands out (``_apply_pin``).
+
+    ``pop_curl`` is internal, but in every supported curl_cffi ``_request_once``
+    calls it before setting options, which don't reset the handle, and
+    ``release_curl`` resets it (clearing RESOLVE) when the transfer ends. The
+    pinning tests run on the oldest supported version and the primary_ip check
+    catches a release that changes this.
+    """
+    from curl_cffi.requests import AsyncSession
+
+    class PinningSession(AsyncSession):
+        async def pop_curl(self) -> Any:
+            curl = await super().pop_curl()
+            _apply_pin(curl)
+            return curl
+
+    return PinningSession
+
+
+def _resolve_entry(host: str, port: int, addresses: tuple[str, ...]) -> str:
+    """A CURLOPT_RESOLVE entry: ``host:port:addr[,addr...]``, IPv6 in brackets."""
+    listed = ",".join(f"[{a}]" if ":" in a else a for a in addresses)
+    return f"{host}:{port}:{listed}"
+
+
+def _is_checked_address(primary_ip: str, checked: tuple[str, ...]) -> bool:
+    """Whether curl's connected address is one of ``checked``, however it's spelled.
+
+    An empty or unparseable address isn't: the connection can't be shown to be one.
+    """
+    try:
+        connected = ipaddress.ip_address(primary_ip)
+    except ValueError:
+        return False
+    for address in checked:
+        try:
+            if ipaddress.ip_address(address) == connected:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def _socks_on_proxy(proxy: str) -> str:
     """``socks5://`` as ``socks5h://``: names resolve on the proxy for both, as in 0.5."""
     scheme, sep, rest = proxy.partition("://")
@@ -654,6 +715,12 @@ class CurlCffiFetcher:
     plain: the identity's user agent and headers over HTTP/1.1, and
     ``capabilities`` says so. ``Request.headers`` override the profile's or the
     identity's headers, apart from a plain request's User-Agent.
+
+    A direct request with ``Request.connect_to`` connects only to those addresses
+    (CURLOPT_RESOLVE), while the URL, so the Host header, SNI and certificate
+    checks, keep the hostname; an empty one fails as a DNS failure, and a connection
+    to any other address raises FetchAddressMismatch. Through a proxy, the proxy
+    resolves and ``connect_to`` is ignored.
     """
 
     capabilities = FetcherCapabilities(applies_identity_headers=False, can_impersonate=True)
@@ -701,7 +768,6 @@ class CurlCffiFetcher:
 
     def _session(self, profile: str | None, raw: bool = False) -> Any:
         from curl_cffi import AsyncCurl, CurlHttpVersion, CurlOpt
-        from curl_cffi.requests import AsyncSession
         from curl_cffi.utils import CurlCffiWarning
 
         session = self._sessions.get((profile, raw))
@@ -724,7 +790,7 @@ class CurlCffiFetcher:
             # 429 to a custom user agent that got 200 over HTTP/1.1 (2026-11-28)
             plain = {"headers": {"Accept": "*/*"}}
             version = {CurlOpt.HTTP_VERSION: CurlHttpVersion.V1_1}
-        session = self._sessions[profile, raw] = AsyncSession(
+        session = self._sessions[profile, raw] = _pinning_session()(
             async_curl=acurl,
             max_clients=MAX_CURL_CLIENTS,
             impersonate=profile,
@@ -748,7 +814,7 @@ class CurlCffiFetcher:
         profile = request.identity.impersonate or self._impersonate
         try:
             # curl_cffi would percent-encode control characters and send them
-            scheme = _split_url(request.url)[0]
+            scheme, host, _ = _split_url(request.url)
         except ValueError as exc:
             raise FetchInvalidURL(f"{request.url!r}: {exc}") from exc
         if scheme not in ("http", "https"):
@@ -757,6 +823,10 @@ class CurlCffiFetcher:
         proxy = self._proxy or (env_proxy_for(request.url) if self._trust_env else None)
         if proxy:
             proxy = _socks_on_proxy(proxy)
+        pin = None if proxy else request.connect_to
+        if pin == ():
+            # Letting curl look the name up would connect to an unchecked address
+            raise FetchConnectionError(f"could not resolve host: {host}")
         # proxies={"all": ""} sets an empty CURLOPT_PROXY: direct, whatever the
         # environment says (proxy="" would count as unset)
         route: dict[str, Any] = {"proxy": proxy} if proxy else {"proxies": {"all": ""}}
@@ -765,13 +835,13 @@ class CurlCffiFetcher:
             # which keeps going while scrape() is paused
             async with asyncio.timeout(request.timeout):
                 try:
-                    return await self._attempt(profile, False, request, route, proxy)
+                    return await self._attempt(profile, False, request, route, proxy, pin)
                 except _UndecodableBody as exc:
                     # Reading the body raw means sending the request again, which a
                     # POST (BigCommerce's /graphql) must not get from the fetcher
                     if request.method not in _SAFE_METHODS:
                         raise FetchUndecodable(f"undecodable response body: {exc}") from exc
-                    return await self._attempt(profile, True, request, route, proxy)
+                    return await self._attempt(profile, True, request, route, proxy, pin)
         except TimeoutError as exc:
             raise FetchTimeout(f"no complete response within {request.timeout}s") from exc
 
@@ -782,6 +852,7 @@ class CurlCffiFetcher:
         request: Request,
         route: dict[str, Any],
         proxy: str | None,
+        pin: tuple[str, ...] | None,
     ) -> Response:
         from curl_cffi.curl import CURL_WRITEFUNC_ERROR
         from curl_cffi.requests.exceptions import RequestException
@@ -808,6 +879,7 @@ class CurlCffiFetcher:
             if request.identity.user_agent:
                 sent["User-Agent"] = request.identity.user_agent
         start = loop.time()  # the loop clock excludes time the sync API is paused
+        token = _PIN.set([_resolve_entry(*_pin_key(request.url), pin)]) if pin else None
         try:
             resp = await session.request(
                 request.method,
@@ -825,6 +897,16 @@ class CurlCffiFetcher:
             raise _map_curl_error(
                 exc, received=first_byte is not None, raw=raw, proxy=proxy
             ) from exc
+        finally:
+            if token is not None:
+                _PIN.reset(token)
+        if pin and not _is_checked_address(resp.primary_ip, pin):
+            message = (
+                f"Connected to {resp.primary_ip or 'no address'} for {request.url}, "
+                f"which is not a checked address ({', '.join(pin)})"
+            )
+            logger.warning("%s", message)
+            raise FetchAddressMismatch(message)
         latency = (loop.time() if first_byte is None else first_byte) - start
         body = b"".join(chunks)
         headers = {k.lower(): v for k, v in resp.headers.items()}

@@ -30,6 +30,9 @@ from shopify_spy._fetch import (
     Response,
     Seq,
     _decode,
+    _is_checked_address,
+    _pin_key,
+    _resolve_entry,
     _split_url,
     ca_locations,
     check_proxy_support,
@@ -444,6 +447,61 @@ def test_split_url_matches_recorded(url, expected):
             _split_url(url)
     else:
         assert _split_url(url) == expected
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://h.test/", ("h.test", 443)),
+        ("https://h.test:443/", ("h.test", 443)),
+        ("https://u:p@h.test/x", ("h.test", 443)),
+        ("http://H.Test:8080/", ("h.test", 8080)),
+        ("HTTP://h.test/", ("h.test", 80)),
+        ("http://h.test./", ("h.test.", 80)),
+        ("https://münchen.test/", ("xn--mnchen-3ya.test", 443)),
+        ("https://xn--mnchen-3ya.test:443/", ("xn--mnchen-3ya.test", 443)),
+    ],
+)
+def test_pin_key(url, expected):
+    assert _pin_key(url) == expected
+
+
+@pytest.mark.parametrize("url", ["https://h.test:x/", "gopher://h.test/"])
+def test_pin_key_refuses(url):
+    with pytest.raises(ValueError):
+        _pin_key(url)
+
+
+@pytest.mark.parametrize(
+    ("host", "port", "addresses", "expected"),
+    [
+        ("h.test", 443, ("8.8.8.8",), "h.test:443:8.8.8.8"),
+        ("h.test", 80, ("2001:db8::1",), "h.test:80:[2001:db8::1]"),
+        ("h.test", 8443, ("8.8.8.8", "2001:db8::1"), "h.test:8443:8.8.8.8,[2001:db8::1]"),
+    ],
+)
+def test_resolve_entry(host, port, addresses, expected):
+    assert _resolve_entry(host, port, addresses) == expected
+
+
+@pytest.mark.parametrize(
+    ("primary_ip", "expected"),
+    [
+        ("8.8.8.8", True),
+        ("2001:0db8:0000::0001", True),  # spelled differently from the pin
+        ("8.8.4.4", False),
+        ("", False),
+        ("not-an-address", False),
+    ],
+)
+def test_primary_ip_is_checked_address(primary_ip, expected):
+    assert _is_checked_address(primary_ip, ("8.8.8.8", "2001:db8::1")) is expected
+
+
+async def test_fake_fetcher_ignores_connect_to():
+    fetcher = FakeFetcher({"https://h.test/": (200, "ok")})
+    request = Request("GET", "https://h.test/", Identity(None), 1.0, connect_to=())
+    assert (await fetcher.fetch(request)).status == 200
 
 
 @pytest.mark.parametrize(("env", "url", "expected"), ENV_PROXY_CASES, ids=ENV_PROXY_IDS)
