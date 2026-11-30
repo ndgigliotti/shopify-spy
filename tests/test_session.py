@@ -1436,6 +1436,7 @@ async def test_rate_limits_count_requests_that_end_on_a_429():
             f"{STORE}/limited": (429, ""),
             f"{STORE}/recovered": Seq([(429, ""), (200, "")]),
             f"{STORE}/then_error": Seq([(429, ""), FetchConnectionError("reset")]),
+            f"{STORE}/last_error": Seq([(429, ""), (429, ""), FetchTimeout("slow")]),
             f"{STORE}/robots.txt": (429, ""),
         }
     )
@@ -1443,9 +1444,11 @@ async def test_rate_limits_count_requests_that_end_on_a_429():
     assert (await get(session, f"{STORE}/recovered")).status == 200
     with pytest.raises(RequestFailed):
         await get(session, f"{STORE}/then_error")
+    with pytest.raises(RequestFailed):  # ends on its timeout, not the 429 before it
+        await get(session, f"{STORE}/last_error")
     # robots.txt's 429 counts, though it isn't in by_status; /limited's 3 attempts count once
     assert session.stats.rate_limits == 2
-    assert session.stats.by_status[429] == 5  # 3 + 1 + 1
+    assert session.stats.by_status[429] == 7  # 3 + 1 + 1 + 2
 
 
 async def test_rate_limit_counted_when_its_retry_wait_is_cancelled():
