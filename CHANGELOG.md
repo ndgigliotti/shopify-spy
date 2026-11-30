@@ -36,7 +36,8 @@
   ([#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
 - A `detection_seconds` key in each store's status-file row, after `detection`:
   how long detection took, rounded to 0.1 s, or `null` when the platform was given
-  or `--bail` cut detection short, so a script needn't read it from the hint
+  or detection didn't end on its own (`--bail`, a shutdown or an error cut it
+  short), so a script needn't read it from the hint
   ([#153](https://github.com/ndgigliotti/shopify-spy/issues/153)).
 
 ### Changed
