@@ -471,6 +471,7 @@ def write_status(
     adapter that ran (``"auto"`` when detection reached no verdict) and ``detection``
     is ``StoreResult.detection``: "detected", "not_detected" (read as generic),
     "failed", or None when the platform was given; both are None for an invalid URL.
+    ``detection_seconds`` is ``StoreResult.detection_seconds`` rounded to 0.1 s.
     ``complete``, ``finish_reason``, ``suggested_platform`` and ``robots_unreachable``
     are the store's ``StoreResult`` fields. ``data_file`` is the data file's absolute
     path, or None when none was written.
@@ -483,6 +484,9 @@ def write_status(
             "code": s.status.value,
             "platform": s.platform,
             "detection": s.detection,
+            "detection_seconds": (
+                None if s.detection_seconds is None else round(s.detection_seconds, 1)
+            ),
             "products_from": s.products_from,
             "identity_changes": s.identity_changes,
             "hint": s.hint,
@@ -501,6 +505,7 @@ def write_status(
             "code": "invalid_url",
             "platform": None,
             "detection": None,
+            "detection_seconds": None,
             "products_from": None,
             "identity_changes": 0,
             "hint": None,

@@ -388,6 +388,7 @@ def test_status_file(tmp_path):
             "code": "forbidden",
             "platform": "shopify",
             "detection": None,
+            "detection_seconds": None,
             "products_from": None,
             "identity_changes": 0,
             "hint": None,
@@ -403,6 +404,7 @@ def test_status_file(tmp_path):
             "code": "invalid_url",
             "platform": None,
             "detection": None,
+            "detection_seconds": None,
             "products_from": None,
             "identity_changes": 0,
             "hint": None,
@@ -450,6 +452,28 @@ def test_status_file_records_platform_and_detection(tmp_path, platform, detectio
     write_status(path, [store], finish_reason="finished", duration=0, log_file=None)
     [entry] = json.loads(path.read_text(encoding="utf-8"))["urls"]
     assert (entry["platform"], entry["detection"], entry["hint"]) == (platform, detection, hint)
+
+
+@pytest.mark.parametrize(("seconds", "expected"), [(24.06, 24.1), (0.04, 0.0), (None, None)])
+def test_status_file_records_detection_seconds_after_detection(tmp_path, seconds, expected):
+    store = StoreResult(
+        input_url="a.com",
+        url="https://a.com",
+        store="a.com",
+        platform="magento",
+        items=0,
+        status=StoreStatus.timed_out,
+        complete=False,
+        finish_reason="bail",
+        detection="detected" if seconds is not None else None,
+        detection_seconds=seconds,
+    )
+    path = tmp_path / "s.json"
+    write_status(path, [store], finish_reason="finished", duration=0, log_file=None)
+    [entry] = json.loads(path.read_text(encoding="utf-8"))["urls"]
+    assert entry["detection_seconds"] == expected
+    keys = list(entry)
+    assert keys[keys.index("detection") + 1] == "detection_seconds"
 
 
 def test_csv_description_keeps_inline_markup_together(tmp_path):
