@@ -958,7 +958,7 @@ def test_generic_verdict_after_refused_probes_is_noted():
     routes = {HOME: html("<body></body>"), STORE_API_PROBE: (403, ""), STORE_CONFIG: (503, "")}
     _, result, _ = auto(routes, retries=0)
     [s] = result.stores
-    assert (s.platform, s.detection, s.status) == ("generic", "not_detected", "not_found")
+    assert (s.platform, s.detection, s.status) == ("generic", "not_detected", "error")
     assert s.detection_note == (
         "the homepage had no platform markers; the WooCommerce probe was refused (403); "
         "the Magento probe answered 503"

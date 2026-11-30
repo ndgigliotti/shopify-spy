@@ -1589,8 +1589,11 @@ def test_no_sitemap_homepage_without_links_names_the_walk(platform):
         {HOME: html("<body></body>"), f"{STORE}/about": blank_page()}, platform=platform
     )
     [s] = result.stores
-    # Only the uncounted homepage answered, so the sitemaps' 404 stands
-    assert s.status == "not_found"
+    assert s.status == "error"
+    assert "no sitemap found at" in s.errors[0]
+    assert (
+        "then followed links from the homepage: 1 pages checked, none with a Product" in s.errors[0]
+    )
     assert fetcher.count(HOME) == 1
 
 

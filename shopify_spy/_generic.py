@@ -101,9 +101,11 @@ async def read_pages(
         return listing.complete and not pages.failed and not pages.link_walk
     if not listing.roots:
         await pages.probe_others()
-        # A linked page's 2xx is a counted success, which diagnose() would report as
-        # empty; the homepage alone isn't counted, so the sitemaps' statuses stand
-        if listing.answered or pages.linked_ok:
+        # A 2xx from the walk is a counted success, which diagnose() would report as
+        # empty. The homepage alone isn't counted, so a robots.txt block on the
+        # sitemaps stands; a sitemap 404 doesn't, as the store answered
+        home_only = pages.found_counts.no_product and not ctx.session.stats.robots_disallowed
+        if listing.answered or pages.linked_ok or home_only:
             reason = f"no sitemap found at {', '.join(listing.tried)}"
             if pages.home_seeded:
                 reason = f"{reason}; {pages.link_reason()}"
