@@ -908,16 +908,23 @@ def _map_curl_error(
     incomplete = (cx.IncompleteRead, cx.ChunkedEncodingError, cx.ContentDecodingError)
     if received or code == CurlECode.PARTIAL_FILE or isinstance(exc, incomplete):
         return FetchIncomplete(message)
+    return (_proxy_error(message, code) if proxy else None) or FetchConnectionError(message)
+
+
+def _proxy_error(message: str, code: Any) -> FetchConnectionError | None:
+    """The error naming the proxy's part in a connection failure through one, if known."""
+    from curl_cffi.const import CurlECode
+
     # libcurl reports a refused CONNECT only in its message: the exception's
     # response.status_code is 0
-    if proxy and _CONNECT_407.search(message):
+    if _CONNECT_407.search(message):
         return FetchProxyAuthError(message)
     # Through a proxy, libcurl's only connection of its own is to the proxy
-    if proxy and code in (CurlECode.COULDNT_RESOLVE_PROXY, CurlECode.COULDNT_CONNECT):
+    if code in (CurlECode.COULDNT_RESOLVE_PROXY, CurlECode.COULDNT_CONNECT):
         return FetchProxyUnreachable(message)
-    if proxy and code == CurlECode.PROXY:
+    if code == CurlECode.PROXY:
         return FetchProxyFailed(message)
-    return FetchConnectionError(message)
+    return None
 
 
 # Transports for tests and for replaying recorded traffic
