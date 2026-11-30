@@ -93,6 +93,11 @@
 - A proxy that answers 407 to `CONNECT` gets the credentials hint (`the proxy
   refused its credentials (407); check the proxy URL`) in the summary, the status
   file and `StoreResult.hint`, and isn't retried ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+- A redirect chain that comes back to a URL a second time, such as a robots.txt
+  that redirects to itself or bounces between `/robots.txt` and `/robots.txt/`,
+  fails as a redirect loop after two requests to that URL instead of following 20
+  hops. A robots.txt that loops is reported as [couldn't be fetched](docs/troubleshooting.md#robotstxt-that-couldnt-be-fetched)
+  ([#151](https://github.com/ndgigliotti/shopify-spy/issues/151)).
 
 ## 0.6.1
 

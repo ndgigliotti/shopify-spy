@@ -65,7 +65,7 @@ The top-level `finish_reason` summarizes the run: `finished`, `item_limit` (a st
 
 ## robots.txt that couldn't be fetched
 
-When a store's robots.txt can't be fetched for good, its rules aren't applied for the run, so every URL is allowed, the same as with no robots.txt. That covers no answer after the retries (a connection failure, a timeout, a refused address) and a final 5xx or 429 whose body holds no `User-agent` group, such as an error page. A 5xx or 429 whose body does hold rules, such as a CDN serving a stale copy, has them applied. A 404 or other 4xx means there is no robots.txt, and nothing is reported.
+When a store's robots.txt can't be fetched for good, its rules aren't applied for the run, so every URL is allowed, the same as with no robots.txt. That covers no answer after the retries (a connection failure, a timeout, a refused address, a redirect loop) and a final 5xx or 429 whose body holds no `User-agent` group, such as an error page. A 5xx or 429 whose body does hold rules, such as a CDN serving a stale copy, has them applied. A 404 or other 4xx means there is no robots.txt, and nothing is reported.
 
 Unlike a missing robots.txt, one that couldn't be fetched is reported: the log file gets a warning, `robots.txt for https://store.com couldn't be fetched (...); its rules weren't applied`, the status file's `robots_unreachable` and `StoreResult.robots_unreachable` list the origin, and the end-of-run summary notes it, under `--quiet` too. A store with no response at all, or one that failed its TLS handshake, gets no summary note, since its own status already says nothing answered. `--ignore-robots` reports nothing.
 

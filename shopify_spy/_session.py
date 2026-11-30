@@ -56,6 +56,8 @@ logger = logging.getLogger("shopify_spy")
 
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 MAX_REDIRECTS = 20
+# A chain may come back to a URL once (a bounce that sets a cookie), not twice (#151)
+MAX_VISITS_PER_URL = 2
 STORE_CONCURRENCY = 16  # per-store cap, like Scrapy's CONCURRENT_REQUESTS
 
 T = TypeVar("T")
@@ -488,7 +490,12 @@ class StoreSession:
         """
         if kind.dedupe and self._is_duplicate(url):
             return None
+        visits: Counter[str] = Counter()
         for _ in range(MAX_REDIRECTS + 1):
+            key = canonicalize_url(url)
+            visits[key] += 1
+            if visits[key] > MAX_VISITS_PER_URL:
+                raise RequestFailed(url, "redirect loop")
             response = await self._fetch_with_retries(
                 url, kind, self.stats if stats is None else stats
             )
