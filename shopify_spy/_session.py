@@ -383,7 +383,9 @@ class StoreContext:
     suggested_platform: str | None = None  # set when the store looks like another platform
     # Why the store has no item yet, reported if --bail stops it
     no_item_reason: str | None = None
-    products_from: str | None = None  # the host bulk products came from, if not the store's
+    # The host bulk products came from, if not the store's, or the source ("product
+    # pages") when not the platform's usual one; set once a product came from there
+    products_from: str | None = None
     # robots.txt disallowed the platform's query URL but not its path (Magento's GraphQL)
     query_disallowed: bool = False
     # With platform "auto": "detected", "not_detected" (read as generic) or "failed"

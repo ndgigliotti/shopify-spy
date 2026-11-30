@@ -503,6 +503,16 @@ def test_no_item_reason_is_the_api_reason_before_the_pages(monkeypatch):
     assert "Cannot query field" in seen[0]
 
 
+def test_fallback_hint_does_not_name_products_json():
+    routes = {**pages(), product_url("mug"): (500, "")}
+    items, result, _, _ = scrape_wix({0: errors("Cannot query field")}, routes=routes, retries=0)
+    assert len(items) == 2
+    store = result.stores[0]
+    assert store.status == "partial"
+    assert store.products_from == "product pages"
+    assert store.hint is None or "/products.json" not in store.hint
+
+
 def test_graphql_errors_beside_products_keep_the_products(caplog):
     answer = errors("Internal server error", data=page(2)["data"])
     with caplog.at_level(logging.WARNING, logger="shopify_spy"):

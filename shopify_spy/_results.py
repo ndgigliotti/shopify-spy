@@ -95,8 +95,9 @@ class StoreResult:
     complete: bool
     finish_reason: str  # finished, item_limit, bail, shutdown, closed, error
     suggested_platform: str | None = None  # set when the store looks like another platform
-    # The host products came from when the store's own /products.json was a 404, e.g.
-    # "acme.myshopify.com" for a headless store
+    # Where products came from when not the usual place: the host when a Shopify
+    # store's own /products.json was a 404, e.g. "acme.myshopify.com" for a headless
+    # store, or "product pages" when a Wix store's catalog API gave none
     products_from: str | None = None
     # robots.txt disallowed the GraphQL query URL but not /graphql itself, as rules
     # against query strings (``Disallow: /*?``) do
@@ -153,7 +154,7 @@ class StoreResult:
                 "the store's robots.txt disallows URLs with query strings, which covers "
                 "the GraphQL query, so its catalog can't be read with robots.txt obeyed"
             )
-        if self.products_from is not None:
+        if self.products_from is not None and self.platform == "shopify":
             return (
                 f"products came from {self.products_from}; "
                 "the store's own /products.json was not found"
