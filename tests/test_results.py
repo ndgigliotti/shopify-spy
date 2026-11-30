@@ -105,6 +105,16 @@ def test_no_not_detected_hint_once_a_generic_store_has_items():
     assert _auto_result(StoreStatus.ok, items=3).hint is None
 
 
+@pytest.mark.parametrize("finish_reason", ["shutdown", "closed"])
+def test_no_not_detected_hint_after_a_shutdown(finish_reason):
+    result = _auto_result(
+        StoreStatus.timed_out,
+        detection_note="the WooCommerce probe was refused (403)",
+        finish_reason=finish_reason,
+    )
+    assert result.hint is None
+
+
 def test_no_detection_hint_with_the_platform_given():
     assert _auto_result(StoreStatus.not_found, detection=None).hint is None
 

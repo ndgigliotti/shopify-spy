@@ -168,7 +168,7 @@ def detection_hint(store: StoreResult) -> str | None:
         else:
             lead = "platform detection reached no verdict"
         return f"{lead}{note}; name the store's platform to skip detection"
-    if store.detection == "not_detected" and (store.failed or store.items == 0):
+    if store.detection == "not_detected" and (store.failed or store.items == 0) and not stopped:
         if bail:
             return (
                 f"no platform detected{took}; read as a generic store{note}, then "
