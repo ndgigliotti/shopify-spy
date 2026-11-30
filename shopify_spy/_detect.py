@@ -123,10 +123,9 @@ class _Detection:
         # 200 challenge page's don't: alone they would make the store "empty")
         self.homepage_failed = False
         self.identity_before = ctx.session.identity
-        # What detection saw that left it without a verdict, for the note
         self.facts: list[str] = []
         self.inconclusive = False  # a request was refused, failed or ran out of time
-        self.waiting_on: str | None = None  # the request in flight, for the note
+        self.waiting_on: str | None = None
         self.probed: dict[str, list[str]] = {}  # probe names by outcome, until noted
 
     def note(self, fact: str, *, inconclusive: bool = True) -> None:
@@ -143,7 +142,6 @@ class _Detection:
 
     def not_detected(self) -> str:
         self.ctx.detection = "not_detected"
-        # A generic verdict needs no note when every request answered
         if self.inconclusive:
             self.ctx.detection_note = self.summary()
         logger.info("No platform detected for %s; reading it as generic", self.ctx.url)
