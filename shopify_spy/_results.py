@@ -125,6 +125,12 @@ class StoreResult:
     # verdict or a failure), else None. It doesn't count against the chosen adapter's
     # bail, which starts over when detection ends
     detection_seconds: float | None = None
+    # The kind of Cloudflare challenge the store answered with, from the page: the
+    # challenge script's "non-interactive", "managed" or "interactive", "turnstile"
+    # for a page embedding a Turnstile widget, or "unknown"; None without a challenge
+    challenge: str | None = None
+    # Only detection's homepage request got the challenge
+    challenged_homepage_only: bool = False
 
     @property
     def failed(self) -> bool:
@@ -151,7 +157,28 @@ class StoreResult:
                 f"products came from {self.products_from}; "
                 "the store's own /products.json was not found"
             )
+        if self.challenge is not None and self.failed:
+            return challenge_hint(self)
         return detection_hint(self)
+
+
+_CHALLENGE_NAMES = {
+    "non-interactive": "a Cloudflare non-interactive challenge",
+    "managed": "a Cloudflare managed challenge",
+    "interactive": "a Cloudflare interactive challenge",
+    "turnstile": "a page with a Cloudflare Turnstile challenge",
+}
+
+
+def challenge_hint(store: StoreResult) -> str:
+    """The hint for a store that failed on a challenge: its kind, that only a browser
+    passes it, and what works without one."""
+    name = _CHALLENGE_NAMES.get(store.challenge or "", "a Cloudflare challenge")
+    lead = f"the store answered with {name}, which needs a browser to pass"
+    # Naming the platform skips the homepage, so only then is that the way past it
+    if store.challenged_homepage_only and (detection := detection_hint(store)) is not None:
+        return f"{lead}; {detection}"
+    return f"{lead}; a proxy in another region may get a different answer"
 
 
 def detection_hint(store: StoreResult) -> str | None:

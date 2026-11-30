@@ -46,6 +46,7 @@ from shopify_spy._policy import (
     RetryPolicy,
     RobotsRules,
     ThrottleSettings,
+    challenge_kind,
     is_challenge,
     now,
     parse_retry_after,
@@ -342,6 +343,10 @@ class StoreStats:
     identity_changes: int = 0  # browser profile switches, any kind
     # Origins whose robots.txt couldn't be fetched, so their rules weren't applied
     robots_unreachable: set[str] = field(default_factory=set)
+    # The kind of Cloudflare challenge the store answered with (_policy.challenge_kind),
+    # any kind but images, and whether a request other than detection's homepage got one
+    challenge: str | None = None
+    challenged_beyond_homepage: bool = False
 
     def add(self, other: StoreStats) -> None:
         """Add ``other``'s diagnosis counts (not its requests or profile switches)."""
@@ -721,6 +726,15 @@ class StoreSession:
         await self._check_destination(url)
         return await self._allowed(url, kind, stats)
 
+    def _note_challenge(self, response: Response, kind: RequestKind) -> None:
+        if kind.image or (found := challenge_kind(response)) is None:
+            return
+        # A page that names its kind tells more than one that doesn't
+        if self.stats.challenge in (None, "unknown"):
+            self.stats.challenge = found
+        if kind is not DETECT_HOMEPAGE:
+            self.stats.challenged_beyond_homepage = True
+
     def _note_identity(
         self, url: str, kind: RequestKind, sent: Identity, status: int, challenge: bool
     ) -> bool:
@@ -808,6 +822,7 @@ class StoreSession:
                     retry_after = parse_retry_after(response.headers.get("retry-after"))
                     rate_limited = response.status in RATE_LIMIT_STATUSES
                     challenge = is_challenge(response)
+                    self._note_challenge(response, kind)
                     # Whatever the transport rotates on, a 403 to a kind that can't
                     # rotate on it is final, and no retry gets past a challenge page
                     refused = challenge or (response.status == 403 and not kind.may_rotate_on(403))
