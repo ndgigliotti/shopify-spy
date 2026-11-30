@@ -284,6 +284,8 @@ def scrape(
             "homepage request fails keeps its status. shopify, woocommerce, magento and "
             "bigcommerce read the platform's own API. squarespace reads a Squarespace store's "
             "product pages, or with --ignore-robots its collections' ?format=json data. "
+            "prestashop pages a PrestaShop store's category listings as JSON, falling back to "
+            "its product pages when no listing answers JSON. "
             "generic is for any other store (Wix, custom sites): it reads schema.org product "
             "data (JSON-LD or microdata) from each product page the sitemaps list, one request "
             "per product, so it's slow; use --limit for a sample. A store that fails because it "
@@ -296,8 +298,8 @@ def scrape(
         bool | None,
         typer.Option(
             "--products/--no-products",
-            help="Scrape products. Shopify only; WooCommerce, Magento, BigCommerce, generic and "
-            "Squarespace always do "
+            help="Scrape products. Shopify only; WooCommerce, Magento, BigCommerce, generic, "
+            "Squarespace and PrestaShop always do "
             f"(default: {_on_off(_DEFAULTS.scrape.products)}).",
             rich_help_panel=SCRAPE_PANEL,
         ),
