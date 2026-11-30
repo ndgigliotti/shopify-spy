@@ -318,7 +318,8 @@ def test_network_proxy_file_is_read_from_home(tmp_path, monkeypatch):
     path.write_text("network:\n  proxy_file: ~/proxies.txt\n")
     config = load_config_from_file(path)
     assert config.to_kwargs()["proxies"] == ["# list", "gw:1"]
-    assert config.network.proxy_lines() == (["# list", "gw:1"], "proxy file ~/proxies.txt")
+    label = f"proxy file {Path('~/proxies.txt')}"
+    assert config.network.proxy_lines() == (["# list", "gw:1"], label)
 
 
 def test_proxy_list_defaults_to_none():
