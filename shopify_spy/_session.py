@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import enum
 import logging
 import urllib.parse
 from collections import Counter
@@ -73,11 +74,15 @@ MAX_REDIRECTS = 20
 # A chain may come back to a URL once (a bounce that sets a cookie), not twice (#151)
 MAX_VISITS_PER_URL = 2
 STORE_CONCURRENCY = 16  # per-store cap, like Scrapy's CONCURRENT_REQUESTS
-# What a refusal does to a store's proxy (StoreSession._note_proxy)
-SWITCH = "switch"
-STALE = "stale"
 
 T = TypeVar("T")
+
+
+class ProxyStep(enum.Enum):
+    """What a refusal does to a store's proxy (StoreSession._note_proxy)."""
+
+    SWITCH = enum.auto()  # switch the proxy before the retry
+    STALE = enum.auto()  # a route the store already left: retry on the current one
 
 
 @dataclass(frozen=True)
@@ -813,11 +818,11 @@ class StoreSession:
 
     def _note_proxy(
         self, kind: RequestKind, route: ProxyRoute | None, status: int, challenge: bool
-    ) -> str | None:
+    ) -> ProxyStep | None:
         """Record what a response says about the proxy route it went through; return
-        ``SWITCH`` to switch the proxy before the retry, ``STALE`` for a refusal of a
-        route the store already left (retried on the current one, changing nothing),
-        or None to leave the refusal, if it is one, to the profile.
+        the ``ProxyStep`` it calls for, or None to leave the refusal, if it is one, to
+        the profile. A refusal of a route the store already left is ``STALE``: retried
+        on the current route, changing nothing.
 
         A challenge is a refusal only on a kind that rotates on its status (an image or
         ``*.myshopify.com`` challenge says nothing about the store's address, and a
@@ -838,12 +843,12 @@ class StoreSession:
                 proxy.answered(route)
             return None
         if route != proxy.current:
-            return STALE
+            return ProxyStep.STALE
         if not proxy.rotates:
             return None
         proxy.refused(route)
         # Refusing the switched-to route stops the proxy test; the profile gets this one
-        return None if proxy.stopped else SWITCH
+        return None if proxy.stopped else ProxyStep.SWITCH
 
     def _swap_proxy(self, url: str) -> None:
         """Switch the store to a fresh gateway session or the next live proxy line. The
@@ -988,7 +993,7 @@ class StoreSession:
         status: int,
         attempt: int,
         challenge: bool,
-        proxy_step: str | None,
+        proxy_step: ProxyStep | None,
     ) -> bool:
         # A challenge is retried only through another proxy (or after another request
         # of the store already switched away from the challenged one)
@@ -1040,7 +1045,7 @@ class StoreSession:
             url, slot, kind.image, attempt, retry_after, rate_limited, will_retry
         ):
             return response
-        if proxy_step == SWITCH:
+        if proxy_step is ProxyStep.SWITCH:
             self._swap_proxy(url)
         elif swap:
             self._swap_identity(url, kind)
