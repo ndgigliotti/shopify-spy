@@ -973,7 +973,7 @@ def test_challenge_everywhere_names_its_kind_and_suggests_a_proxy():
     assert not s.challenged_homepage_only
     assert s.hint == (
         "the store answered with a Cloudflare managed challenge, which needs a browser "
-        "to pass; a proxy in another region may get a different answer"
+        "to pass; requests from a different network or proxy may get a different answer"
     )
 
 

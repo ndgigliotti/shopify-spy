@@ -43,7 +43,7 @@
   from the page (a non-interactive, managed or interactive challenge, or a page
   embedding Turnstile), and that it needs a browser to pass, such as `the store
   answered with a Cloudflare managed challenge, which needs a browser to pass`. It
-  suggests a proxy in another region, or naming the platform when only detection's
+  suggests a different network or proxy, or naming the platform when only detection's
   homepage request was challenged. `StoreResult.challenge` and
   `StoreResult.challenged_homepage_only` hold the same facts. Requests are
   unchanged ([Challenge pages](docs/troubleshooting.md#challenge-pages),

@@ -181,7 +181,7 @@ def challenge_hint(store: StoreResult) -> str:
     # Naming the platform skips the homepage, so only then is that the way past it
     if store.challenged_homepage_only and (detection := detection_hint(store)) is not None:
         return f"{lead}; {detection}"
-    return f"{lead}; a proxy in another region may get a different answer"
+    return f"{lead}; requests from a different network or proxy may get a different answer"
 
 
 def detection_hint(store: StoreResult) -> str | None:
