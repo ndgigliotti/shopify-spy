@@ -44,6 +44,7 @@ from shopify_spy._fetch import (
 from shopify_spy._policy import (
     RATE_LIMIT_STATUSES,
     ROBOTS_TOKEN,
+    ROTATE_ON_STATUSES,
     HostSlot,
     IdentityPool,
     RetryPolicy,
@@ -830,7 +831,9 @@ class StoreSession:
         if challenge:
             refusal = kind.may_rotate_on(status)
         else:
-            refusal = status in self.retry.rotate_on and kind.may_rotate_on(status)
+            # Not the retry policy's rotate_on: that is about the transport sending a
+            # browser identity, and every transport sends Request.proxy
+            refusal = status in ROTATE_ON_STATUSES and kind.may_rotate_on(status)
         if not refusal:
             if not challenge and (status < 400 or status == 404):
                 proxy.answered(route)

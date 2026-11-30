@@ -1810,6 +1810,15 @@ async def test_refusal_switches_the_proxy_before_the_profile(status, caplog):
     assert "Switching proxy for shop.test: line 1 -> line 2 (http://p1.test:8001)" in caplog.text
 
 
+async def test_refusal_switches_the_proxy_on_a_transport_without_rotation():
+    session, fetcher = proxied(
+        {f"{STORE}/p": by_line((403, ""), (200, "ok"))},
+        retry=RetryPolicy(retries=2, backoff=False, rotate_on=frozenset()),
+    )
+    assert (await get(session, f"{STORE}/p")).status == 200
+    assert lines_sent(fetcher) == [0, 1]
+
+
 async def test_proxy_switch_on_a_429_still_waits_out_its_retry_after():
     sent = []
 
