@@ -70,7 +70,7 @@ def test_piped_scrape_help_content():
         "<output>/status/",
         "<output>/images/full/",
         "Exit status: 0",
-        "a bad --proxy or --impersonate",
+        "a bad --proxy, --proxy-file or --impersonate",
         "--impersonate with --user-agent",
         "switches the store to the next of chrome, safari, firefox (default: chrome)",
         "Fixed User-Agent header, never swapped; turns impersonation off",
@@ -101,6 +101,7 @@ def test_piped_help_lists_options_by_task():
     assert network.index("--user-agent") < network.index("-I, --impersonate BROWSER")
     assert network.index("-I, --impersonate BROWSER") < network.index("--rotate / --no-rotate")
     assert network.index("--rotate / --no-rotate") < network.index("--proxy")
+    assert network.index("--proxy") < network.index("--proxy-file FILE")
 
 
 def test_terminal_help_renders_rich_panels(monkeypatch):

@@ -24,6 +24,7 @@ from shopify_spy._api import DOCS_URL, AsyncScrapeRun, scrape_async
 from shopify_spy._config import (
     Config,
     ConfigError,
+    NetworkConfig,
     OutputFormat,
     OutputSchema,
     Platform,
@@ -50,6 +51,7 @@ from shopify_spy._fetch import (
     validate_proxy,
 )
 from shopify_spy._flatten import default_columns
+from shopify_spy._proxies import parse_proxy_lines
 from shopify_spy._results import (
     _PLATFORM_NAMES,
     RunResult,
@@ -213,11 +215,12 @@ SCRAPE_EPILOG = "\n\n".join(
         "--peek writes nothing.",
         "Exit status: 0 when any store produced items (failed stores are listed); 1 when "
         "none did, the output couldn't be written, or the input was invalid (no URLs or "
-        "no valid --url-file lines, a bad --proxy or --impersonate, an invalid config "
-        "file, --verbose with --quiet, a missing excel extra, --impersonate with "
-        "--user-agent); 2 for a usage error: an unknown option, an option value out of "
-        "range such as --limit 0, a malformed URL argument, or a --url-file that can't "
-        "be read or isn't UTF-8.",
+        "no valid --url-file lines, a bad --proxy, --proxy-file or --impersonate, an "
+        "invalid config file, --verbose with --quiet, a missing excel extra, --impersonate "
+        "with --user-agent, --proxy with --proxy-file); 2 for a usage error: an unknown "
+        "option, an option value out of range such as --limit 0, a malformed URL "
+        "argument, a missing --proxy-file, or a --url-file that can't be read or isn't "
+        "UTF-8.",
         "Config: without --config, ./shopify-spy.yaml or else "
         "~/.config/shopify-spy/config.yaml is read if it exists, and its values replace "
         "the defaults shown above; options replace the file's values before they are "
@@ -469,6 +472,20 @@ def scrape(
             rich_help_panel=NETWORK_PANEL,
         ),
     ] = None,
+    proxy_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--proxy-file",
+            metavar="FILE",
+            help="File of proxies, one per line (URL, user:pass@host:port, host:port or "
+            "host:port:user:pass; # comments): each store keeps one, and a 403, 429 or "
+            "challenge moves it to the next; {session} in a line gets a per-store id. "
+            "Overrides HTTPS_PROXY/HTTP_PROXY; can't be combined with --proxy.",
+            exists=True,
+            dir_okay=False,
+            rich_help_panel=NETWORK_PANEL,
+        ),
+    ] = None,
     insecure: Annotated[
         bool,
         typer.Option(
@@ -531,7 +548,10 @@ def scrape(
     config_file = find_config_file(config_path)
     data = {} if config_file is None else _read_config(config_file)
 
-    # Checked before the merge so a bad --proxy is a clean error that hides the URL
+    # Checked before the merge so a bad --proxy is a clean error that hides the URL,
+    # and so the pair isn't blamed on the config file
+    if proxy is not None and proxy_file is not None:
+        _fail("--proxy and --proxy-file can't be combined; drop one", 1)
     if proxy is not None:
         _exit_on_invalid(lambda: validate_proxy(proxy))
 
@@ -560,6 +580,7 @@ def scrape(
         insecure=insecure,
         max_stores=max_stores,
         proxy=proxy,
+        proxy_file=proxy_file,
         peek=peek,
     )
     config = _validated(data, cli_locs)
@@ -672,10 +693,33 @@ def _check_options(config: Config, peek: bool) -> None:
         require_xlsxwriter()
     if config.network.impersonate is not None:
         _check_impersonate(config.network.impersonate, config.network.user_agent)
+    proxy_list = _check_proxy_settings(config.network)
     if FETCHER_FACTORY is None:
-        check_proxy_support(config.network.proxy)
+        if not proxy_list:  # a list replaces the environment's proxies
+            check_proxy_support(config.network.proxy)
         if config.network.verify_tls:
             ca_locations()  # a bad CA variable fails here, not once the run is under way
+
+
+def _check_proxy_settings(network: NetworkConfig) -> bool:
+    """Check the proxy settings; return whether a proxy list is set.
+
+    Errors name the keys and line numbers, never a proxy's text.
+    """
+    keys = [
+        f"network.{key}"
+        for key in ("proxy", "proxy_file", "proxies")
+        if getattr(network, key) is not None
+    ]
+    if len(keys) > 1:
+        raise ValueError(
+            f"the config file sets {' and '.join(keys)}; set only one of network.proxy, "
+            "network.proxy_file and network.proxies"
+        )
+    lines = network.proxy_lines()
+    if lines is not None:
+        parse_proxy_lines(*lines)
+    return lines is not None
 
 
 def _check_impersonate(target: str, user_agent: str | None) -> None:
@@ -735,6 +779,7 @@ def apply_cli_overrides(
     insecure: bool = False,
     max_stores: int | None = None,
     proxy: str | None = None,
+    proxy_file: Path | None = None,
     min_delay: float | None = None,
     image_delay: float | None = None,
     peek: bool = False,
@@ -763,6 +808,7 @@ def apply_cli_overrides(
         ("network", "max_concurrent_stores", "--max-stores", max_stores),
         ("network", "user_agent", "--user-agent", user_agent),
         ("network", "proxy", "--proxy", proxy),
+        ("network", "proxy_file", "--proxy-file", proxy_file),
         ("network", "impersonate", "--impersonate", impersonate),
         ("network", "rotate", "--rotate", rotate),
         ("network", "respect_robots_txt", "--ignore-robots", False if ignore_robots else None),
@@ -777,6 +823,17 @@ def apply_cli_overrides(
         sets.append(("network", "impersonate", "--user-agent", None))
     if impersonate is not None and user_agent is None:
         sets.append(("network", "user_agent", "--impersonate", None))
+    # Likewise a proxy, or a proxy list, given here replaces the file's others
+    if proxy is not None:
+        sets += [
+            ("network", "proxy_file", "--proxy", None),
+            ("network", "proxies", "--proxy", None),
+        ]
+    if proxy_file is not None:
+        sets += [
+            ("network", "proxy", "--proxy-file", None),
+            ("network", "proxies", "--proxy-file", None),
+        ]
     if peek:
         sets += [("scrape", "limit", "--peek", 1), ("scrape", "images", "--peek", False)]
     merged, options = _merge_options(data, sets)

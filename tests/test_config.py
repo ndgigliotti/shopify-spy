@@ -302,6 +302,54 @@ def test_bad_network_proxy_error_hides_credentials(tmp_path, yaml_text, locs):
         assert "ftp://u:***@h:1" in str(exc)
 
 
+def test_network_proxies_from_file_reach_kwargs(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("network:\n  proxies:\n    - http://u:p@gw:1\n    - gw:2:u:p\n")
+    config = load_config_from_file(path)
+    assert config.to_kwargs()["proxies"] == ["http://u:p@gw:1", "gw:2:u:p"]
+    assert config.network.proxy_lines() == (["http://u:p@gw:1", "gw:2:u:p"], "network.proxies")
+
+
+def test_network_proxy_file_is_read_from_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "proxies.txt").write_text("# list\ngw:1\n")
+    path = tmp_path / "config.yaml"
+    path.write_text("network:\n  proxy_file: ~/proxies.txt\n")
+    config = load_config_from_file(path)
+    assert config.to_kwargs()["proxies"] == ["# list", "gw:1"]
+    assert config.network.proxy_lines() == (["# list", "gw:1"], "proxy file ~/proxies.txt")
+
+
+def test_proxy_list_defaults_to_none():
+    assert Config().to_kwargs()["proxies"] is None
+    assert Config().network.proxy_lines() is None
+
+
+@pytest.mark.parametrize(
+    ("yaml_text", "locs"),
+    [
+        (
+            "network:\n  proxies: [1, {gw: 'http://u1ser:s3cret@h:1'}]\n",
+            {("network", "proxies", 0), ("network", "proxies", 1)},
+        ),
+        ("network:\n  proxies: http://u1ser:s3cret@h:1\n", {("network", "proxies")}),
+        ("network:\n  - proxies: [http://u1ser:s3cret@h:1]\n", {("network",)}),
+        ("- network: {proxies: [http://u1ser:s3cret@h:1]}\n", {()}),
+    ],
+)
+def test_bad_network_proxies_error_hides_credentials(tmp_path, yaml_text, locs):
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml_text)
+    with pytest.raises(ValidationError) as info:
+        load_config_from_file(path)
+    exc = info.value
+    for text in (str(exc), repr(exc.errors())):
+        assert "s3cret" not in text
+        assert "u1ser" not in text
+    assert {error["loc"] for error in exc.errors()} == locs
+    assert all(error["input"] == "<hidden>" for error in exc.errors())
+
+
 def test_bad_non_proxy_value_keeps_its_input(tmp_path):
     path = tmp_path / "config.yaml"
     path.write_text("network:\n  proxy: http://u:secret@h:1\n  timeout: abc\n")
