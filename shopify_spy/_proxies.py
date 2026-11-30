@@ -145,6 +145,9 @@ def read_proxy_file(path: Path) -> list[str]:
 # Bench reasons
 REFUSED_CREDENTIALS = "refused its credentials (407)"
 UNREACHABLE = "couldn't be reached"
+TIMED_OUT = "timed out"
+PROXY_FAILED = "failed (curl 97)"
+TLS_FAILED = "TLS failed"
 
 # Timeouts and other ambiguous failures through a line bench it only once this
 # many distinct stores saw them with no response through it in between, so one

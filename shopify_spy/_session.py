@@ -31,6 +31,9 @@ from shopify_spy._fetch import (
     FetchError,
     FetchInvalidURL,
     FetchProxyAuthError,
+    FetchProxyFailed,
+    FetchProxyUnreachable,
+    FetchTimeout,
     FetchTLSError,
     FetchTooLarge,
     FetchUndecodable,
@@ -50,6 +53,16 @@ from shopify_spy._policy import (
     now,
     parse_retry_after,
 )
+from shopify_spy._proxies import (
+    PROXY_FAILED,
+    REFUSED_CREDENTIALS,
+    TIMED_OUT,
+    TLS_FAILED,
+    UNREACHABLE,
+    ProxyLine,
+    ProxyRoute,
+    StoreProxy,
+)
 from shopify_spy._utils import canonicalize_url, hostname, origin
 
 logger = logging.getLogger("shopify_spy")
@@ -59,6 +72,9 @@ MAX_REDIRECTS = 20
 # A chain may come back to a URL once (a bounce that sets a cookie), not twice (#151)
 MAX_VISITS_PER_URL = 2
 STORE_CONCURRENCY = 16  # per-store cap, like Scrapy's CONCURRENT_REQUESTS
+# What a refusal does to a store's proxy (StoreSession._note_proxy)
+SWITCH = "switch"
+STALE = "stale"
 
 T = TypeVar("T")
 
@@ -340,6 +356,7 @@ class StoreStats:
     tls_errors: int = 0
     images_failed: int = 0
     identity_changes: int = 0  # browser profile switches, any kind
+    proxy_changes: int = 0  # proxy or session switches from a list, refusal or bench
     # Origins whose robots.txt couldn't be fetched, so their rules weren't applied
     robots_unreachable: set[str] = field(default_factory=set)
 
@@ -449,11 +466,15 @@ class StoreSession:
         identity: IdentityPool,
         request_timeout: float,
         store_url: str,
+        proxy: StoreProxy | None = None,
     ) -> None:
         self.fetcher = fetcher
         self.registry = registry
         self.retry = retry
         self.identity = identity
+        self.proxy = proxy  # the store's place in a proxy list; None without one
+        # Requests in flight through a list line, with their send times, for note_bail
+        self._in_flight: list[tuple[ProxyLine, float]] = []
         self.request_timeout = request_timeout
         self.stats = StoreStats()
         self.bail_deadline: float | None = None  # set by the runner until the first item
@@ -722,14 +743,23 @@ class StoreSession:
         return await self._allowed(url, kind, stats)
 
     def _note_identity(
-        self, url: str, kind: RequestKind, sent: Identity, status: int, challenge: bool
+        self,
+        url: str,
+        kind: RequestKind,
+        sent: Identity,
+        status: int,
+        challenge: bool,
+        proxy_took: bool = False,
     ) -> bool:
         """Record what a response says about the identity it was sent with; return
-        whether to swap the store's identity before the retry."""
+        whether to swap the store's identity before the retry. ``proxy_took``: the
+        proxy list answers this refusal, so it says nothing about the profile."""
         if status < 400 or status == 404:
             self.identity.answered(sent)
             return False
-        if challenge or not kind.may_rotate_on(status) or status not in self.retry.rotate_on:
+        if proxy_took or challenge or not kind.may_rotate_on(status):
+            return False
+        if status not in self.retry.rotate_on:
             return False
         self.registry.refused_identities(url, kind.slot).add(sent.name)
         self.identity.refused(sent)
@@ -747,6 +777,144 @@ class StoreSession:
         logger.info(
             "Switching browser profile for %s: %s -> %s", hostname(url), before.name, after.name
         )
+
+    @property
+    def _proxy_rotation(self) -> bool:
+        return self.proxy is not None and self.proxy.rotation
+
+    def _note_proxy(
+        self, kind: RequestKind, route: ProxyRoute | None, status: int, challenge: bool
+    ) -> str | None:
+        """Record what a response says about the proxy route it went through; return
+        ``SWITCH`` to switch the proxy before the retry, ``STALE`` for a refusal of a
+        route the store already left (retried on the current one, changing nothing),
+        or None to leave the refusal, if it is one, to the profile.
+
+        A challenge is a refusal only on a kind that rotates (an image or
+        ``*.myshopify.com`` challenge says nothing about the store's address), and
+        never a normal answer, so it can't clear a switched-to route's trial.
+        """
+        proxy = self.proxy
+        if proxy is None or route is None:
+            return None
+        if challenge:
+            refusal = kind.rotate
+        else:
+            refusal = status in self.retry.rotate_on and kind.may_rotate_on(status)
+        if not refusal:
+            if not challenge and (status < 400 or status == 404):
+                proxy.answered(route)
+            return None
+        if route != proxy.current:
+            return STALE
+        if not proxy.rotates:
+            return None
+        proxy.refused(route)
+        # Refusing the switched-to route stops the proxy test; the profile gets this one
+        return None if proxy.stopped else SWITCH
+
+    def _swap_proxy(self, url: str) -> None:
+        """Switch the store to a fresh gateway session or the next live proxy line. The
+        retry still waits its backoff and counts against the retries."""
+        assert self.proxy is not None
+        before = self.proxy.current.line
+        if not self.proxy.rotate():
+            return
+        self.stats.proxy_changes = self.proxy.changes
+        after = self.proxy.current.line
+        if after == before:
+            logger.info("Switching proxy session for %s on line %d", hostname(url), after.line)
+        else:
+            logger.info(
+                "Switching proxy for %s: line %d -> line %d (%s)",
+                hostname(url),
+                before.line,
+                after.line,
+                after.label,
+            )
+
+    def _route(self, url: str, kind: RequestKind, stats: StoreStats) -> ProxyRoute | None:
+        """The proxy route for the next send, moved off a benched line; raises
+        RequestFailed without sending once every line is benched."""
+        proxy = self.proxy
+        if proxy is None:
+            return None
+        live = proxy.ensure_live()
+        self.stats.proxy_changes = proxy.changes
+        if not live:
+            error = proxy.pool.exhausted_error()
+            self._count_error(error, kind, stats)
+            raise RequestFailed(url, error)
+        return proxy.current
+
+    async def _send(self, request: Request, route: ProxyRoute | None) -> Response:
+        if route is None:
+            return await self.fetcher.fetch(request)
+        entry = (route.line, now())
+        self._in_flight.append(entry)
+        try:
+            return await self.fetcher.fetch(request)
+        finally:
+            self._in_flight.remove(entry)
+
+    def _bench(self, route: ProxyRoute, reason: str) -> bool:
+        """Bench the route's line; return whether another line is live to resend on."""
+        assert self.proxy is not None
+        pool = self.proxy.pool
+        pool.bench(route.line, reason)
+        return pool.next_live(route.line.index) is not None
+
+    def _proxy_error(self, route: ProxyRoute, error: FetchError) -> bool | None:
+        """Record what a transport error says about the line it went through: True
+        when it benched the line and another is live (resend at once, uncounted), False
+        when it benched the last live line, None to handle the error as without a list.
+
+        Timeouts, SOCKS failures (curl 97) and TLS failures through an https:// line
+        could be the store's as well as the proxy's, so they bench a line only once
+        several stores saw them (``ProxyPool.failed``).
+        """
+        assert self.proxy is not None
+        line = route.line
+        if isinstance(error, FetchProxyAuthError):
+            return self._bench(route, REFUSED_CREDENTIALS)
+        if isinstance(error, FetchProxyUnreachable):
+            return self._bench(route, UNREACHABLE)
+        if isinstance(error, FetchTimeout):
+            reason = TIMED_OUT
+        elif isinstance(error, FetchProxyFailed):
+            reason = PROXY_FAILED
+        elif isinstance(error, FetchTLSError) and line.label.startswith("https://"):
+            # Only an https:// proxy has a certificate of its own to fail
+            reason = TLS_FAILED
+        else:
+            return None
+        self.proxy.pool.failed(line, self.proxy.store_index, reason)
+        return None
+
+    def _proxy_response(self, route: ProxyRoute | None, response: Response) -> bool:
+        """Record line health from a response; True to resend at once on another line
+        after the proxy refused its credentials (the store wasn't reached)."""
+        if route is None:
+            return False
+        if response.status == 407:
+            return self._bench(route, REFUSED_CREDENTIALS)
+        assert self.proxy is not None
+        self.proxy.pool.answered(route.line)
+        return False
+
+    def note_bail(self, bail: float) -> None:
+        """--bail is ending the store: count a stall on each list line with a request of
+        the store in flight for at least half the bail, as a timeout there.
+
+        With the default 180 s timeout and 30 s bail, the bail always comes first, so
+        a proxy that never answers would otherwise never be benched.
+        """
+        if self.proxy is None:
+            return
+        cutoff = now() - bail / 2
+        pool = self.proxy.pool
+        for line in {line for line, sent_at in self._in_flight if sent_at <= cutoff}:
+            pool.failed(line, self.proxy.store_index, TIMED_OUT)
 
     async def _fetch_with_retries(
         self,
@@ -777,23 +945,30 @@ class StoreSession:
                         kind.image,
                         excuse=self._excuse_crawl_delay if kind.crawl_delay_excused else None,
                     )
+                    route = self._route(url, kind, stats)
                     self.stats.requests += 1
                     sent = self.identity.current
+                    request = Request(
+                        method=method,
+                        url=url,
+                        identity=sent,
+                        timeout=self.request_timeout,
+                        headers=headers or {},
+                        body=body,
+                        proxy=None if route is None else route.url,
+                    )
                     try:
-                        response = await self.fetcher.fetch(
-                            Request(
-                                method=method,
-                                url=url,
-                                identity=sent,
-                                timeout=self.request_timeout,
-                                headers=headers or {},
-                                body=body,
-                            )
-                        )
+                        response = await self._send(request, route)
                     except FetchError as exc:
                         error = exc
                 if response is not None:
-                    slot.adjust(response.latency, response.status, sent_at)
+                    # A bench resend skips backoff and keeps its retries: the store
+                    # wasn't reached. The loop ends: each pass benches another line
+                    if self._proxy_response(route, response):
+                        limited = False
+                        continue
+                    if route is None or response.status != 407:
+                        slot.adjust(response.latency, response.status, sent_at)
                     self._count_response(response, kind, stats)
                     limited = response.status == 429
                     logger.debug(
@@ -808,28 +983,40 @@ class StoreSession:
                     retry_after = parse_retry_after(response.headers.get("retry-after"))
                     rate_limited = response.status in RATE_LIMIT_STATUSES
                     challenge = is_challenge(response)
+                    proxy_step = self._note_proxy(kind, route, response.status, challenge)
                     # Whatever the transport rotates on, a 403 to a kind that can't
                     # rotate on it is final, and no retry gets past a challenge page
+                    # unless it goes out through another proxy
                     refused = challenge or (response.status == 403 and not kind.may_rotate_on(403))
                     will_retry = not refused and self.retry.should_retry_status(
                         response.status, attempt
                     )
-                    swap = self._note_identity(url, kind, sent, response.status, challenge)
+                    if challenge and proxy_step is not None and self._proxy_rotation:
+                        will_retry = attempt < self.retry.retries
+                    swap = self._note_identity(
+                        url, kind, sent, response.status, challenge, proxy_step is not None
+                    )
                     if self._ends_request(
                         url, slot, kind.image, attempt, retry_after, rate_limited, will_retry
                     ):
                         return response
-                    if swap:
+                    if proxy_step == SWITCH:
+                        self._swap_proxy(url)
+                    elif swap:
                         self._swap_identity(url, kind)
                     reason = str(response.status)
                 else:
                     assert error is not None
                     limited = False
+                    benched = None if route is None else self._proxy_error(route, error)
+                    if benched:
+                        continue
                     name = type(error).__name__
                     self._count_error(error, kind, stats)
                     logger.debug("Error fetching %s: %s", url, error)
-                    # New proxy credentials won't arrive on a retry
-                    retryable = not isinstance(
+                    # New proxy credentials won't arrive on a retry, and a benched last
+                    # line won't come back
+                    retryable = benched is None and not isinstance(
                         error,
                         (
                             FetchTLSError,
