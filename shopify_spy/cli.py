@@ -398,7 +398,7 @@ def scrape(
             "--throttle/--no-throttle",
             help="Auto-throttle requests; --no-throttle drops the adaptive delay, "
             "--min-delay and --image-delay, but robots.txt Crawl-delay or Request-rate "
-            "and Retry-After pauses still apply "
+            "and Retry-After pauses still apply (the first two not with --ignore-robots) "
             f"(default: {_on_off(_DEFAULTS.throttle.enabled)}).",
             rich_help_panel=NETWORK_PANEL,
         ),
@@ -483,7 +483,9 @@ def scrape(
             "--ignore-robots",
             "-i",
             help=(
-                "Ignore robots.txt restrictions. Otherwise they're matched against the "
+                "Ignore robots.txt restrictions and its Crawl-delay or Request-rate "
+                "(the default throttle still applies unless --no-throttle). Otherwise "
+                "they're matched against the "
                 "shopify-spy token (else *) whatever User-Agent is sent, and a custom "
                 "--user-agent's group applies too; the more restrictive wins."
             ),

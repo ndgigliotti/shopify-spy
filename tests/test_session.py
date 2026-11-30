@@ -333,6 +333,46 @@ async def test_too_many_redirects_raises():
     assert fetcher.count(f"{STORE}/r{MAX_REDIRECTS}") == 1
 
 
+@pytest.mark.parametrize(
+    "routes",
+    [
+        # dauntbooks.co.uk's robots.txt redirects to itself
+        {f"{STORE}/robots.txt": (301, "", {"Location": f"{STORE}/robots.txt"})},
+        # squadronnostalgia.com's bounces between two URLs
+        {
+            f"{STORE}/robots.txt": (301, "", {"Location": "/robots.txt/"}),
+            f"{STORE}/robots.txt/": (301, "", {"Location": "/robots.txt"}),
+        },
+    ],
+    ids=["self", "two-urls"],
+)
+async def test_robots_redirect_loop_is_unreachable(routes, caplog):
+    session, fetcher = make_session({**routes, f"{STORE}/p": (200, "ok")})
+    assert (await get(session, f"{STORE}/p")).status == 200
+    for url in routes:
+        assert fetcher.count(url) == 2
+    assert session.stats.robots_unreachable == {STORE}
+    [warning] = unreachable_warnings(caplog)
+    assert "redirect loop" in warning
+
+
+async def test_redirect_loop_raises_for_a_kind_without_dedupe():
+    session, fetcher = make_session({f"{STORE}/loop": (302, "", {"Location": "/loop"})})
+    with pytest.raises(RequestFailed, match="redirect loop"):
+        await get(session, f"{STORE}/loop", kind=PROBE)
+    assert fetcher.count(f"{STORE}/loop") == 2
+
+
+async def test_redirect_back_to_the_same_url_once_is_followed():
+    # A bounce that sets a cookie and sends the client back to the URL it asked for
+    session, fetcher = make_session(
+        {f"{STORE}/p": Seq([(302, "", {"Location": "/p", "Set-Cookie": "a=1"}), (200, "ok")])}
+    )
+    response = await get(session, f"{STORE}/p", kind=PROBE)
+    assert (response.status, response.text) == (200, "ok")
+    assert fetcher.count(f"{STORE}/p") == 2
+
+
 async def test_redirect_to_an_already_requested_url_is_a_duplicate():
     # Like Scrapy's dupefilter: a loop, or several URLs redirecting to one page
     session, fetcher = make_session({f"{STORE}/loop": (302, "", {"Location": "/loop"})})
@@ -1154,6 +1194,23 @@ async def test_crawl_delay_applied_to_each_slot_that_reaches_the_origin(caplog):
     assert registry.slot(shop).crawl_delay == 5.0
     assert fetcher.count(f"{shop}/robots.txt") == 1
     assert len([r for r in caplog.records if "robots.txt delay" in r.getMessage()]) == 1
+
+
+@pytest.mark.parametrize(
+    "robots", [crawl_delay_robots(5), (200, "User-agent: *\nRequest-rate: 1/5\n")]
+)
+async def test_crawl_delay_not_applied_when_robots_ignored(robots, caplog):
+    caplog.set_level("INFO", logger="shopify_spy")
+    shop = "https://a.myshopify.com"
+    session, fetcher = make_session({f"{shop}/robots.txt": robots}, robots=False)
+    registry = session.registry
+    async with asyncio.timeout(2):
+        await registry.robots(f"{shop}/p", session)
+        await registry.robots(f"{shop}/q", session, MYSHOPIFY)
+    assert registry.slot(shop).crawl_delay == 0.0
+    assert registry.slot(shop, MYSHOPIFY.slot).crawl_delay == 0.0
+    assert fetcher.count(f"{shop}/robots.txt") == 1
+    assert [r for r in caplog.records if "robots.txt delay" in r.getMessage()] == []
 
 
 async def test_crawl_delay_spaces_requests_with_throttle_off():

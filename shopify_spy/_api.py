@@ -567,6 +567,10 @@ _SCRAPE_DOC = """
             longer Crawl-delay). A robots.txt that can't be fetched (no answer, or
             a final 5xx or 429 whose body holds no rules) applies no rules; it is
             logged as a WARNING and listed in ``StoreResult.robots_unreachable``.
+            False ignores the disallow rules and the Crawl-delay and Request-rate
+            alike; Retry-After still applies, the throttle does unless
+            ``throttle=False``, and the generic adapter still reads robots.txt's
+            Sitemap: lines.
         verify_tls: Verify TLS certificates (default {verify_tls}), against certifi's
             bundle, or instead the CA file in SSL_CERT_FILE, else REQUESTS_CA_BUNDLE,
             else CURL_CA_BUNDLE, and the directory in SSL_CERT_DIR, read at run time;
@@ -610,8 +614,8 @@ _SCRAPE_DOC = """
             {throttle_target_concurrency}. ``throttle_min_delay`` is the shortest gap
             between page and API requests to one host, ``throttle_image_delay`` the
             shortest between image downloads from one host. Neither applies with
-            ``throttle=False``, while robots.txt Crawl-delay and Retry-After pauses
-            still do.
+            ``throttle=False``, while robots.txt Crawl-delay (unless
+            ``respect_robots_txt=False``) and Retry-After pauses still do.
         throttle_jitter: Random spread of the gaps between requests to one host,
             0 (exact) to 1 (default {throttle_jitter}): a gap at the minimum is 1 to
             1 + jitter times it, a longer adaptive delay 1 - jitter to 1 + jitter
@@ -640,9 +644,11 @@ _SCRAPE_DOC = """
     recorded one (generic pages, or Squarespace collection pages, checked without a
     product). An empty store is not a failure. A store's ``hint``
     and ``products_from`` also name the ``myshopify.com`` domain a headless store's
-    products came from. Invalid URLs and options raise ValueError at call time.
-    Requests to non-public addresses (loopback, private networks, cloud metadata)
-    are refused with a warning unless the store's own URL is on one.
+    products came from, and a challenged store's ``hint`` and ``challenge`` the kind
+    of Cloudflare challenge it answered with. Invalid URLs and options raise
+    ValueError at call time. Requests to non-public addresses (loopback, private
+    networks, cloud metadata) are refused with a warning unless the store's own URL
+    is on one.
 
     Items are each platform's native shape plus ``store``, ``platform``
     ("shopify", "woocommerce", "magento", "bigcommerce", "generic" or "squarespace";

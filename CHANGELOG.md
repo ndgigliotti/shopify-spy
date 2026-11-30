@@ -41,6 +41,20 @@
   `gh skill install` or `npx skills add` pinned to the release tag, or as a
   Claude Code plugin from the repository's marketplace. `spy skill show` prints
   its `SKILL.md` ([#77](https://github.com/ndgigliotti/shopify-spy/issues/77)).
+- A `detection_seconds` key in each store's status-file row, after `detection`:
+  how long detection took, rounded to 0.1 s, or `null` when the platform was given
+  or detection didn't end on its own (`--bail`, a shutdown or an error cut it
+  short), so a script needn't read it from the hint
+  ([#153](https://github.com/ndgigliotti/shopify-spy/issues/153)).
+- A store that failed on a Cloudflare challenge gets a hint naming its kind, read
+  from the page (a non-interactive, managed or interactive challenge, or a page
+  embedding Turnstile), and that it needs a browser to pass, such as `the store
+  answered with a Cloudflare managed challenge, which needs a browser to pass`. It
+  suggests a different network or proxy, or naming the platform when only detection's
+  homepage request was challenged. `StoreResult.challenge` and
+  `StoreResult.challenged_homepage_only` hold the same facts. Requests are
+  unchanged ([Challenge pages](docs/troubleshooting.md#challenge-pages),
+  [#155](https://github.com/ndgigliotti/shopify-spy/issues/155)).
 
 ### Changed
 
@@ -82,6 +96,11 @@
   rules in its body) is still treated as allowing everything, but is now reported
   apart from a missing one: a WARNING in the log, `StoreResult.robots_unreachable`,
   the status file and a note in the summary ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+- `--ignore-robots` (`respect_robots_txt=False`) applies no robots.txt
+  `Crawl-delay` or `Request-rate`. Before, the generic platform's read of
+  robots.txt for its `Sitemap:` lines, under `squarespace` and `auto` too, set
+  that host's delay even though the rules were ignored. The default throttle and
+  `Retry-After` still apply (see [Ignoring robots.txt](docs/troubleshooting.md#ignoring-robotstxt)).
 
 ### Fixed
 
@@ -95,6 +114,11 @@
 - A proxy that answers 407 to `CONNECT` gets the credentials hint (`the proxy
   refused its credentials (407); check the proxy URL`) in the summary, the status
   file and `StoreResult.hint`, and isn't retried ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+- A redirect chain that comes back to a URL a second time, such as a robots.txt
+  that redirects to itself or bounces between `/robots.txt` and `/robots.txt/`,
+  fails as a redirect loop after two requests to that URL instead of following 20
+  hops. A robots.txt that loops is reported as [couldn't be fetched](docs/troubleshooting.md#robotstxt-that-couldnt-be-fetched)
+  ([#151](https://github.com/ndgigliotti/shopify-spy/issues/151)).
 
 ## 0.6.1
 
