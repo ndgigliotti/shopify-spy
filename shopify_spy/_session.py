@@ -1069,6 +1069,19 @@ class StoreSession:
             raise RequestFailed(url, error) from error
         return _Retry(None, False, type(error).__name__)
 
+    def _after_send(
+        self,
+        url: str,
+        kind: RequestKind,
+        stats: StoreStats,
+        slot: HostSlot,
+        sent: _Sent,
+        attempt: int,
+    ) -> Response | _Retry | None:
+        if isinstance(sent.outcome, Response):
+            return self._after_response(url, kind, stats, slot, sent, attempt)
+        return self._after_error(url, kind, stats, sent, attempt)
+
     async def _fetch_with_retries(
         self,
         url: str,
@@ -1093,11 +1106,7 @@ class StoreSession:
                     raise ShutdownRequested
                 try:
                     sent = await self._send_once(url, kind, stats, slot, method, body, headers)
-                    outcome = sent.outcome
-                    if isinstance(outcome, Response):
-                        step = self._after_response(url, kind, stats, slot, sent, attempt)
-                    else:
-                        step = self._after_error(url, kind, stats, sent, attempt)
+                    step = self._after_send(url, kind, stats, slot, sent, attempt)
                 except RequestFailed:
                     # The request ends on its own error, not a 429 an earlier attempt got
                     limited = False
@@ -1107,7 +1116,7 @@ class StoreSession:
                 if step is None:
                     limited = False
                     continue
-                limited = isinstance(outcome, Response) and outcome.status == 429
+                limited = isinstance(sent.outcome, Response) and sent.outcome.status == 429
                 if isinstance(step, Response):
                     return step
                 delay, excused_until = self._retry_delay(
