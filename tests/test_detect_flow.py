@@ -294,6 +294,37 @@ def test_weak_shopify_marker_loses_to_another_platform():
     assert_parity(detected, pinned, "squarespace")
 
 
+BC_CDN = '<link rel="preconnect" href="https://cdn11.bigcommerce.com">'
+
+
+def test_weak_bigcommerce_marker_reads_a_headless_bigcommerce_store():
+    def routes():
+        return {
+            HOME: html("<body></body>", BC_CDN + bc_homepage(TOKEN, stencil=False)[1]),
+            ("POST", bigcommerce_api()): GraphQL({None: bc_page(2)}),
+        }
+
+    detected, pinned = both(routes, "bigcommerce")
+    assert_parity(detected, pinned, "bigcommerce")
+    assert store_of(detected).status == "ok"
+    assert detected[2].count(STORE_API_PROBE) == 0
+
+
+@pytest.mark.parametrize(
+    ("page", "found"),
+    [
+        (BC_CDN + SHOPIFY_CDN, ["bigcommerce"]),
+        (SHOPIFY_CDN + BC_CDN, ["bigcommerce"]),
+        (BC_CDN + SQUARESPACE_HOME[1], ["squarespace"]),
+        (BC_CDN + MAGENTO_HOMES["module path"][1], ["magento"]),
+        (BC_CDN + SHOPIFY_THEME, ["shopify"]),
+    ],
+    ids=["over weak shopify", "either order", "squarespace", "magento", "shopify theme"],
+)
+def test_weak_bigcommerce_marker_precedence(page, found):
+    assert _detect.markers(page) == found
+
+
 ACME = "https://acme.myshopify.com"
 
 

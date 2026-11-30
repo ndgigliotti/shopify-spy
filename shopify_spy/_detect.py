@@ -64,8 +64,11 @@ MARKERS: dict[str, tuple[re.Pattern[str], ...]] = {
     "bigcommerce": (bigcommerce.platform_meta("stencil|catalyst"),),
     "squarespace": (re.compile(r"static1\.squarespace\.com", re.I),),
 }
-# Any page embedding a Shopify-hosted file carries it, so it counts only when no other
-# platform's markers matched
+# Any page embedding a file hosted by the platform carries these, so they count only
+# when no platform's markers matched. BigCommerce's comes first: in the ground-truth
+# study no Shopify homepage had it, while BigCommerce ones had cdn.shopify.com
+# (regalfish.co.uk), and a Shopify store has usually been found by /products.json
+WEAK_BIGCOMMERCE = re.compile(r"cdn11\.bigcommerce\.com", re.I)
 WEAK_SHOPIFY = re.compile(r"cdn\.shopify\.com", re.I)
 
 # Statuses that refuse rather than answer, with any 5xx
@@ -75,9 +78,13 @@ _REFUSALS = frozenset({403, 407, 429})
 def markers(text: str) -> list[str]:
     """The platforms whose homepage markers ``text`` carries, in ``ORDER``."""
     found = [p for p in ORDER if any(m.search(text) for m in MARKERS[p])]
-    if not found and WEAK_SHOPIFY.search(text):
-        found = ["shopify"]
-    return found
+    if found:
+        return found
+    if WEAK_BIGCOMMERCE.search(text):
+        return ["bigcommerce"]
+    if WEAK_SHOPIFY.search(text):
+        return ["shopify"]
+    return []
 
 
 def _refused(response: Response | None) -> bool:
