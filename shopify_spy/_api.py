@@ -568,10 +568,11 @@ _SCRAPE_DOC = """
             a final 5xx or 429 whose body holds no rules) applies no rules; it is
             logged as a WARNING and listed in ``StoreResult.robots_unreachable``.
             False ignores the disallow rules and the Crawl-delay and Request-rate
-            alike; the throttle and Retry-After still apply, and the generic
-            adapter still reads robots.txt's Sitemap: lines. A store's Crawl-delay
-            or Request-rate is usually close to the rate its own limits allow, so
-            obeying it is the most direct way to avoid being throttled or blocked.
+            alike; Retry-After still applies, the throttle does unless
+            ``throttle=False``, and the generic adapter still reads robots.txt's
+            Sitemap: lines. A store's Crawl-delay or Request-rate is usually close
+            to the rate its own limits allow, so obeying it is the most direct way
+            to avoid being throttled or blocked.
             The paths robots.txt typically disallows (search, filtered or sorted
             listings, cart, checkout) are where sites put their strictest rate
             limits and bot rules, and some sites list trap paths as Disallow and

@@ -482,7 +482,8 @@ def scrape(
             "-i",
             help=(
                 "Ignore robots.txt restrictions and its Crawl-delay or Request-rate "
-                "(the default throttle still applies). Otherwise they're matched against the "
+                "(the default throttle still applies unless --no-throttle). Otherwise "
+                "they're matched against the "
                 "shopify-spy token (else *) whatever User-Agent is sent, and a custom "
                 "--user-agent's group applies too; the more restrictive wins."
             ),
