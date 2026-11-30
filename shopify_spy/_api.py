@@ -570,13 +570,7 @@ _SCRAPE_DOC = """
             False ignores the disallow rules and the Crawl-delay and Request-rate
             alike; Retry-After still applies, the throttle does unless
             ``throttle=False``, and the generic adapter still reads robots.txt's
-            Sitemap: lines. A store's Crawl-delay or Request-rate is usually close
-            to the rate its own limits allow, so obeying it is the most direct way
-            to avoid being throttled or blocked.
-            The paths robots.txt typically disallows (search, filtered or sorted
-            listings, cart, checkout) are where sites put their strictest rate
-            limits and bot rules, and some sites list trap paths as Disallow and
-            block any client that fetches them.
+            Sitemap: lines.
         verify_tls: Verify TLS certificates (default {verify_tls}), against certifi's
             bundle, or instead the CA file in SSL_CERT_FILE, else REQUESTS_CA_BUNDLE,
             else CURL_CA_BUNDLE, and the directory in SSL_CERT_DIR, read at run time;

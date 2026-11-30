@@ -84,8 +84,7 @@
   `Crawl-delay` or `Request-rate`. Before, the generic platform's read of
   robots.txt for its `Sitemap:` lines, under `squarespace` and `auto` too, set
   that host's delay even though the rules were ignored. The default throttle and
-  `Retry-After` still apply. [Ignoring robots.txt](docs/troubleshooting.md#ignoring-robotstxt)
-  says what obeying it tends to avoid.
+  `Retry-After` still apply (see [Ignoring robots.txt](docs/troubleshooting.md#ignoring-robotstxt)).
 
 ### Fixed
 

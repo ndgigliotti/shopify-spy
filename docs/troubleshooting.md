@@ -71,7 +71,7 @@ Unlike a missing robots.txt, one that couldn't be fetched is reported: the log f
 
 ## Ignoring robots.txt
 
-`--ignore-robots` (`respect_robots_txt=False`) turns off robots.txt's requested pacing, its `Crawl-delay` and `Request-rate`, along with its disallow rules. The default throttle (`--min-delay`, auto-throttling) still applies unless `--no-throttle` turns it off, `Retry-After` pauses still apply, and the `generic` platform still reads robots.txt's `Sitemap:` lines to find product pages. Obeying robots.txt has practical value for the run itself. A store's `Crawl-delay` or `Request-rate` is usually close to the rate its own limits allow, so obeying it is the most direct way to avoid being throttled or blocked. The paths robots.txt typically disallows (search, filtered or sorted listings, cart, checkout) are where sites put their strictest rate limits and bot rules, and some sites list trap paths as `Disallow` and block any client that fetches them.
+`--ignore-robots` (`respect_robots_txt=False`) turns off robots.txt's requested pacing, its `Crawl-delay` and `Request-rate`, along with its disallow rules. The default throttle (`--min-delay`, auto-throttling) still applies unless `--no-throttle` turns it off, `Retry-After` pauses still apply, and the `generic` platform still reads robots.txt's `Sitemap:` lines to find product pages.
 
 ## Log files
 
