@@ -172,6 +172,7 @@ def test_empty_list_is_rejected(lines):
 
 def test_read_proxy_file_expands_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Windows expanduser reads this
     (tmp_path / "proxies.txt").write_text("gw:1\n# c\n")
     assert read_proxy_file(Path("~/proxies.txt")) == ["gw:1", "# c"]
 

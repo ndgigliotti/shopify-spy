@@ -312,6 +312,7 @@ def test_network_proxies_from_file_reach_kwargs(tmp_path):
 
 def test_network_proxy_file_is_read_from_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Windows expanduser reads this
     (tmp_path / "proxies.txt").write_text("# list\ngw:1\n")
     path = tmp_path / "config.yaml"
     path.write_text("network:\n  proxy_file: ~/proxies.txt\n")
