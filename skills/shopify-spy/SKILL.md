@@ -47,7 +47,7 @@ list every option with its default; read them rather than guessing a flag.
    `--schema unified`, `--images`, `--url-file`. Recipes:
    [references/cli.md](references/cli.md).
 4. **Check how each store did.** A run that produced items can still have
-   failed stores. Read the status file (CLI) or `run.result.failed` (library)
+   failed stores. Read the status file (CLI) or `run.result.stores` (library)
    and act on each status: [references/failures.md](references/failures.md).
 
 CLI or library: use the library when the task filters, joins, reshapes or

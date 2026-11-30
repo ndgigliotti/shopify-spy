@@ -83,7 +83,9 @@ run = spy.scrape(urls, on_failure="warn", max_items_per_store=200)
 count = spy.write_items(run, "products.jsonl")
 
 print(count, "items")
-for store in run.result.failed:
+for store in run.result.stores:
+    if store.status == "ok":
+        continue
     print(store.input_url, store.status, store.hint)
     if store.detection == "failed":
         print("  detection:", store.detection_note)
@@ -98,7 +100,9 @@ retry_later = [s.input_url for s in run.result.failed if s.status in ("rate_limi
   Each `StoreResult` has `status`, `items`, `hint`, `platform` (the adapter
   that ran), `detection` (`detected`, `not_detected`, `failed`, or `None` when
   the platform was given), `detection_note` and `errors`.
-- `run.result.ok` lists the stores that produced items.
+- `run.result.failed` lists the stores whose status is a failure, and
+  `run.result.ok` the rest, including `partial`, `empty` (no items) and
+  `stopped` stores. Loop over `run.result.stores` to see every status.
 - What to do for each status: [failures.md](failures.md).
 
 ## Cap the total, not each store

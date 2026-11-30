@@ -7,9 +7,10 @@ failed stores, so check each one:
   `suggested_platform`, `detection`), and the end-of-run summary, which prints
   each failed store's status and hint. Details are in the log file
   (`Log: ...`, or the status file's `log_file`).
-- **Library:** `run.result.failed`, each a `StoreResult` with `status`, `hint`,
+- **Library:** `run.result.stores`, each a `StoreResult` with `status`, `hint`,
   `suggested_platform`, `detection`, `detection_note` and `errors` (the
-  messages the log file has).
+  messages the log file has). `run.result.failed` leaves out `partial`,
+  `empty` and `stopped` stores, so check `status` on every store.
 
 Read the hint first: it is specific to the store and usually names the fix.
 
