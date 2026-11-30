@@ -1162,7 +1162,7 @@ async def test_homepage_refused_on_every_proxy_leaves_the_probes_the_first_route
     assert not proxy.stopped
     assert proxy.snapshot().on_trial is None
     # The homepage's switch stays counted, and the adapter's first refusal may switch
-    assert session.stats.proxy_changes == 1
+    assert session.proxy.changes == 1
     assert (await session.get(after)).status == 200
     assert [line_of(r) for r in fetcher.requests if r.url == after] == [0, 1]
-    assert session.stats.proxy_changes == 2
+    assert session.proxy.changes == 2

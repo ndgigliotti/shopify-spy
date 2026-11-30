@@ -386,7 +386,6 @@ class StoreStats:
     tls_errors: int = 0
     images_failed: int = 0
     identity_changes: int = 0  # browser profile switches, any kind
-    proxy_changes: int = 0  # proxy or session switches from a list, refusal or bench
     # Origins whose robots.txt couldn't be fetched, so their rules weren't applied
     robots_unreachable: set[str] = field(default_factory=set)
 
@@ -853,7 +852,6 @@ class StoreSession:
         before = self.proxy.current.line
         if not self.proxy.rotate():
             return
-        self.stats.proxy_changes = self.proxy.changes
         after = self.proxy.current.line
         if after == before:
             logger.info("Switching proxy session for %s on line %d", hostname(url), after.line)
@@ -872,9 +870,7 @@ class StoreSession:
         proxy = self.proxy
         if proxy is None:
             return None
-        live = proxy.ensure_live()
-        self.stats.proxy_changes = proxy.changes
-        if not live:
+        if not proxy.ensure_live():
             error = proxy.pool.exhausted_error()
             self._count_error(error, kind, stats)
             raise RequestFailed(url, error)

@@ -1791,7 +1791,7 @@ async def test_stores_are_spread_over_the_list_by_input_position():
         await get(session, f"{STORE}/q")
         sent.append(lines_sent(fetcher))
         # Assigned past the benched line, not moved off it
-        assert session.stats.proxy_changes == 0
+        assert session.proxy.changes == 0
     assert sent == [[0, 0], [2, 2], [2, 2], [0, 0], [2, 2]]
 
 
@@ -1805,7 +1805,7 @@ async def test_refusal_switches_the_proxy_before_the_profile(status, caplog):
     assert (await get(session, f"{STORE}/p")).status == 200
     assert lines_sent(fetcher) == [0, 1]
     assert profiles_sent(fetcher) == ["chrome", "chrome"]
-    assert (session.stats.proxy_changes, session.stats.identity_changes) == (1, 0)
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 0)
     assert session.registry.refused_identities(STORE) == set()
     assert "Switching proxy for shop.test: line 1 -> line 2 (http://p1.test:8001)" in caplog.text
 
@@ -1832,7 +1832,7 @@ async def test_proxy_switch_on_a_429_still_waits_out_its_retry_after():
     [(first_line, first), (second_line, second)] = sent
     assert (first_line, second_line) == (0, 1)
     assert second - first >= 0.95
-    assert session.stats.proxy_changes == 1
+    assert session.proxy.changes == 1
 
 
 async def test_detection_challenge_on_a_403_keeps_the_proxy():
@@ -1853,7 +1853,7 @@ async def test_concurrent_refusals_of_one_proxy_switch_it_once(refusal):
     assert [r.status for r in responses] == [200] * 3
     for url in urls:
         assert lines_sent(fetcher, url) == [0, 1]
-    assert session.stats.proxy_changes == 1
+    assert session.proxy.changes == 1
     assert session.stats.identity_changes == 0
     assert set(profiles_sent(fetcher)) == {"chrome"}
     assert session.registry.refused_identities(STORE) == set()
@@ -1869,7 +1869,7 @@ async def test_refused_on_the_switched_proxy_switches_the_profile_then_ends(stat
     assert (await get(session, f"{STORE}/p")).status == status
     assert lines_sent(fetcher) == [0, 1, 1]
     assert profiles_sent(fetcher) == ["chrome", "chrome", "safari"]
-    assert (session.stats.proxy_changes, session.stats.identity_changes) == (1, 1)
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 1)
     assert session.proxy.stopped
     stats = session.stats
     assert (
@@ -1884,7 +1884,7 @@ async def test_challenge_switches_the_proxy_and_is_retried():
     )
     assert (await get(session, f"{STORE}/p")).status == 200
     assert lines_sent(fetcher) == [0, 1]
-    assert (session.stats.proxy_changes, session.stats.identity_changes) == (1, 0)
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 0)
 
 
 async def test_challenge_on_every_proxy_never_switches_the_profile():
@@ -1892,7 +1892,7 @@ async def test_challenge_on_every_proxy_never_switches_the_profile():
     assert (await get(session, f"{STORE}/p")).status == 403
     assert lines_sent(fetcher) == [0, 1]
     assert profiles_sent(fetcher) == ["chrome", "chrome"]
-    assert (session.stats.proxy_changes, session.stats.identity_changes) == (1, 0)
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 0)
     assert session.registry.refused_identities(STORE) == set()
 
 
@@ -1904,7 +1904,7 @@ async def test_image_and_myshopify_challenges_leave_the_proxy_alone(kind, url):
     assert (await get(session, url, kind=kind)).status == 403
     assert lines_sent(fetcher) == [0]
     assert session.proxy.current.line.line == 1
-    assert session.stats.proxy_changes == 0
+    assert session.proxy.changes == 0
 
 
 @pytest.mark.parametrize("kind", [IMAGE, MYSHOPIFY])
@@ -1913,7 +1913,7 @@ async def test_non_rotating_kind_refusal_keeps_the_proxy(kind):
     session, fetcher = proxied({url: by_line((403, ""), (200, "ok"))})
     assert (await get(session, url, kind=kind)).status == 403
     assert lines_sent(fetcher) == [0]
-    assert session.stats.proxy_changes == 0
+    assert session.proxy.changes == 0
 
 
 async def test_2xx_challenge_on_both_lines_stops_the_proxy_trial():
@@ -1922,7 +1922,7 @@ async def test_2xx_challenge_on_both_lines_stops_the_proxy_trial():
     assert (await get(session, f"{STORE}/a")).status == 200
     assert (await get(session, f"{STORE}/b")).status == 200
     assert lines_sent(fetcher) == [0, 1, 1]
-    assert session.stats.proxy_changes == 1
+    assert session.proxy.changes == 1
     assert session.proxy.stopped
 
 
@@ -1952,7 +1952,7 @@ async def test_session_lines_give_each_store_an_id_and_a_fresh_one_on_refusal(ca
     assert lines_sent(first_fetcher) == [0, 1, 1]
     assert len({*first_ids, second_id}) == 4
     assert first.proxy.current.line.line == 2
-    assert first.stats.proxy_changes == 2  # the bench, then the session swap
+    assert first.proxy.changes == 2  # the bench, then the session swap
     assert "Switching proxy session for shop.test on line 2" in caplog.text
     assert "Benched the proxy on line 1 (http://s0.test:7000)" in caplog.text
     for secret in [*first_ids, second_id, "s3cret", "user-session"]:
@@ -1970,14 +1970,14 @@ async def test_no_rotate_keeps_the_proxy_session_and_profile():
     assert lines_sent(fetcher) == [0, 0, 0]
     assert len({session_id(r) for r in fetcher.requests}) == 1
     assert set(profiles_sent(fetcher)) == {"chrome"}
-    assert (session.stats.proxy_changes, session.stats.identity_changes) == (0, 0)
+    assert (session.proxy.changes, session.stats.identity_changes) == (0, 0)
 
 
 async def test_no_rotate_still_moves_off_a_benched_line():
     session, fetcher = proxied({f"{STORE}/p": by_line((407, ""), (200, "ok"))}, rotation=False)
     assert (await get(session, f"{STORE}/p")).status == 200
     assert lines_sent(fetcher) == [0, 1]
-    assert session.stats.proxy_changes == 1
+    assert session.proxy.changes == 1
 
 
 @pytest.mark.parametrize(
@@ -1999,7 +1999,7 @@ async def test_proxy_failure_benches_the_line_and_resends_without_a_retry(
     assert (await get(session, url, kind=kind)).status == 200
     assert lines_sent(fetcher) == [0, 1]
     assert session.proxy.pool.benched == {0: reason}
-    assert session.stats.proxy_changes == 1
+    assert session.proxy.changes == 1
     # The store wasn't reached through the benched line
     assert 407 not in session.stats.by_status
     assert not session.stats.transport_errors
@@ -2174,7 +2174,7 @@ async def test_requests_on_both_lines_keep_the_origins_min_delay():
         responses = await asyncio.gather(*(session.get(url) for url in urls))
     assert [r.status for r in responses] == [200] * 3
     assert set(lines_sent(fetcher)) == {0, 1}
-    assert session.stats.proxy_changes == 1
+    assert session.proxy.changes == 1
     gaps = [b - a for a, b in zip(sent, sent[1:], strict=False)]
     assert len(sent) == 5
     assert min(gaps) >= 0.3 - 0.01
