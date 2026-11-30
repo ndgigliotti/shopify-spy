@@ -66,14 +66,14 @@ def _line_url(text: str) -> str:
     """The proxy URL a line stands for: a URL as given, or one of the scheme-less forms."""
     if "://" in text:
         return text
-    if "@" in text or text.startswith("["):
-        return f"http://{text}"
     fields = text.split(":", 3)
-    if len(fields) == 2:
-        return f"http://{text}"
-    if len(fields) == 4 and _is_port(fields[1]):
+    # Before the @ test: a password here may hold @, and in user:pass@host:port an @
+    # comes before the last field
+    if len(fields) == 4 and _is_port(fields[1]) and "@" not in ":".join(fields[:3]):
         host, port, user, password = fields
         return f"http://{_quote(user)}:{_quote(password)}@{host}:{port}"
+    if "@" in text or text.startswith("[") or len(fields) == 2:
+        return f"http://{text}"
     raise _LineError(
         "not an accepted form (user:pass:host:port is ambiguous, "
         "and an IPv6 host needs URL form with brackets)"
@@ -110,7 +110,7 @@ def parse_proxy_lines(lines: Iterable[str], source: str) -> tuple[ProxyLine, ...
         if not text or text.startswith("#"):
             continue
         try:
-            if not proxies and text.startswith("{"):
+            if not proxies and text.startswith("{") and not text.startswith(SESSION):
                 raise _LineError("looks like a JSON error response, not a proxy list")
             template = _line_url(text.removesuffix(";"))
             _check_url(template)

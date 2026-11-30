@@ -49,6 +49,8 @@ def test_url_lines_are_kept_as_given(scheme):
         ("gw.example:8080:user:pass", "http://user:pass@gw.example:8080"),
         ("gw.example:8080:user:pa:ss", "http://user:pa%3Ass@gw.example:8080"),
         ("gw.example:8080:us r:p/w#1", "http://us%20r:p%2Fw%231@gw.example:8080"),
+        ("gw.example:8080:user:p@ss", "http://user:p%40ss@gw.example:8080"),
+        ("user:123:4@gw.example:5", "http://user:123:4@gw.example:5"),
         ("login:password@10.0.0.1:3128;", "http://login:password@10.0.0.1:3128"),
         ("socks5://login:password@host:1080", "socks5://login:password@host:1080"),
         ("  gw.example:8080  ", "http://gw.example:8080"),
@@ -153,6 +155,8 @@ def test_json_body_is_rejected_only_as_the_first_proxy_line():
         parse_proxy_lines(["# exported", '{"status": "error"}', "gw:1"], "proxies")
     with pytest.raises(ValueError, match="line 2: not an accepted form"):
         parse_proxy_lines(["gw:1", "{oops}"], "proxies")
+    (proxy,) = parse_proxy_lines(["{session}:token@gw.example:7000"], "proxies")
+    assert proxy.has_session
 
 
 def test_later_bad_line_reports_its_own_number():
