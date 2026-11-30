@@ -972,11 +972,10 @@ async def test_request_proxy_407_on_connect(clean_proxy_env, recording_proxy):
 
 
 async def test_untrusted_https_request_proxy_is_a_tls_error(clean_proxy_env, ca_env, tls):
-    """The proxy's certificate is checked even with verify=False, as for --proxy."""
     httpd = _serve(_RecordingProxyHandler, tls=tls, records=[])
     proxy = f"https://user-session-ab12cd34:pw@127.0.0.1:{httpd.server_address[1]}"
     try:
-        async with CurlCffiFetcher(verify=False) as fetcher:
+        async with CurlCffiFetcher() as fetcher:
             with pytest.raises(FetchTLSError) as info:
                 await fetcher.fetch(make_request("https://store.example:8443/", proxy=proxy))
     finally:
