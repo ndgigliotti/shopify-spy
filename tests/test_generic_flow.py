@@ -1,6 +1,7 @@
 """Generic platform flows through spy.scrape with a FakeFetcher."""
 
 import asyncio
+import logging
 import re
 import time
 
@@ -10,7 +11,15 @@ import shopify_spy as spy
 from shopify_spy import _generic as generic
 from shopify_spy import _runner as runner
 from shopify_spy._fetch import FakeFetcher, FetchConnectionError, Seq
-from shopify_spy._generic import FETCH_CONCURRENCY, HINT_AFTER, PROBE_PAGES
+from shopify_spy._frontier import UNLIKELY_SEGMENTS
+from shopify_spy._generic import (
+    DEAD_AFTER,
+    DRY_PAGES,
+    FETCH_CONCURRENCY,
+    HINT_AFTER,
+    PROBE_PAGES,
+    READ_AHEAD,
+)
 from shopify_spy._magento import STORE_CONFIG_PATH
 from tests.flow_support import (
     FAST,
@@ -932,6 +941,239 @@ def test_adapter_stop_note_reaches_the_result_and_hint(monkeypatch):
     [s] = result.stores
     assert s.status == "partial"
     assert (s.stop_note, s.hint) == (note, note)
+
+
+# --- Ranked queue ---
+
+HOME = f"{STORE}/"
+
+
+def html(body):
+    return 200, f"<html>{body}</html>", {"Content-Type": "text/html"}
+
+
+def count(fetcher, part):
+    return sum(part in u for u in requested(fetcher))
+
+
+@pytest.fixture
+def pages_made(monkeypatch):
+    """The _Pages each generic store read with, in order."""
+    made = []
+
+    class Recorded(generic._Pages):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            made.append(self)
+
+    monkeypatch.setattr(generic, "_Pages", Recorded)
+    return made
+
+
+def test_products_listed_after_many_category_pages_are_read_first():
+    cats = [f"{STORE}/c/cat{k}" for k in range(300)]
+    products = [url(i) for i in range(20)]
+    first, second = f"{STORE}/sitemap-1.xml", f"{STORE}/sitemap-2.xml"
+    routes = {
+        SITEMAP: sitemapindex(first, second),
+        first: urlset(*cats),
+        second: urlset(*products),
+        **{loc: blank_page() for loc in cats},
+        **{url(i): product_page(node(i)) for i in range(20)},
+    }
+    items, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == 20
+    assert (s.status, s.complete) == ("ok", True)
+    assert count(fetcher, "/c/") <= DEAD_AFTER + FETCH_CONCURRENCY
+
+
+def test_a_shape_without_products_is_dropped(caplog):
+    blogs = [f"{STORE}/blog/post{k}" for k in range(500)]
+    locs = list(blogs)
+    for i in range(30):
+        locs.insert(i * 17, url(i))
+    routes = {
+        SITEMAP: urlset(*locs),
+        **{loc: blank_page() for loc in blogs},
+        **{url(i): product_page(node(i)) for i in range(30)},
+    }
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == 30
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+    assert count(fetcher, "/blog/") <= DEAD_AFTER + FETCH_CONCURRENCY
+    assert "Dropping URL shape /blog/{slug}" in caplog.text
+
+
+DROPPED_PRODUCTS = "dropped 1 URL shape after 12 pages without a Product: /products/{slug}"
+
+
+def test_dropped_shape_is_named_when_the_store_has_no_item():
+    routes = {**store(40, page=lambda i: blank_page()), HOME: html("<body></body>")}
+    _, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert s.status == "error"
+    assert DROPPED_PRODUCTS in s.errors[0]
+    assert DROPPED_PRODUCTS in s.hint
+    assert len(pages_requested(fetcher)) <= DEAD_AFTER + FETCH_CONCURRENCY
+    assert fetcher.count(HOME) <= 1
+
+
+def test_dropped_shape_is_named_when_bail_ends_the_store():
+    # The hanging hint probe holds the adapter open past the shape's close, so bail,
+    # not the adapter, ends the store
+    routes = store(40, page=lambda i: slow(blank_page(), 0.1))
+    routes[f"{STORE}/products.json"] = slow(SHOPIFY, 5)
+    _, result, _ = scrape_ld(routes, bail=0.5)
+    [s] = result.stores
+    assert (s.status, s.finish_reason) == ("error", "bail")
+    assert s.duration < 3
+    assert DROPPED_PRODUCTS in s.errors[0]
+    assert DROPPED_PRODUCTS in s.hint
+
+
+def test_drought_stops_a_store_that_gives_no_new_item(caplog):
+    z = [f"{STORE}/z/look-{n}" for n in range(1000, 1030)]
+    unlikely = [
+        f"{STORE}/{segment}/page{j}" for j in range(17) for segment in sorted(UNLIKELY_SEGMENTS)
+    ]
+    locs = [url(0), *z, *unlikely]
+    assert len(locs) == 439
+    routes = {
+        SITEMAP: urlset(*locs),
+        url(0): product_page(node(0)),
+        **{loc: blank_page() for loc in z + unlikely},
+    }
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    pages = [u for u in requested(fetcher) if u in locs]
+    assert len(items) == 1
+    assert DEAD_AFTER <= count(fetcher, "/z/") <= DEAD_AFTER + FETCH_CONCURRENCY
+    assert "Dropping URL shape /z/{slug-id}" in caplog.text
+    assert (s.status, s.complete, s.finish_reason) == ("partial", False, "finished")
+    for text in (s.hint, s.stop_note):
+        assert f"stopped after {DRY_PAGES} pages without a new product" in text
+        assert f"; {439 - len(pages)} listed pages unread" in text
+        assert "at least" not in text
+    assert len(pages) <= 1 + DRY_PAGES + FETCH_CONCURRENCY
+
+
+def test_drought_before_the_listing_ends_says_at_least():
+    blanks = [f"{STORE}/u{k}/page{j}" for j in range(4) for k in range(1500)]
+    routes = {
+        SITEMAP: urlset(url(0), *blanks[:5999]),
+        url(0): product_page(node(0)),
+        **{loc: blank_page() for loc in blanks},
+    }
+    _, result, _ = scrape_ld(routes)
+    [s] = result.stores
+    assert s.status == "partial"
+    found = re.search(r"; at least (\d+) listed pages unread", s.stop_note)
+    assert found
+    assert READ_AHEAD - FETCH_CONCURRENCY <= int(found[1]) <= READ_AHEAD
+
+
+def test_sparse_products_in_one_shape_are_no_drought():
+    routes = store(600, page=lambda i: product_page(node(i)) if i % 15 == 0 else blank_page())
+    items, result, _ = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == 40
+    assert (s.status, s.complete) == ("ok", True)
+
+
+def test_a_repeated_product_is_not_new():
+    locs = [f"{url(0)}?color=c{i}" for i in range(150)]
+    routes = {SITEMAP: urlset(*locs), **{loc: product_page(node(0)) for loc in locs}}
+    _, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert s.status == "partial"
+    assert f"stopped after {DRY_PAGES} pages without a new product" in s.stop_note
+    assert len(pages_requested(fetcher)) <= 1 + DRY_PAGES + FETCH_CONCURRENCY
+
+
+def test_robots_disallowed_pages_move_no_stop_rule(caplog, pages_made):
+    old = [f"{STORE}/products/old-{i}" for i in range(60)]
+    routes = {
+        ROBOTS: (200, "User-agent: *\nDisallow: /products/old-\n"),
+        SITEMAP: urlset(*old, *(url(i) for i in range(5))),
+        **{loc: product_page(node(0)) for loc in old},
+        **{url(i): product_page(node(i)) for i in range(5)},
+    }
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape_ld(routes)
+    [pages] = pages_made
+    assert count(fetcher, "/products/old-") == 0
+    assert len(items) == 5
+    assert result.stores[0].status == "ok"
+    assert "Dropping URL shape" not in caplog.text
+    assert (pages.dry_fetched, pages.since_new, pages.counts.robots) == (0, 0, 60)
+
+
+def test_a_productive_shape_overtakes_a_larger_one_listed_first(monkeypatch):
+    a = [f"{STORE}/a/a{i}" for i in range(80)]
+    b = [f"{STORE}/b/b{i}" for i in range(30)]
+    routes = {
+        SITEMAP: urlset(*a, *b),
+        a[0]: product_page(node(0, url=a[0])),
+        **{loc: blank_page() for loc in a[1:]},
+        **{loc: product_page(node(i + 1, url=loc)) for i, loc in enumerate(b)},
+    }
+    fetcher = FakeFetcher(routes)
+    a_before = []
+
+    async def adapter(ctx, emit):
+        async def counted(item):
+            if "/b/" in item["html_url"]:
+                a_before.append(count(fetcher, "/a/"))
+            await emit(item)
+
+        return await generic.read_pages(ctx, counted)
+
+    monkeypatch.setitem(runner.ADAPTERS, "generic", adapter)
+    items, result, _ = scrape_ld(fetcher)
+    [s] = result.stores
+    assert len(items) == 31
+    assert (s.status, s.complete) == ("ok", True)
+    assert len(a_before) == 30
+    assert a_before[-1] <= 20
+
+
+def test_products_only_reads_in_listing_order(read_pages):
+    read_pages(keep=lambda loc: "/p/" in loc, product_shape="/<collection>/p/<slug>")
+    locs = [
+        loc
+        for i in range(3)
+        for loc in (f"{STORE}/shop/p/a{i}", f"{STORE}/store/p/b{i}-12345", f"{STORE}/sale/p/c{i}")
+    ]
+    routes = {
+        SITEMAP: urlset(*locs),
+        **{loc: product_page(node(i, url=loc)) for i, loc in enumerate(locs)},
+    }
+    items, result, fetcher = scrape_ld(routes)
+    assert len(items) == 9
+    assert requested(fetcher) == [SITEMAP, *locs]
+
+
+def test_products_named_by_a_query_parameter_are_each_new():
+    locs = [f"{STORE}/index.php?route=product/product&product_id={i}" for i in range(120)]
+    routes = {
+        SITEMAP: urlset(*locs),
+        **{loc: product_page(node(i, url=None)) for i, loc in enumerate(locs)},
+    }
+    items, result, _ = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == 120
+    assert (s.status, s.complete) == ("ok", True)
+
+
+def test_a_product_url_naming_the_homepage_is_not_its_key():
+    items, result, _ = scrape_ld(store(120, page=lambda i: product_page(node(i, url=HOME))))
+    [s] = result.stores
+    assert len(items) == 120
+    assert (s.status, s.complete) == ("ok", True)
 
 
 # --- read_pages for another platform ---
