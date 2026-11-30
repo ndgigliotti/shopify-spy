@@ -727,13 +727,15 @@ class StoreSession:
         return await self._allowed(url, kind, stats)
 
     def _note_challenge(self, response: Response, kind: RequestKind) -> None:
-        if kind.image or (found := challenge_kind(response)) is None:
+        if kind.image:
+            return
+        found = challenge_kind(response)
+        if found is None:
             return
         # A page that names its kind tells more than one that doesn't
         if self.stats.challenge in (None, "unknown"):
             self.stats.challenge = found
-        if kind is not DETECT_HOMEPAGE:
-            self.stats.challenged_beyond_homepage = True
+        self.stats.challenged_beyond_homepage |= kind is not DETECT_HOMEPAGE
 
     def _note_identity(
         self, url: str, kind: RequestKind, sent: Identity, status: int, challenge: bool
