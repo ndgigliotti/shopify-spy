@@ -760,23 +760,24 @@ class _Pages:
             return
         links = extract_links(response.text, response.url, response.headers)
         on_site = [(u, paged) for u, paged in links if self.listing.contains(u)]
+        added = self._push_links(entry, [u for u, paged in on_site if not paged], LINKS_PER_PAGE)
+        if added or not entry.pagination:
+            room = LINKS_PER_PAGE - added
+            self._push_links(entry, [u for u, paged in on_site if paged], room, pagination=True)
+
+    def _push_links(
+        self, entry: Entry, urls: list[str], room: int, *, pagination: bool = False
+    ) -> int:
+        """Queue up to ``room`` of ``entry``'s links; return how many were new."""
+        depth = entry.depth if pagination else entry.depth + 1
         added = 0
-        for link, paged in on_site:
-            if added >= LINKS_PER_PAGE:
-                return
-            if not paged:
-                added += self.frontier.push(
-                    Entry(link, depth=entry.depth + 1, from_sitemap=entry.from_sitemap)
-                )
-        if entry.pagination and not added:
-            return
-        for link, paged in on_site:
-            if added >= LINKS_PER_PAGE:
-                return
-            if paged:
-                added += self.frontier.push(
-                    Entry(link, depth=entry.depth, from_sitemap=entry.from_sitemap, pagination=True)
-                )
+        for url in urls:
+            if added >= room:
+                break
+            added += self.frontier.push(
+                Entry(url, depth=depth, from_sitemap=entry.from_sitemap, pagination=pagination)
+            )
+        return added
 
     def _record(self, url: str, *, product: bool) -> None:
         """Count a fetched page against its URL's shape, and drop the shape once
