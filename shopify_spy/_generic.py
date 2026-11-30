@@ -131,7 +131,12 @@ def _no_sitemap_reason(ctx: StoreContext, listing: _Listing, pages: _Pages) -> s
     empty. The homepage alone isn't counted, so a robots.txt block on the sitemaps
     stands; a sitemap 404 doesn't, as the store answered.
     """
-    home_only = pages.found_counts.no_product and not ctx.session.stats.robots_disallowed
+    # Only the robots.txt blocks before the walk: links to /cart or /account that
+    # robots.txt disallows aren't the sitemaps being blocked
+    blocked = pages.robots_before_walk
+    if blocked is None:
+        blocked = ctx.session.stats.robots_disallowed
+    home_only = pages.found_counts.no_product and not blocked
     if not (listing.answered or pages.linked_ok or home_only):
         return None
     reason = f"no sitemap found at {', '.join(listing.tried)}"
@@ -430,6 +435,7 @@ class _Pages:
         self.closed: list[str] = []  # patterns of the dropped shapes
         self.listing_done = False
         self.home_seeded = False
+        self.robots_before_walk: int | None = None  # the store's robots.txt skips then
         self._home: Entry | None = None  # the seeded homepage, once queued
         self._drought_note = ""
         self._keys: set[str] = set()  # new-item keys emitted
@@ -536,6 +542,7 @@ class _Pages:
         if not (no_sitemap or drained or self.dry_fetched >= HINT_AFTER):
             return False
         self.home_seeded = True
+        self.robots_before_walk = self.ctx.session.stats.robots_disallowed
         home = Entry(f"{self.ctx.url}/")
         if not self.frontier.push(home):
             return False  # listed, so read as a listed page

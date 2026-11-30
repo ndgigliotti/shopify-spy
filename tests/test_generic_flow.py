@@ -1638,6 +1638,18 @@ def test_no_sitemap_walk_without_a_product_is_an_error(platform):
     assert fetcher.count(HOME) == 1
 
 
+def test_no_sitemap_walk_blocked_by_robots_is_not_robots_blocked():
+    routes = {
+        ROBOTS: (200, "User-agent: *\nDisallow: /cart\nDisallow: /account\n"),
+        HOME: links("/cart", "/account", "/gone"),
+    }
+    _, result, _ = scrape_ld(routes)
+    [s] = result.stores
+    assert s.status == "error"
+    assert "no sitemap found at" in s.errors[0]
+    assert "2 disallowed by robots.txt" in s.errors[0]
+
+
 def test_a_listed_page_found_by_a_link_first_keeps_the_sitemaps_rules(monkeypatch):
     monkeypatch.setattr(generic, "READ_AHEAD", 10)
     first, second = f"{STORE}/sitemap-1.xml", f"{STORE}/sitemap-2.xml"
