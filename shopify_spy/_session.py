@@ -375,6 +375,8 @@ class StoreContext:
     suggested_platform: str | None = None  # set when the store looks like another platform
     # Why the store has no item yet, reported if --bail stops it
     no_item_reason: str | None = None
+    # Why the adapter stopped short or what it dropped, for the store's hint
+    stop_note: str | None = None
     products_from: str | None = None  # the host bulk products came from, if not the store's
     # robots.txt disallowed the platform's query URL but not its path (Magento's GraphQL)
     query_disallowed: bool = False
@@ -530,6 +532,24 @@ class StoreSession:
         return await self._fetch_with_retries(
             url, kind, self.stats, method="POST", body=body, headers=headers
         )
+
+    def already_requested(self, url: str) -> bool:
+        """Whether ``get`` would skip ``url`` as already requested, by itself or as a
+        redirect target. Records nothing; a URL that can't be canonicalized is False,
+        so ``get`` raises on it as usual."""
+        try:
+            return f"GET {canonicalize_url(url)}" in self._seen
+        except ValueError:
+            return False
+
+    async def robots_allows(self, url: str, kind: RequestKind = STORE) -> bool:
+        """Whether robots.txt lets ``kind`` fetch ``url``, by ``_allowed``'s rules but
+        counting nothing: an adapter uses it to tell a robots.txt skip from a
+        duplicate after ``get`` returned None."""
+        if not kind.check_robots or not self.registry.respect_robots_txt:
+            return True
+        rules = await self.registry.robots(url, self, kind)
+        return rules.allowed(url, *self.robots_agents)
 
     def _is_duplicate(self, url: str) -> bool:
         """Record the URL as requested; True (and counted) if it already was."""

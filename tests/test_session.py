@@ -291,6 +291,50 @@ async def test_robots_ignored_when_disabled():
     assert fetcher.count(f"{STORE}/robots.txt") == 0
 
 
+async def test_robots_allows_counts_nothing():
+    session, fetcher = make_session({f"{STORE}/robots.txt": DISALLOW_PRIVATE})
+    assert not await session.robots_allows(f"{STORE}/private/1")
+    assert await session.robots_allows(f"{STORE}/public")
+    assert session.stats.robots_disallowed == 0
+    assert session.stats.responses == 0
+    assert fetcher.count(f"{STORE}/robots.txt") == 1
+    assert not any("/private" in r.url or "/public" in r.url for r in fetcher.requests)
+    # Not recorded either: get still requests (and here skips) the URL itself
+    assert await get(session, f"{STORE}/private/1") is None
+    assert session.stats.robots_disallowed == 1
+
+
+async def test_robots_allows_everything_when_ignored():
+    session, fetcher = make_session({f"{STORE}/robots.txt": DISALLOW_PRIVATE}, robots=False)
+    assert await session.robots_allows(f"{STORE}/private")
+    assert fetcher.count(f"{STORE}/robots.txt") == 0
+
+
+async def test_already_requested_reports_requested_urls_and_records_nothing():
+    session, fetcher = make_session(
+        {
+            f"{STORE}/a": (301, "", {"Location": "/b"}),
+            f"{STORE}/b": (200, "ok"),
+            f"{STORE}/c": (200, "ok"),
+        }
+    )
+    assert not session.already_requested(f"{STORE}/c")
+    assert not session.already_requested(f"{STORE}/c")
+    await get(session, f"{STORE}/a")
+    assert session.already_requested(f"{STORE}/a")
+    assert session.already_requested(f"{STORE}/b#top")  # the redirect target
+    assert (await get(session, f"{STORE}/c")).status == 200
+    assert session.stats.duplicates == 0
+    assert fetcher.count(f"{STORE}/c") == 1
+
+
+async def test_already_requested_is_false_for_an_invalid_url():
+    session, _ = make_session()
+    assert not session.already_requested("https://[::1/x")
+    with pytest.raises(RequestFailed, match="invalid URL"):
+        await get(session, "https://[::1/x")
+
+
 # --- Redirects ------------------------------------------------------------------------
 
 
