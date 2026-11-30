@@ -20,6 +20,13 @@ entry without its cart URLs, plus ``store``, ``platform``, ``html_url``,
 listing has none) and ``source="category_listing"``. A category that fails or
 answers without listing JSON makes the store incomplete; one that no longer exists
 (404 or 410) doesn't.
+
+When no listing gives a product (PrestaShop 1.6, a theme or module that changes the
+controller, robots.txt disallowing it, listings that all fail), or the language lists
+no category of the default shape, the listed product pages' schema.org data is read
+instead, through ``generic.read_pages``. A store whose sitemap uses custom routes
+(neither default shape) has the pages generic would read read that way. Either sets
+``products_from`` to "product pages" once the first such item is emitted.
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ import logging
 import re
 import urllib.parse
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any
@@ -62,6 +70,9 @@ LISTING_HEADERS = {
     "Accept": "application/json, text/javascript, */*; q=0.01",
     "X-Requested-With": "XMLHttpRequest",
 }
+# Categories answering without listing JSON (or disallowed) before the store falls
+# back to product pages: one odd category shouldn't send a JSON store there
+FALLBACK_AFTER = 3
 # The sitemap module's file for shop 1, which robots.txt doesn't always name
 SITEMAP_PATHS = ("/1_index_sitemap.xml", *generic.SITEMAP_PATHS)
 READING_SITEMAPS = "still reading the sitemaps; no category listing requested yet"
@@ -75,7 +86,8 @@ _CURRENCY = re.compile(r"^[A-Za-z]{3}$")
 
 
 class PrestaShopError(Exception):
-    """No category listing gave a product, or no category could be found."""
+    """Neither the category listings nor the product pages gave a product, or the
+    store lists no page to read."""
 
 
 def _segments(url: str) -> list[str] | None:
@@ -339,8 +351,9 @@ def _item(entry: dict[str, Any], ctx: StoreContext, currency: str | None) -> dic
 
 
 async def run(ctx: StoreContext, emit: Emit) -> bool:
-    """Emit an item for every product the category listings give; return whether
-    every category was read to its last page from a sitemap read to the end."""
+    """Emit an item for every product the category listings give, else for every
+    listed product page with schema.org Product data; return whether every category
+    (or page) was read from a sitemap read to the end."""
     return await _Store(ctx, emit).run()
 
 
@@ -369,6 +382,7 @@ class _Store:
             choose=lambda sources: choose_sitemaps(sources, self.homepage.language),
         )
         self.pages = _Pages()
+        self.source_of: dict[str, str] = {}  # each drained page's sitemap
         self.outcomes: Counter[str] = Counter()  # categories by _OUTCOMES key
         self.statuses: Counter[int] = Counter()  # categories by non-2xx status
         self.seen: set[str] = set()
@@ -379,14 +393,31 @@ class _Store:
         await self._read_homepage()
         self.ctx.no_item_reason = READING_SITEMAPS
         locs = await self._drain()
-        if self.listing.roots:
-            self.pages = sort_pages(locs, self.homepage.language)
-        else:
-            self.pages = sort_pages(self.homepage.links, self.homepage.language)
-            if not self.pages.categories:
-                raise PrestaShopError(f"no sitemap found at {', '.join(self.listing.tried)}")
-        if not self.pages.categories:
-            return self._no_category(locs)
+        listed = locs if self.listing.roots else self.homepage.links
+        self.pages = sort_pages(listed, self.homepage.language)
+        if self.pages.categories:
+            return await self._page_categories()
+        count = len(self.pages.products) + len(self.pages.others)
+        if self.pages.products:
+            return await self._fall_back(
+                f"no category page ({CATEGORY_SHAPE}) among {count} pages listed"
+            )
+        if not self.listing.roots:
+            raise PrestaShopError(f"no sitemap found at {', '.join(self.listing.tried)}")
+        if self.pages.others:
+            reason = (
+                f"no category or product page ({CATEGORY_SHAPE} or {PRODUCT_SHAPE}) "
+                f"among {count} pages listed"
+            )
+            logger.info("PrestaShop %s: %s; reading the listed pages instead", self.ctx.url, reason)
+            return await self._read_pages(self._custom_pages(), reason)
+        if (reason := self.listing.no_page_reason(None)) is not None:
+            raise PrestaShopError(reason)
+        return self.listing.complete  # the sitemap listed nothing: empty
+
+    async def _page_categories(self) -> bool:
+        """Page every category, or fall back to product pages once the listings
+        look like they won't give a product."""
         logger.info(
             "PrestaShop %s: paging %d category listings%s",
             self.ctx.url,
@@ -397,23 +428,74 @@ class _Store:
             f"no category listing answered yet; {len(self.pages.categories)} to page"
         )
         for category in self.pages.categories:
+            if not self.emitted and self._refused() >= FALLBACK_AFTER:
+                break
             await self._read_category(category)
         if not self.emitted:
-            raise PrestaShopError(self.reason())
+            return await self._fall_back(self.reason())
         complete = self.listing.complete if self.listing.roots else self.homepage_read
         return complete and not self.incomplete
 
-    def _no_category(self, locs: list[str]) -> bool:
-        """A sitemap that listed no category page: an error naming why, or, when it
-        listed nothing at all, an empty store."""
-        if locs:
-            raise PrestaShopError(
-                f"no category page ({CATEGORY_SHAPE}) among {len(locs)} pages listed "
-                f"({', '.join(self.listing.roots)})"
+    def _refused(self) -> int:
+        """Categories whose first page was a 2xx without listing JSON or was
+        disallowed by robots.txt: signs the store doesn't serve listings as JSON.
+        A gone, failed or productless category says nothing either way."""
+        return self.outcomes["not_json"] + self.outcomes["robots"]
+
+    async def _fall_back(self, reason: str) -> bool:
+        """Read the language's product pages, else the pages generic would read;
+        ``reason`` says why the listings gave no product."""
+        logger.info("PrestaShop %s: %s; reading product pages instead", self.ctx.url, reason)
+        if self.pages.products:
+            return await self._read_pages(self.pages.products, reason, keep=is_product_url)
+        if pages := self._custom_pages():
+            return await self._read_pages(pages, reason)
+        # read_pages without a URL would walk the sitemaps again or, on the homepage
+        # path, probe other platforms and return False, which diagnose() reads as empty
+        if self.listing.roots:
+            where = ", ".join(self.listing.roots)
+        else:
+            where = f"no sitemap found at {', '.join(self.listing.tried)}"
+        raise PrestaShopError(f"{reason}; no product page to read ({where})")
+
+    def _custom_pages(self) -> list[str]:
+        """The listed pages generic would read: those of the product sitemaps when
+        any sitemap read is one, else every one."""
+        if not self.listing.roots:
+            return []
+        sources = list(dict.fromkeys(self.source_of.get(url, "") for url in self.pages.others))
+        chosen = set(generic._prefer_products(sources))
+        return [url for url in self.pages.others if self.source_of.get(url, "") in chosen]
+
+    async def _read_pages(
+        self, urls: list[str], reason: str, keep: Callable[[str], bool] | None = None
+    ) -> bool:
+        """Read ``urls``' schema.org Product data as generic does; a store whose pages
+        give none fails with ``reason`` first."""
+        self.ctx.no_item_reason = reason
+        if not self.listing.roots:
+            # The homepage stands in for the sitemap: its links were all there was
+            self.listing.complete = self.homepage_read
+        try:
+            return await generic.read_pages(
+                self.ctx,
+                self._emit_page_item,
+                platform="prestashop",
+                source="product_page",
+                keep=keep,
+                product_shape=PRODUCT_SHAPE if keep is not None else None,
+                listing=self.listing,
+                urls=urls,
+                reason_prefix=reason,
             )
-        if (reason := self.listing.no_page_reason(None)) is not None:
-            raise PrestaShopError(reason)
-        return self.listing.complete  # the sitemap listed nothing: empty
+        except generic.GenericError as exc:
+            raise PrestaShopError(str(exc)) from exc
+
+    async def _emit_page_item(self, item: dict[str, Any]) -> None:
+        # Set before the first item is handed off, so it survives the StopStore that
+        # emitting may raise, and never on a fallback that gives nothing
+        self.ctx.products_from = "product pages"
+        await self._emit(item)
 
     async def _read_homepage(self) -> None:
         url = f"{self.ctx.url}/"
@@ -445,6 +527,7 @@ class _Store:
                 if key not in seen:
                     seen.add(key)
                     locs.append(url)
+                    self.source_of[url] = self.listing.source_of.get(loc, "")
         return locs
 
     async def _read_category(self, category: str) -> None:

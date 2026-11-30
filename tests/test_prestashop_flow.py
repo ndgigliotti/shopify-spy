@@ -8,7 +8,9 @@ import pytest
 
 from shopify_spy._fetch import FetchConnectionError
 from shopify_spy._prestashop import (
+    CATEGORY_SHAPE,
     LISTING_HEADERS,
+    PRODUCT_SHAPE,
     choose_sitemaps,
     image_urls,
     is_category_url,
@@ -17,7 +19,7 @@ from shopify_spy._prestashop import (
     read_homepage,
     sort_pages,
 )
-from tests.flow_support import STORE, redirect, requested, scrape
+from tests.flow_support import STORE, product_page, redirect, requested, scrape
 
 JPEG = b"\xff\xd8\xff\xe0fake-jpeg"
 ROBOTS = f"{STORE}/robots.txt"
@@ -522,15 +524,16 @@ def test_robots_txt_disallowing_a_category_skips_it():
     assert result.stores[0].status == "ok"
 
 
-def test_no_category_gives_a_product_is_an_error_naming_the_outcomes():
+def test_no_listing_gives_a_product_and_no_product_page_is_listed_is_an_error():
     pages = {CLOTHES: [listing()], ACCESSORIES: [(403, "")], ART: [html()]}
     _, result, _ = scrape_ps(store(pages), retries=0)
     [s] = result.stores
     assert s.status == "error"
-    assert (
-        "no category listing gave a product: 1 answered JSON with no product, "
-        "1 answered 403, 1 answered without listing JSON"
-    ) in s.errors[0]
+    assert message(s) == (
+        "PrestaShopError: no category listing gave a product: 1 answered JSON with no "
+        "product, 1 answered 403, 1 answered without listing JSON; no product page to "
+        f"read ({INDEX})"
+    )
 
 
 def test_empty_sitemap_is_empty():
@@ -570,3 +573,326 @@ def test_bail_while_reading_sitemaps_says_so():
     [s] = result.stores
     assert s.finish_reason == "bail"
     assert "still reading the sitemaps" in s.errors[0]
+
+
+# --- Fallback to product pages ---
+
+PRODUCT_1 = f"{STORE}/en/clothes/1-product-1.html"
+PRODUCT_2 = f"{STORE}/en/2-product-2.html"
+TEE = f"{STORE}/en/4-tee"
+HAT = f"{STORE}/en/5-hat"
+
+
+def node(name):
+    return {
+        "@type": "Product",
+        "name": name,
+        "offers": {"@type": "Offer", "price": "9.90", "priceCurrency": "EUR"},
+    }
+
+
+def with_product_pages(routes, *urls, spec=None):
+    for url in urls:
+        routes[url] = spec or product_page(node(url.rsplit("/", 1)[-1]))
+    return routes
+
+
+def message(s):
+    """The store's error message, without the traceback."""
+    return s.errors[0].strip().splitlines()[-1].removeprefix("shopify_spy._prestashop.")
+
+
+def assert_from_product_pages(items, s, count):
+    assert len(items) == count
+    assert {(i["platform"], i["source"]) for i in items} == {("prestashop", "product_page")}
+    assert s.status == "ok"
+    assert s.products_from == "product pages"
+    assert s.hint == "products came from product pages, not the category listings"
+
+
+def test_product_urls_without_a_category_read_the_product_pages():
+    routes = with_product_pages(store({}, extra=[PRODUCT_1, PRODUCT_2]), PRODUCT_1, PRODUCT_2)
+    items, result, fetcher = scrape_ps(routes)
+    [s] = result.stores
+    assert_from_product_pages(items, s, 2)
+    assert s.complete is True
+    assert listing_requests(fetcher) == []
+
+
+def test_product_urls_without_a_category_or_product_data_is_an_error():
+    routes = with_product_pages(store({}, extra=[PRODUCT_1]), PRODUCT_1, spec=html())
+    _, result, _ = scrape_ps(routes)
+    [s] = result.stores
+    assert s.status == "error"
+    assert message(s).startswith(
+        f"PrestaShopError: no category page ({CATEGORY_SHAPE}) among 1 pages listed; "
+        "no schema.org Product"
+    )
+    assert s.products_from is None
+
+
+def test_three_categories_without_listing_json_fall_back_before_the_fourth(caplog):
+    caplog.set_level(logging.INFO, logger="shopify_spy")
+    four = {category(i, f"c{i}"): [html()] for i in range(3, 7)}
+    routes = with_product_pages(store(four, extra=[PRODUCT_1]), PRODUCT_1)
+    items, result, fetcher = scrape_ps(routes)
+    [s] = result.stores
+    assert_from_product_pages(items, s, 1)
+    assert fetcher.count(listing_url(category(6, "c6"), 1)) == 0
+    assert any("reading product pages instead" in m for m in prestashop_logs(caplog))
+
+
+def test_an_empty_home_listing_then_three_html_categories_fall_back_after_the_third():
+    pages = {category(2, "home"): [listing()]}
+    pages |= {category(i, f"c{i}"): [html()] for i in range(3, 7)}
+    routes = with_product_pages(store(pages, extra=[PRODUCT_1]), PRODUCT_1)
+    items, result, fetcher = scrape_ps(routes)
+    assert_from_product_pages(items, result.stores[0], 1)
+    assert fetcher.count(listing_url(category(5, "c5"), 1)) == 1
+    assert fetcher.count(listing_url(category(6, "c6"), 1)) == 0
+
+
+def test_two_html_categories_fall_back_after_both():
+    pages = {CLOTHES: [html()], ACCESSORIES: [html()]}
+    routes = with_product_pages(store(pages, extra=[PRODUCT_1]), PRODUCT_1)
+    items, result, fetcher = scrape_ps(routes)
+    assert_from_product_pages(items, result.stores[0], 1)
+    assert len(listing_requests(fetcher)) == 2
+
+
+def test_gone_and_failed_categories_dont_count_toward_falling_back():
+    specs = [html(), html(), (404, ""), html(), (500, ""), html()]
+    pages = {category(i, f"c{i}"): [spec] for i, spec in enumerate(specs, 3)}
+    routes = with_product_pages(store(pages, extra=[PRODUCT_1]), PRODUCT_1)
+    items, result, fetcher = scrape_ps(routes, retries=0)
+    assert_from_product_pages(items, result.stores[0], 1)
+    assert [r.url for r in listing_requests(fetcher)] == [
+        listing_url(category(i, f"c{i}"), 1) for i in range(3, 7)
+    ]
+
+
+def test_fewer_than_three_html_categories_fall_back_after_the_last():
+    specs = [html(), (404, ""), (403, "")]
+    pages = {category(i, f"c{i}"): [spec] for i, spec in enumerate(specs, 3)}
+    routes = with_product_pages(store(pages, extra=[PRODUCT_1]), PRODUCT_1)
+    items, result, fetcher = scrape_ps(routes, retries=0)
+    assert_from_product_pages(items, result.stores[0], 1)
+    assert len(listing_requests(fetcher)) == 3
+
+
+@pytest.mark.parametrize("status", [403, 404, 429, 500])
+def test_every_listing_refused_reads_the_product_pages(status):
+    pages = {CLOTHES: [(status, "")], ACCESSORIES: [(status, "")]}
+    routes = with_product_pages(store(pages, extra=[PRODUCT_1]), PRODUCT_1)
+    items, result, fetcher = scrape_ps(routes, retries=0)
+    assert_from_product_pages(items, result.stores[0], 1)
+    assert len(listing_requests(fetcher)) == 2
+
+
+@pytest.mark.parametrize("status", [403, 404, 429, 500])
+def test_every_listing_and_product_page_refused_is_an_error_led_by_the_listings(status):
+    pages = {CLOTHES: [(status, "")], ACCESSORIES: [(status, "")]}
+    routes = with_product_pages(store(pages, extra=[PRODUCT_1]), PRODUCT_1, spec=(status, ""))
+    _, result, _ = scrape_ps(routes, retries=0)
+    [s] = result.stores
+    assert s.status == "error"
+    assert message(s).startswith(
+        f"PrestaShopError: no category listing gave a product: 2 answered {status}; "
+        "no schema.org Product"
+    )
+    assert s.products_from is None
+    assert s.hint is None
+
+
+def test_an_empty_home_listing_among_refused_ones_is_named_not_empty():
+    pages = {category(2, "home"): [listing()], CLOTHES: [(403, "")], ACCESSORIES: [(403, "")]}
+    routes = with_product_pages(store(pages, extra=[PRODUCT_1]), PRODUCT_1, spec=(403, ""))
+    _, result, _ = scrape_ps(routes, retries=0)
+    [s] = result.stores
+    assert s.status == "error"
+    assert message(s).startswith(
+        "PrestaShopError: no category listing gave a product: 1 answered JSON with no "
+        "product, 2 answered 403; "
+    )
+
+
+def test_robots_txt_disallowing_listings_reads_the_product_pages():
+    robots = f"User-agent: *\nDisallow: /*from-xhr\nSitemap: {INDEX}\n"
+    pages = {CLOTHES: [listing(entry(1))], ACCESSORIES: [listing(entry(2))]}
+    routes = with_product_pages(store(pages, extra=[PRODUCT_1], robots=robots), PRODUCT_1)
+    items, result, fetcher = scrape_ps(routes)
+    assert_from_product_pages(items, result.stores[0], 1)
+    assert listing_requests(fetcher) == []
+
+
+def test_a_category_without_json_after_an_item_reads_no_product_page():
+    pages = {CLOTHES: [listing(entry(1))], ACCESSORIES: [html()]}
+    routes = with_product_pages(store(pages, extra=[PRODUCT_1]), PRODUCT_1)
+    items, result, fetcher = scrape_ps(routes)
+    assert len(items) == 1
+    [s] = result.stores
+    assert s.status == "partial"
+    assert s.products_from is None
+    assert fetcher.count(PRODUCT_1) == 0
+
+
+def test_fallback_product_pages_without_product_data_is_an_error():
+    pages = {CLOTHES: [html()]}
+    routes = with_product_pages(store(pages, extra=[PRODUCT_1]), PRODUCT_1, spec=html())
+    _, result, _ = scrape_ps(routes)
+    [s] = result.stores
+    assert s.status == "error"
+    assert message(s).startswith(
+        "PrestaShopError: no category listing gave a product: 1 answered without "
+        "listing JSON; no schema.org Product JSON-LD or microdata on 1 of 1 product pages"
+    )
+    assert s.products_from is None
+
+
+def test_fallback_without_default_product_urls_reads_the_other_pages():
+    about = f"{STORE}/en/content/1-about"
+    tee = f"{STORE}/en/tee-shirt"
+    routes = store({CLOTHES: [html()]}, extra=[about, tee])
+    routes[about] = html()
+    with_product_pages(routes, tee)
+    items, result, fetcher = scrape_ps(routes)
+    [s] = result.stores
+    assert_from_product_pages(items, s, 1)
+    assert fetcher.count(about) == 1
+    assert s.complete is True  # a page without a Product isn't a missed product
+
+
+def test_fallback_with_no_page_at_all_names_no_product_page():
+    _, result, _ = scrape_ps(store({CLOTHES: [html()], ACCESSORIES: [html()]}))
+    [s] = result.stores
+    assert s.status == "error"
+    assert message(s) == (
+        "PrestaShopError: no category listing gave a product: 2 answered without "
+        f"listing JSON; no product page to read ({INDEX})"
+    )
+
+
+def test_bail_during_the_fallback_reports_the_listing_reason():
+    async def hang(request):
+        await asyncio.sleep(5)
+
+    routes = store({CLOTHES: [html()]}, extra=[PRODUCT_1, PRODUCT_2])
+    routes[PRODUCT_1] = html()
+    routes[PRODUCT_2] = hang
+    _, result, _ = scrape_ps(routes, bail=0.3)
+    [s] = result.stores
+    assert s.finish_reason == "bail"
+    assert s.errors[0].startswith(
+        "no category listing gave a product: 1 answered without listing JSON; no schema.org Product"
+    )
+
+
+def test_fallback_stops_at_max_items_per_store():
+    routes = with_product_pages(
+        store({CLOTHES: [html()]}, extra=[PRODUCT_1, PRODUCT_2]), PRODUCT_1, PRODUCT_2
+    )
+    items, result, _ = scrape_ps(routes, max_items_per_store=1)
+    assert len(items) == 1
+    assert result.stores[0].products_from == "product pages"
+
+
+# --- Homepage path fallback ---
+
+
+def test_without_a_sitemap_html_homepage_categories_read_its_product_links():
+    home = homepage(links=[CLOTHES, ACCESSORIES, PRODUCT_1, "/en/content/1-about"])
+    routes = {HOME: home}
+    add_listings(routes, {CLOTHES: [html()], ACCESSORIES: [html()]})
+    with_product_pages(routes, PRODUCT_1)
+    items, result, fetcher = scrape_ps(routes)
+    assert_from_product_pages(items, result.stores[0], 1)
+    assert f"{STORE}/en/content/1-about" not in requested(fetcher)
+
+
+def test_without_a_sitemap_or_homepage_product_link_the_fallback_is_an_error():
+    routes = {HOME: homepage(links=[CLOTHES])}
+    add_listings(routes, {CLOTHES: [html()]})
+    _, result, fetcher = scrape_ps(routes)
+    [s] = result.stores
+    assert s.status == "error"
+    assert message(s).startswith(
+        "PrestaShopError: no category listing gave a product: 1 answered without listing "
+        f"JSON; no product page to read (no sitemap found at {INDEX}, {STORE}/sitemap.xml"
+    )
+    for path in ("/products.json", "/wp-json/", "/graphql"):
+        assert not [u for u in requested(fetcher) if path in u]
+
+
+def test_without_a_sitemap_homepage_product_links_alone_are_read():
+    routes = with_product_pages({HOME: homepage(links=[PRODUCT_1])}, PRODUCT_1)
+    items, result, fetcher = scrape_ps(routes)
+    assert_from_product_pages(items, result.stores[0], 1)
+    assert listing_requests(fetcher) == []
+
+
+# --- Custom routes ---
+
+
+def test_slug_id_routes_read_the_listed_pages():
+    pages = [f"{STORE}/cochecitos-180", f"{STORE}/carrito-x-1234.html"]
+    routes = store({}, extra=pages)
+    routes[pages[0]] = html()
+    with_product_pages(routes, pages[1])
+    items, result, fetcher = scrape_ps(routes)
+    [s] = result.stores
+    assert_from_product_pages(items, s, 1)
+    assert listing_requests(fetcher) == []
+
+
+def test_nested_id_less_routes_read_the_listed_pages():
+    page = f"{STORE}/en/eyeglasses/all-eyeglass-frames/burberry-be2430.html"
+    routes = with_product_pages(store({}, extra=[page]), page)
+    items, result, fetcher = scrape_ps(routes)
+    assert_from_product_pages(items, result.stores[0], 1)
+    assert listing_requests(fetcher) == []
+
+
+def custom_route_store():
+    """An index naming a product sitemap and a category sitemap, with custom routes."""
+    index = f"{STORE}/sitemap.xml"
+    products_map = f"{STORE}/sitemap_products_1.xml"
+    categories_map = f"{STORE}/sitemap_categories_1.xml"
+    shirts, coats = f"{STORE}/shirts-12", f"{STORE}/coats-13"
+    tee, parka = f"{STORE}/tee-shirt-1234.html", f"{STORE}/parka-99.html"
+    routes = {
+        ROBOTS: (200, f"User-agent: *\nSitemap: {index}\n"),
+        index: cdata_index(products_map, categories_map),
+        products_map: cdata_urlset(tee, parka),
+        categories_map: cdata_urlset(shirts, coats),
+        HOME: homepage(),
+        shirts: html(),
+        coats: html(),
+    }
+    return with_product_pages(routes, tee, parka), [tee, parka], [shirts, coats]
+
+
+def test_custom_routes_read_the_product_sitemap_like_generic():
+    routes, products_, categories = custom_route_store()
+    items, result, fetcher = scrape_ps(routes)
+    assert_from_product_pages(items, result.stores[0], 2)
+    for url in categories:
+        assert fetcher.count(url) == 0
+    _, _, generic_fetcher = scrape(custom_route_store()[0], platform="generic")
+
+    def pages(f):
+        return [u for u in requested(f) if not u.endswith(".xml") and u != HOME]
+
+    assert pages(fetcher) == pages(generic_fetcher) == products_
+
+
+def test_other_pages_without_product_data_name_both_shapes():
+    about = f"{STORE}/en/content/1-about"
+    routes = store({}, extra=[about])
+    routes[about] = html()
+    _, result, _ = scrape_ps(routes)
+    [s] = result.stores
+    assert s.status == "error"
+    assert message(s).startswith(
+        f"PrestaShopError: no category or product page ({CATEGORY_SHAPE} or "
+        f"{PRODUCT_SHAPE}) among 1 pages listed; no schema.org Product"
+    )
