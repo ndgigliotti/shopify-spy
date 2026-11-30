@@ -647,6 +647,20 @@ def test_every_page_disallowed_by_robots_is_an_error():
     assert_fast_exit(s)
 
 
+def test_redirect_to_a_disallowed_page_counts_as_robots():
+    locs = [url(i) for i in range(3)]
+    routes = {
+        ROBOTS: (200, "User-agent: *\nDisallow: /search\n"),
+        SITEMAP: urlset(*locs),
+        **{loc: redirect(f"{STORE}/search?q={i}") for i, loc in enumerate(locs)},
+    }
+    _, result, _ = scrape_ld(routes)
+    [s] = result.stores
+    assert s.status == "error"
+    assert "3 disallowed by robots.txt" in s.errors[0]
+    assert "redirected to a page already fetched" not in s.errors[0]
+
+
 def test_no_on_site_page_is_empty():
     routes = {SITEMAP: urlset("https://elsewhere.test/a", "https://elsewhere.test/b")}
     _, result, fetcher = scrape_ld(routes)

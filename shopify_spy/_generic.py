@@ -33,7 +33,15 @@ from shopify_spy import _magento as magento
 from shopify_spy import _sitemap as sitemap
 from shopify_spy._fetch import Response
 from shopify_spy._frontier import LINKS_PER_PAGE, Entry, Frontier, extract_links, shape, trim_query
-from shopify_spy._session import FALLBACK, STORE, Emit, RequestFailed, RequestKind, StoreContext
+from shopify_spy._session import (
+    FALLBACK,
+    STORE,
+    Emit,
+    RequestFailed,
+    RequestKind,
+    StoreContext,
+    StoreStats,
+)
 from shopify_spy._utils import canonicalize_url, hostname
 from shopify_spy._woocommerce import FETCH_CONCURRENCY, GONE, _site, moved_away
 
@@ -657,22 +665,29 @@ class _Pages:
         if session.already_requested(url):
             self._no_item(entry, "skipped", counted=False)
             return None
+        # The request's own counts tell a robots.txt block on a redirect hop from a
+        # redirect to a page already fetched; an uncounted kind (the homepage) has none
+        stats = StoreStats() if kind.counted else None
         try:
-            response = await session.get(url, kind=kind)
+            response = await session.get(url, kind=kind, stats=stats)
         except RequestFailed as exc:
             logger.info("Request failed: %s", exc)
             self.fetched += 1
             self._no_item(entry, "failed", counted=True)
             return None
+        finally:
+            if stats is not None:
+                session.stats.add(stats)
         if response is None:
-            if not await session.robots_allows(url, kind):
-                self._no_item(entry, "robots", counted=False)
+            if stats is not None:
+                robots, requested = stats.robots_disallowed > 0, stats.responses > 0
             else:
-                # A redirect to a page already fetched, which cost a request; not
-                # counted toward the shape, as a variant's redirect to its product
-                # page says nothing against the shape
-                self.fetched += 1
-                self._no_item(entry, "skipped", counted=True)
+                robots = not await session.robots_allows(url, kind)
+                requested = not robots
+            # A redirect to a page already fetched isn't counted toward the shape:
+            # a variant's redirect to its product page says nothing against it
+            self.fetched += requested
+            self._no_item(entry, "robots" if robots else "skipped", counted=requested)
             return None
         self.fetched += 1
         return response
