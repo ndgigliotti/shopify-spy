@@ -14,7 +14,7 @@ from shopify_spy._export import ItemWriter, format_for, write_items
 from shopify_spy._flatten import COLUMNS, DATE_COLUMNS, ID_COLUMNS, NUMBER_COLUMNS
 from shopify_spy._summary import summarize
 
-from .test_export import SHOPIFY_PRODUCT, SQUARESPACE_PRODUCT, WOO_PRODUCT
+from .test_export import PRESTASHOP_PRODUCT, SHOPIFY_PRODUCT, SQUARESPACE_PRODUCT, WOO_PRODUCT
 
 
 def read_sheets(path):
@@ -341,6 +341,19 @@ def test_gtin_and_mpn_stay_text(tmp_path):
     write_items([GENERIC_PRODUCT | {"gtin13": "0012345678905", "mpn": 12345}], path)
     (row,) = read_rows(path)
     assert (row["gtin"], row["mpn"]) == ("0012345678905", "12345")
+
+
+def test_prestashop_rows_have_typed_cells(tmp_path):
+    path = tmp_path / "out.xlsx"
+    assert write_items([PRESTASHOP_PRODUCT], path) == 1
+    first, second = read_rows(path)
+    assert (first["platform"], first["source"]) == ("prestashop", "category_listing")
+    # IDs stay text
+    assert (first["id"], first["variant_id"], second["variant_id"]) == ("21", "7", "8")
+    for row in (first, second):
+        assert (row["price"], row["compare_at_price"]) == (19.12, 23.9)
+        assert (row["min_price"], row["max_price"], row["variant_count"]) == (19.12, 19.12, 2)
+        assert (row["on_sale"], row["available"]) == (True, None)
 
 
 def test_squarespace_rows_have_typed_cells(tmp_path):

@@ -14,8 +14,11 @@ GraphQL ``edges``/``node`` connections read through. Generic products get a row 
 ``hasVariant`` Product, else per offer in a list of offers, else one row; Squarespace
 items read from product pages are generic products. Squarespace ``?format=json``
 products get a row per ``structuredContent.variants`` entry, or one row priced from
-``structuredContent`` when there are none (a digital product). JSONL, JSON and XML keep
-each platform's native item shape.
+``structuredContent`` when there are none (a digital product). PrestaShop category
+listing products get a row per ``main_variants`` entry, each with the product's price
+(the listing gives variants none of their own), else one row; PrestaShop items read
+from product pages are generic products. JSONL, JSON and XML keep each platform's
+native item shape.
 """
 
 from __future__ import annotations
@@ -30,15 +33,18 @@ from html.parser import HTMLParser
 from typing import Any
 
 from shopify_spy import _jsonld as jsonld
+from shopify_spy import _prestashop as prestashop
 from shopify_spy import _squarespace as squarespace
 from shopify_spy._bigcommerce import image_list, nodes
 from shopify_spy._magento import _dig, gallery_urls
 from shopify_spy._summary import (
+    _decimal,
     bigcommerce_price,
     html_url,
     is_bigcommerce,
     is_generic,
     is_magento,
+    is_prestashop,
     is_squarespace,
     magento_price,
     shopify_price_range,
@@ -130,6 +136,8 @@ def _builder(item: dict[str, Any]) -> Callable[[dict[str, Any]], list[dict[str, 
         return _magento
     if is_squarespace(item):
         return _squarespace
+    if is_prestashop(item):
+        return _prestashop
     if is_generic(item):
         return _generic
     # Before WooCommerce: both have a prices dict
@@ -141,8 +149,8 @@ def _builder(item: dict[str, Any]) -> Callable[[dict[str, Any]], list[dict[str, 
 
 
 def item_platform(item: dict[str, Any]) -> str | None:
-    """``"shopify"``, ``"woocommerce"``, ``"magento"``, ``"bigcommerce"``, ``"generic"``
-    or ``"squarespace"``; None when it isn't a scraped item."""
+    """``"shopify"``, ``"woocommerce"``, ``"magento"``, ``"bigcommerce"``, ``"generic"``,
+    ``"squarespace"`` or ``"prestashop"``; None when it isn't a scraped item."""
     builder = _builder(item)
     if builder is _generic:
         return item["platform"]
@@ -587,6 +595,47 @@ def _squarespace_available(variant: dict[str, Any]) -> bool | None:
     return quantity > 0
 
 
+def _prestashop(item: dict[str, Any]) -> list[dict[str, Any]]:
+    summary = summarize(item)
+    variants = dicts(item.get("main_variants"))
+    cover = prestashop.image_urls({"cover": item.get("cover")})
+    regular_price = _decimal(item.get("regular_price_amount"))
+    discounted = item.get("has_discount") is True and _below(summary.min_price, regular_price)
+    product = {
+        "platform": "prestashop",
+        "kind": "product",
+        "store": item.get("store"),
+        "id": summary.id,
+        "handle": item.get("link_rewrite"),
+        "title": summary.title,
+        "vendor": item.get("manufacturer_name"),
+        "categories": item.get("category_name"),
+        "short_description": _text(item.get("description_short")),
+        "html_url": item.get("html_url"),
+        "image_url": cover[0] if cover else None,
+        "currency": summary.currency,
+        "min_price": summary.min_price,
+        "max_price": summary.max_price,
+        "on_sale": has_discount
+        if isinstance(has_discount := item.get("has_discount"), bool)
+        else None,
+        "variant_count": len(variants),
+        "sku": item.get("reference"),
+        "price": summary.min_price,
+        "compare_at_price": regular_price if discounted else None,
+        "source": item.get("source"),
+    } | _image_paths(item)
+    return [
+        product
+        | {
+            "variant_id": v.get("id_product_attribute"),
+            "variant_title": v.get("name"),
+            "option1": v.get("name"),
+        }
+        for v in variants
+    ] or [product]
+
+
 def _epoch_ms(value: Any) -> str | None:
     """Epoch milliseconds as ISO 8601 UTC, to the second; None for anything else."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -732,6 +781,7 @@ _PLATFORMS: dict[Callable[[dict[str, Any]], list[dict[str, Any]]], str] = {
     _bigcommerce: "bigcommerce",
     _generic: "generic",
     _squarespace: "squarespace",
+    _prestashop: "prestashop",
 }
 
 

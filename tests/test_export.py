@@ -1636,6 +1636,140 @@ def test_item_platform_names_squarespace():
     assert item_platform({"platform": "squarespace", "structuredContent": None}) is None
 
 
+PRESTASHOP_PRODUCT = {
+    "id_product": 21,
+    "name": "Hummingbird T-shirt",
+    "link_rewrite": "hummingbird-t-shirt",
+    "reference": "demo_1",
+    "url": "https://ps.test/en/men/21-hummingbird-t-shirt.html",
+    "canonical_url": "https://ps.test/en/men/21-hummingbird-t-shirt.html",
+    "price_amount": 19.12,
+    "regular_price_amount": 23.9,
+    "has_discount": True,
+    "category_name": "Men",
+    "manufacturer_name": "Studio Design",
+    "description_short": "<p>Regular fit, <b>round</b> neckline.</p>",
+    "cover": {
+        "bySize": {
+            "small_default": {"url": "https://ps.test/21-small.jpg", "width": 98},
+            "large_default": {"url": "https://ps.test/21-large.jpg", "width": 800},
+            "home_default": {"url": "https://ps.test/21-home.jpg", "width": 250},
+        },
+        "large": {"url": "https://ps.test/21-large.jpg"},
+    },
+    "main_variants": [
+        {"id_product_attribute": 7, "name": "White", "type": "color"},
+        {"id_product_attribute": 8, "name": "Black", "type": "color"},
+    ],
+    "store": "ps.test",
+    "platform": "prestashop",
+    "html_url": "https://ps.test/en/men/21-hummingbird-t-shirt.html",
+    "image_urls": [],
+    "currency": "EUR",
+    "source": "category_listing",
+}
+
+
+def test_csv_prestashop_listing_rows(tmp_path):
+    path = tmp_path / "out.csv"
+    write_items([PRESTASHOP_PRODUCT], path)
+    first, second = read_csv(path)
+    for row in (first, second):
+        assert (row["platform"], row["kind"], row["source"]) == (
+            "prestashop",
+            "product",
+            "category_listing",
+        )
+        assert (row["store"], row["html_url"]) == (
+            "ps.test",
+            "https://ps.test/en/men/21-hummingbird-t-shirt.html",
+        )
+        assert (row["id"], row["handle"], row["title"], row["sku"]) == (
+            "21",
+            "hummingbird-t-shirt",
+            "Hummingbird T-shirt",
+            "demo_1",
+        )
+        assert (row["vendor"], row["categories"]) == ("Studio Design", "Men")
+        assert row["short_description"] == "Regular fit, round neckline."
+        assert row["image_url"] == "https://ps.test/21-large.jpg"
+        assert (row["currency"], row["min_price"], row["max_price"]) == ("EUR", "19.12", "19.12")
+        # Variants carry the product's price; the listing gives them none of their own
+        assert (row["price"], row["compare_at_price"], row["on_sale"]) == ("19.12", "23.9", "true")
+        assert (row["variant_count"], row["available"]) == ("2", "")
+    assert [(r["variant_id"], r["variant_title"], r["option1"]) for r in (first, second)] == [
+        ("7", "White", "White"),
+        ("8", "Black", "Black"),
+    ]
+
+
+def test_csv_prestashop_product_without_variants_gets_one_row(tmp_path):
+    path = tmp_path / "out.csv"
+    write_items([PRESTASHOP_PRODUCT | {"main_variants": []}], path)
+    (row,) = read_csv(path)
+    assert (row["variant_count"], row["variant_id"], row["price"]) == ("0", "", "19.12")
+
+
+@pytest.mark.parametrize(
+    "discount",
+    [
+        {"has_discount": False},
+        # A regular price at or below the price isn't a discount, whatever has_discount says
+        {"regular_price_amount": 19.12},
+        {"regular_price_amount": 10},
+    ],
+)
+def test_csv_prestashop_compare_at_price_needs_a_discount(tmp_path, discount):
+    path = tmp_path / "out.csv"
+    write_items([PRESTASHOP_PRODUCT | discount], path)
+    assert {r["compare_at_price"] for r in read_csv(path)} == {""}
+
+
+def test_csv_prestashop_product_without_an_id_is_still_a_prestashop_row(tmp_path):
+    item = {k: v for k, v in PRESTASHOP_PRODUCT.items() if k != "id_product"}
+    path = tmp_path / "out.csv"
+    write_items([item], path)
+    rows = read_csv(path)
+    assert {(r["platform"], r["id"], r["price"]) for r in rows} == {("prestashop", "", "19.12")}
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [
+        {"price_amount": None, "regular_price_amount": "abc"},
+        {"price_amount": "NaN", "regular_price_amount": 5},
+        {"cover": "cover.jpg", "main_variants": "many"},
+        {"cover": {"bySize": {"x": None, "y": {"url": 5}}}, "main_variants": [None, 3, {}]},
+        {"description_short": None, "has_discount": "yes", "name": None},
+    ],
+)
+def test_csv_prestashop_odd_entries_never_raise(tmp_path, odd):
+    path = tmp_path / "out.csv"
+    write_items([PRESTASHOP_PRODUCT | odd], path)
+    rows = read_csv(path)
+    assert rows
+    assert {r["platform"] for r in rows} == {"prestashop"}
+
+
+def test_csv_prestashop_product_page_item_is_a_generic_row(tmp_path):
+    page_item = GENERIC_PRODUCT | {"platform": "prestashop", "source": "product_page"}
+    path = tmp_path / "out.csv"
+    write_items([GENERIC_PRODUCT, page_item], path)
+    generic_row, page_row = read_csv(path)
+    assert (page_row["platform"], page_row["source"]) == ("prestashop", "product_page")
+    unchanged = set(COLUMNS) - {"platform", "source", "image_paths"}
+    assert {c: page_row[c] for c in unchanged} == {c: generic_row[c] for c in unchanged}
+
+
+def test_item_platform_names_prestashop():
+    from shopify_spy._flatten import item_platform
+
+    page_item = GENERIC_PRODUCT | {"platform": "prestashop", "source": "product_page"}
+    assert item_platform(PRESTASHOP_PRODUCT) == "prestashop"
+    assert item_platform(page_item) == "prestashop"
+    assert item_platform({"platform": "prestashop", "source": "category_listing"}) == "prestashop"
+
+
 def test_csv_append_with_fields_in_another_order_keeps_the_header_order(tmp_path):
     path = tmp_path / "out.csv"
     write_items([{"sku": "S1", "title": "T1"}], path)
