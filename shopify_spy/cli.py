@@ -52,10 +52,10 @@ from shopify_spy._fetch import (
 from shopify_spy._flatten import default_columns
 from shopify_spy._results import (
     _PLATFORM_NAMES,
-    NOT_DETECTED_HINT,
     RunResult,
     StoreResult,
     StoreStatus,
+    detection_hint,
 )
 from shopify_spy._utils import (
     blank_to_none,
@@ -1339,11 +1339,11 @@ def summary_hints(stores: list[StoreResult], config: Config) -> list[str]:
     store's own hint.
 
     A store with its own hint is left out of the status hints, so that a proxy that
-    failed, for one, isn't also blamed on the network or a certificate. The
-    no-platform-detected note names no cause, so its store keeps the status's advice.
+    failed, for one, isn't also blamed on the network or a certificate. A detection
+    hint names no fix for the cause, so its store keeps the status's advice.
     """
     store_hints = _store_hints(stores)
-    stores = [s for s in stores if s.hint in (None, NOT_DETECTED_HINT)]
+    stores = [s for s in stores if s.hint in (None, detection_hint(s))]
     present = {s.status for s in stores}
     hints = [hint(stores, config) for status, hint in _STATUS_HINTS.items() if status in present]
     return hints + store_hints

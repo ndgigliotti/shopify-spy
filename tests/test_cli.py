@@ -1700,7 +1700,10 @@ def test_auto_multi_store_summary_names_each_platform(cli):
 
 def test_auto_unmarked_store_blocked_by_robots_keeps_the_status_hint(cli):
     disallow = "".join(f"Disallow: {path}\n" for path in SITEMAP_PATHS)
-    routes = {"https://store.com/robots.txt": (200, f"User-agent: *\n{disallow}")}
+    routes = {
+        "https://store.com/robots.txt": (200, f"User-agent: *\n{disallow}"),
+        "https://store.com/": (200, "<html></html>"),
+    }
     run = cli(routes, "--platform", "auto", "store.com")
 
     assert run.exit_code == 1
@@ -1724,14 +1727,18 @@ def test_auto_unmarked_store_not_found_keeps_the_platform_hint(cli):
     assert run.status()["urls"][0]["code"] == "not_found"
 
 
-def test_auto_failed_detection_has_no_detection_note(cli):
+def test_auto_failed_detection_gets_the_detection_hint(cli):
     routes = merge(forbidden("store.com"), {"https://store.com/": (403, "")})
     run = cli(routes, "--platform", "auto", "store.com")
 
     assert run.exit_code == 1
     assert "no platform detected" not in run.stdout
+    # The status's own advice stays beside the detection hint
+    assert "actively blocking" in run.stdout
+    assert "store.com: platform detection reached no verdict (" in run.stdout
     [entry] = run.status()["urls"]
     assert (entry["platform"], entry["detection"]) == ("auto", "failed")
+    assert entry["hint"].startswith("platform detection reached no verdict (")
 
 
 @pytest.mark.parametrize("flag", ["--collections", "--no-products"])

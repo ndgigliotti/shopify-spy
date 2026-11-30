@@ -798,6 +798,82 @@ def test_rate_limited_probe_held_up_until_bail_is_rate_limited():
     assert s.rate_limited_requests == 1
 
 
+# --- What detection says without a verdict ---
+
+SKIP = "; name the store's platform to skip detection"
+
+
+def test_bail_during_the_probes_names_where_detection_stalled():
+    # katieloxton.com's shape when a probe, not a robots.txt delay, uses up the bail
+    routes = {HOME: html("<body></body>"), STORE_CONFIG: hang()}
+    _, result, _ = auto(routes, bail=0.4)
+    [s] = result.stores
+    assert (s.status, s.platform, s.detection) == ("timed_out", "auto", "failed")
+    assert s.detection_note == (
+        "the homepage had no platform markers; the WooCommerce probe confirmed nothing; "
+        "cut short waiting on the Magento probe"
+    )
+    assert s.hint == f"platform detection didn't finish within bail ({s.detection_note}){SKIP}"
+
+
+def test_refused_homepage_and_products_json_say_so():
+    _, result, _ = auto({bulk_url(1): (403, ""), HOME: (403, "")}, retries=0)
+    [s] = result.stores
+    assert (s.status, s.detection) == ("forbidden", "failed")
+    assert s.detection_note == "/products.json was refused (403); the homepage was refused (403)"
+    assert s.hint == f"platform detection reached no verdict ({s.detection_note}){SKIP}"
+
+
+def test_challenged_homepage_with_refused_probes_says_so():
+    routes = {
+        HOME: (403, "<title>Just a moment...</title>", {"cf-mitigated": "challenge"}),
+        STORE_API_PROBE: (403, ""),
+        STORE_CONFIG: (403, ""),
+    }
+    _, result, _ = auto(routes, retries=0)
+    [s] = result.stores
+    assert (s.status, s.detection) == ("forbidden", "failed")
+    assert s.detection_note == (
+        "the homepage answered a bot challenge (403); "
+        "the WooCommerce and Magento probes were refused (403)"
+    )
+
+
+def test_generic_verdict_after_refused_probes_is_noted():
+    routes = {HOME: html("<body></body>"), STORE_API_PROBE: (403, ""), STORE_CONFIG: (503, "")}
+    _, result, _ = auto(routes, retries=0)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status) == ("generic", "not_detected", "not_found")
+    assert s.detection_note == (
+        "the homepage had no platform markers; the WooCommerce probe was refused (403); "
+        "the Magento probe answered 503"
+    )
+    assert s.hint == (
+        f"no platform detected; read as a generic store ({s.detection_note}); "
+        "name its platform if you know it"
+    )
+
+
+def test_generic_verdict_after_a_slow_homepage_is_noted():
+    _, result, _ = auto({HOME: hang()}, bail=1)
+    [s] = result.stores
+    assert (s.platform, s.detection) == ("generic", "not_detected")
+    assert s.detection_note.startswith("the homepage didn't answer within 0.5s")
+
+
+def test_generic_verdict_after_answered_probes_has_no_note():
+    _, result, _ = auto({HOME: html("<body></body>")})
+    [s] = result.stores
+    assert (s.platform, s.detection) == ("generic", "not_detected")
+    assert s.detection_note is None
+    assert s.hint == "no platform detected; read as a generic store"
+
+
+def test_detected_store_has_no_note():
+    _, result, _ = auto(woo_store())
+    assert store_of((None, result)).detection_note is None
+
+
 # --- Stopped, cancelled or broken detection ---
 
 

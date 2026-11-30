@@ -168,6 +168,7 @@ class StoreState:
             store=urllib.parse.urlsplit(self.url).netloc,
             platform=platform,
             detection=detection,
+            detection_note=self.ctx.detection_note if self.ctx else None,
             items=self.items,
             status=status,
             # A store that failed, even one whose adapter said nothing was missed,

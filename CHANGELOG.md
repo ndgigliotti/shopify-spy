@@ -23,6 +23,11 @@
   given. The status file has each store's `platform` and `detection`, and the
   end-of-run summary names each detected platform or says that none was
   detected ([#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
+- `StoreResult.detection_note`: what detection saw when it reached no verdict or
+  was cut short by `bail` (say, a homepage without markers and a probe that never
+  answered), or when it read a store as generic after a refused or unanswered
+  request. The store's hint carries it and suggests naming the platform
+  ([#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
 
 ### Changed
 

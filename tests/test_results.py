@@ -89,9 +89,8 @@ def _auto_result(status, items=0, detection="not_detected", **kwargs):
         items=items,
         status=status,
         complete=True,
-        finish_reason="finished",
         detection=detection,
-        **kwargs,
+        **{"finish_reason": "finished", **kwargs},
     )
 
 
@@ -107,9 +106,39 @@ def test_no_not_detected_hint_once_a_generic_store_has_items():
     assert _auto_result(StoreStatus.ok, items=3).hint is None
 
 
-@pytest.mark.parametrize("detection", [None, "detected", "failed"])
-def test_not_detected_hint_only_when_read_as_generic(detection):
+@pytest.mark.parametrize("detection", [None, "detected"])
+def test_no_detection_hint_without_a_doubtful_or_missing_verdict(detection):
     assert _auto_result(StoreStatus.not_found, detection=detection).hint is None
+
+
+def test_not_detected_hint_names_what_detection_couldnt_check():
+    note = "the homepage had no platform markers; the WooCommerce probe was refused (403)"
+    result = _auto_result(StoreStatus.robots_blocked, detection_note=note)
+    assert result.hint == f"{NOT_DETECTED_HINT} ({note}); name its platform if you know it"
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "lead"),
+    [
+        ("finished", "platform detection reached no verdict"),
+        ("error", "platform detection reached no verdict"),
+        ("bail", "platform detection didn't finish within bail"),
+        ("shutdown", None),
+        ("closed", None),
+    ],
+)
+def test_failed_detection_hint(finish_reason, lead):
+    note = "the homepage was refused (403)"
+    result = _auto_result(
+        StoreStatus.forbidden,
+        detection="failed",
+        detection_note=note,
+        finish_reason=finish_reason,
+    )
+    if lead is None:
+        assert result.hint is None
+    else:
+        assert result.hint == f"{lead} ({note}); name the store's platform to skip detection"
 
 
 def test_proxy_hint_wins_over_not_detected_hint():

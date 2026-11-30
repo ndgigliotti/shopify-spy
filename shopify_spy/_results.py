@@ -117,6 +117,10 @@ class StoreResult:
     # (no verdict: detection was refused, failed or stopped, and the status says why);
     # None when the platform was given
     detection: str | None = None
+    # With "failed", what detection saw before it ended without a verdict, such as "the
+    # homepage had no platform markers; the WooCommerce probe was refused (403)"; with
+    # "not_detected", what it couldn't check (a refused or unanswered request), else None
+    detection_note: str | None = None
 
     @property
     def failed(self) -> bool:
@@ -143,10 +147,24 @@ class StoreResult:
                 f"products came from {self.products_from}; "
                 "the store's own /products.json was not found"
             )
-        # A generic store that worked needs no note; one that didn't may not be generic
-        if self.detection == "not_detected" and (self.failed or self.items == 0):
-            return NOT_DETECTED_HINT
-        return None
+        return detection_hint(self)
+
+
+def detection_hint(store: StoreResult) -> str | None:
+    """The hint about the store's platform detection: none once a generic store has
+    items, or after a shutdown, which isn't the store's doing."""
+    note = f" ({store.detection_note})" if store.detection_note else ""
+    if store.detection == "failed" and store.finish_reason not in ("shutdown", "closed"):
+        if store.finish_reason == "bail":
+            lead = "platform detection didn't finish within bail"
+        else:
+            lead = "platform detection reached no verdict"
+        return f"{lead}{note}; name the store's platform to skip detection"
+    if store.detection == "not_detected" and (store.failed or store.items == 0):
+        if note:
+            return f"{NOT_DETECTED_HINT}{note}; name its platform if you know it"
+        return NOT_DETECTED_HINT
+    return None
 
 
 @dataclass(frozen=True)

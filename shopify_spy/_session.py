@@ -379,6 +379,8 @@ class StoreContext:
     # With platform "auto": "detected", "not_detected" (read as generic) or "failed"
     # (no verdict); None when the platform was given
     detection: str | None = None
+    # What left detection without a verdict, or made its generic one doubtful
+    detection_note: str | None = None
     platform: str | None = None  # the adapter that ran, set by the runner
     # Detection responses an adapter can reuse, with their request's counts
     _prefetched: dict[str, tuple[Response, StoreStats]] = field(

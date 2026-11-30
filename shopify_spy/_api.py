@@ -484,7 +484,10 @@ _SCRAPE_DOC = """
             detected is read as "generic". ``StoreResult.platform`` is the adapter
             that ran (``"auto"`` when detection failed) and
             ``StoreResult.detection`` is "detected", "not_detected" (read as
-            generic), "failed" or None (platform given). A homepage that is blocked
+            generic), "failed" or None (platform given); ``detection_note`` says
+            what detection saw when it reached no verdict or was cut short, or
+            read the store as generic after a refused or unanswered request, and
+            the store's ``hint`` carries it. A homepage that is blocked
             by robots.txt, refused (403), rate limited or times out gives the store
             its usual status, and so does a ``/products.json`` request that failed
             the same way; a ``/products.json`` refusal alone only moves detection

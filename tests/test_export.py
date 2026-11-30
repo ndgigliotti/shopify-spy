@@ -423,7 +423,11 @@ def test_status_file(tmp_path):
     [
         ("woocommerce", "detected", None),
         ("generic", "not_detected", "no platform detected; read as a generic store"),
-        ("auto", "failed", None),
+        (
+            "auto",
+            "failed",
+            "platform detection reached no verdict; name the store's platform to skip detection",
+        ),
     ],
 )
 def test_status_file_records_platform_and_detection(tmp_path, platform, detection, hint):

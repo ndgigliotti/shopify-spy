@@ -73,6 +73,11 @@ WEAK_SHOPIFY = re.compile(r"cdn\.shopify\.com", re.I)
 
 # Statuses that refuse rather than answer, with any 5xx
 _REFUSALS = frozenset({403, 407, 429})
+# The platforms with an endpoint probe (step 3), by name; Shopify's was step 1, and
+# BigCommerce and Squarespace have markers only
+_PROBED = {"woocommerce": "WooCommerce", "magento": "Magento"}
+_NO_RESPONSE = "no response"
+_NOT_CONFIRMED = "not confirmed"
 
 
 def markers(text: str) -> list[str]:
@@ -91,6 +96,18 @@ def _refused(response: Response | None) -> bool:
     return response is None or response.status in _REFUSALS or response.status >= 500
 
 
+def _outcome(response: Response | None) -> str | None:
+    """What a request that settles nothing got, for ``StoreContext.detection_note``,
+    or None for an answer."""
+    if response is None:
+        return "was disallowed by robots.txt"
+    if response.status in _REFUSALS:
+        return f"was refused ({response.status})"
+    if response.status >= 500:
+        return f"answered {response.status}"
+    return None
+
+
 class _Detection:
     """One store's detection; ``run()`` returns the platform, or None if it failed."""
 
@@ -106,6 +123,15 @@ class _Detection:
         # 200 challenge page's don't: alone they would make the store "empty")
         self.homepage_failed = False
         self.identity_before = ctx.session.identity
+        # What detection saw that left it without a verdict, for the note
+        self.facts: list[str] = []
+        self.inconclusive = False  # a request was refused, failed or ran out of time
+        self.waiting_on: str | None = None  # the request in flight, for the note
+        self.probed: dict[str, list[str]] = {}  # probe names by outcome, until noted
+
+    def note(self, fact: str, *, inconclusive: bool = True) -> None:
+        self.facts.append(fact)
+        self.inconclusive = self.inconclusive or inconclusive
 
     def found(self, platform: str, source: str) -> str:
         self.ctx.detection = "detected"
@@ -114,12 +140,16 @@ class _Detection:
 
     def not_detected(self) -> str:
         self.ctx.detection = "not_detected"
+        # A generic verdict needs no note when every request answered
+        if self.inconclusive:
+            self.ctx.detection_note = "; ".join(self.facts)
         logger.info("No platform detected for %s; reading it as generic", self.ctx.url)
         return GENERIC
 
     def failed(self, why: str) -> None:
         """End detection without a verdict; ``ctx.detection`` stays "failed"."""
         logger.info("Couldn't detect the platform of %s: %s", self.ctx.url, why)
+        self.ctx.detection_note = "; ".join(self.facts) or None
         self.session.stats.add(self.homepage_stats)
         if not self.homepage_failed:
             self.session.stats.add(self.products_stats)
@@ -137,11 +167,16 @@ class _Detection:
         else:  # the collections-only adapter never pages products
             url = f"{ctx.url}/products.json?limit=1"
         self.in_flight = self.products_stats
+        self.waiting_on = "/products.json"
         try:
             response = await self.session.get(url, kind=DETECT_PRODUCTS, stats=self.products_stats)
         except RequestFailed as exc:
             logger.info("Detection: %s failed: %s", url, exc)
+            self.note("/products.json got no response")
             response = None
+        else:
+            if (outcome := _outcome(response)) is not None:
+                self.note(f"/products.json {outcome}")
         self.in_flight = None
         self.answered = not _refused(response)
         if response is None:
@@ -162,9 +197,16 @@ class _Detection:
         if why is not None:
             return await self.no_homepage(why)
         if response is None:  # robots.txt disallows it
+            self.note("the homepage was disallowed by robots.txt")
             return await self.refused_homepage(f"{url} skipped")
         self.homepage_failed = not response.ok
         status = response.status
+        if is_challenge(response):
+            self.note(f"the homepage answered a bot challenge ({status})")
+        elif (outcome := _outcome(response)) is not None:
+            self.note(f"the homepage {outcome}")
+        elif not response.ok:
+            self.note(f"the homepage answered {status}")
         # Before the statuses that end detection: a challenge page may come as a 429 or 503
         if status == 403 or is_challenge(response):
             if response.ok:
@@ -178,7 +220,10 @@ class _Detection:
         if _refused(response):
             return self.failed(f"{url} returned {status}")
         self.ctx.prefetch(url, response, self.homepage_stats)
-        return await self.read_markers(markers(response.text) if response.ok else [])
+        found = markers(response.text) if response.ok else []
+        if response.ok and not found:
+            self.note("the homepage had no platform markers", inconclusive=False)
+        return await self.read_markers(found)
 
     async def fetch_homepage(self, url: str) -> tuple[Response | None, str | None]:
         """The homepage's response, or why there is none when it failed or ran past
@@ -204,6 +249,7 @@ class _Detection:
                 deadline.reschedule(loop.time())
 
         self.in_flight = self.homepage_stats
+        self.waiting_on = "the homepage"
         try:
             async with deadline:
                 if cap is not None:
@@ -219,8 +265,10 @@ class _Detection:
             if not deadline.expired():
                 raise
             response, why = None, f"no answer from {url} within {budget:.1f}s"
+            self.note(f"the homepage didn't answer within {budget:.1f}s (half the bail time)")
         except RequestFailed as exc:
             response, why = None, f"{url} failed: {exc}"
+            self.note("the homepage got no response")
         else:
             why = None
         # Not in a finally: a cancellation leaves it set, for detect() to join
@@ -267,29 +315,50 @@ class _Detection:
     async def probe(self, candidates: tuple[str, ...] | list[str]) -> str | None:
         """Step 3: the first candidate an endpoint confirms, else None."""
         for platform in candidates:
-            if await self.confirms(platform):
+            if platform not in _PROBED:
+                continue
+            outcome = await self.confirms(platform)
+            if outcome is None:
+                self.probed.clear()
                 return self.found(platform, "endpoint probe")
+            self.probed.setdefault(outcome, []).append(_PROBED[platform])
+        self.note_probes()
         return None
 
-    async def confirms(self, platform: str) -> bool:
-        """Whether the platform's endpoint answers like it. Shopify's was step 1, and
-        BigCommerce and Squarespace have markers only."""
+    def note_probes(self) -> None:
+        """Note the probes' outcomes, those that got the same one together."""
+        for outcome, names in self.probed.items():
+            probes = f"the {' and '.join(names)} probe{'s' if len(names) > 1 else ''}"
+            if outcome == _NOT_CONFIRMED:
+                self.note(f"{probes} confirmed nothing", inconclusive=False)
+            elif outcome == _NO_RESPONSE:
+                self.note(f"{probes} got no response")
+            else:
+                plural = len(names) > 1 and outcome.startswith("was ")
+                self.note(f"{probes} {'were ' + outcome[4:] if plural else outcome}")
+        self.probed.clear()
+
+    async def confirms(self, platform: str) -> str | None:
+        """None if the platform's endpoint answers like it, else what it got (see
+        ``_outcome``, or ``_NO_RESPONSE``, ``_NOT_CONFIRMED``)."""
         if platform == "woocommerce":
             path, looks_right = f"{woocommerce.API_PATH}?per_page=1", lambda d: isinstance(d, list)
-        elif platform == "magento":
-            path, looks_right = magento.STORE_CONFIG_PATH, magento.looks_like_magento
         else:
-            return False
+            path, looks_right = magento.STORE_CONFIG_PATH, magento.looks_like_magento
+        self.waiting_on = f"the {_PROBED[platform]} probe"
         try:
             # Uncounted, an optional check outside any pinned run's diagnosis, but a 429
             # that ends it counts toward rate_limits, as a PROBE's does: its host pause
             # holds up the store
             response = await self.session.get(f"{self.ctx.url}{path}", kind=DETECT_PROBE)
         except RequestFailed:
-            return False
-        if response is None or not response.ok:
-            return False
-        return looks_right(response.json_or_none())
+            return _NO_RESPONSE
+        if (outcome := _outcome(response)) is not None:
+            return outcome
+        assert response is not None
+        if response.ok and looks_right(response.json_or_none()):
+            return None
+        return _NOT_CONFIRMED
 
 
 async def detect(ctx: StoreContext) -> str | None:
@@ -302,6 +371,9 @@ async def detect(ctx: StoreContext) -> str | None:
     HTTP error response; when detection is cancelled or raises, only the counted request in
     flight's. An uncounted endpoint probe joins only a 429 that ended it, as
     ``rate_limits``.
+
+    Without a verdict, or with a generic one after a request was refused, failed or
+    ran out of time, ``ctx.detection_note`` says what detection saw.
     """
     detection = _Detection(ctx)
     try:
@@ -309,4 +381,8 @@ async def detect(ctx: StoreContext) -> str | None:
     except BaseException:
         if detection.in_flight is not None:
             ctx.session.stats.add(detection.in_flight)
+        detection.note_probes()
+        if detection.waiting_on is not None:
+            detection.facts.append(f"cut short waiting on {detection.waiting_on}")
+        ctx.detection_note = "; ".join(detection.facts) or None
         raise
