@@ -1091,18 +1091,21 @@ class StoreSession:
             while True:
                 if self.registry.shutdown.is_set():
                     raise ShutdownRequested
-                # A send or step that raises ends the request on its own error, not a
-                # 429 an earlier attempt got
-                limited = False
-                sent = await self._send_once(url, kind, stats, slot, method, body, headers)
-                outcome = sent.outcome
-                if isinstance(outcome, Response):
-                    step = self._after_response(url, kind, stats, slot, sent, attempt)
-                else:
-                    step = self._after_error(url, kind, stats, sent, attempt)
+                try:
+                    sent = await self._send_once(url, kind, stats, slot, method, body, headers)
+                    outcome = sent.outcome
+                    if isinstance(outcome, Response):
+                        step = self._after_response(url, kind, stats, slot, sent, attempt)
+                    else:
+                        step = self._after_error(url, kind, stats, sent, attempt)
+                except RequestFailed:
+                    # The request ends on its own error, not a 429 an earlier attempt got
+                    limited = False
+                    raise
                 # A bench resend skips backoff and keeps its retries: the store wasn't
                 # reached. The loop ends: each pass benches another line
                 if step is None:
+                    limited = False
                     continue
                 limited = isinstance(outcome, Response) and outcome.status == 429
                 if isinstance(step, Response):
