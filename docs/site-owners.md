@@ -29,7 +29,7 @@ User-agent: shopify-spy
 Crawl-delay: 10
 ```
 
-`Crawl-delay` works in the `shopify-spy` group or in `*`. It is applied per host as the minimum gap, in seconds, between the starts of two requests, capped at the throttle's maximum delay (60 seconds by default). It applies even when the person running the tool turns its own throttling off. `Request-rate: 1/5` (one request per 5 seconds; `1/5s`, `1/1m` and `1/1h` work too) is read the same way, as a gap of 5 seconds, and the longer of the two is used. Its time window (`1/5 0600-0845`) and `Visit-time` are ignored.
+`Crawl-delay` works in the `shopify-spy` group or in `*`. It is applied per host as the minimum gap, in seconds, between the starts of two requests, capped at the throttle's maximum delay (60 seconds by default). It applies even when the person running the tool turns its own throttling off, but not with `--ignore-robots` (see [Limits](#limits)). `Request-rate: 1/5` (one request per 5 seconds; `1/5s`, `1/1m` and `1/1h` work too) is read the same way, as a gap of 5 seconds, and the longer of the two is used. Its time window (`1/5 0600-0845`) and `Visit-time` are ignored.
 
 ## What it does by default
 
@@ -42,7 +42,7 @@ Without any robots.txt rules, Shopify Spy:
 
 ## Limits
 
-robots.txt is honored unless the person running the tool passes `--ignore-robots` (`respect_robots_txt=False` in the library). That is their choice and their responsibility, and robots.txt can't prevent it.
+robots.txt is honored unless the person running the tool passes `--ignore-robots` (`respect_robots_txt=False` in the library). That turns off its disallow rules and its `Crawl-delay` and `Request-rate` together; `Retry-After` pauses still apply, and so does the tool's default throttle (at least 1 second between page and API requests to a host) unless they also turn throttling off, which leaves no pacing but `Retry-After`. That is their choice and their responsibility, and robots.txt can't prevent it.
 
 By default, requests carry a current browser's User-Agent rather than a fixed tool name, and the person running the tool can set any other User-Agent. A server rule that matches `shopify-spy` in the User-Agent header therefore won't match these requests, so a robots.txt `shopify-spy` group is the way to opt out. When a custom User-Agent is set, that User-Agent's robots.txt group applies as well as the `shopify-spy` group, and the more restrictive of the two wins: a URL disallowed by either is skipped, and the longer `Crawl-delay` is used. Each of the two identities falls back to the `*` group separately: with a `shopify-spy` group but none for the custom User-Agent, both the `shopify-spy` group and the `*` group apply, so a `shopify-spy` group that allows more than `*` doesn't lift the `*` rules for such a run.
 
