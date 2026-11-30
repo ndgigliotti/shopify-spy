@@ -1,10 +1,14 @@
 """The generic platform: schema.org Product JSON-LD (or microdata) on the product
 pages that the store's sitemaps list.
 
-A store whose pages have no Product data (it renders products in the browser, say)
+The listed pages go into one queue ranked by URL shape (``_frontier``), so a sitemap
+that lists many category pages before its products has its products read first. A
+store whose pages have no Product data (it renders products in the browser, say)
 raises GenericError after ``PROBE_PAGES`` pages, so it reports ``error`` with the
 reason rather than ``empty``; ``ctx.no_item_reason`` holds that reason for the
-runner in case ``--bail`` stops the store first.
+runner in case ``--bail`` stops the store first. A store that stops giving new
+items ends after ``DRY_PAGES`` more pages, partial, with ``ctx.stop_note`` saying
+how many listed pages went unread.
 
 ``read_pages`` is the same flow for another platform's adapter: it can read only the
 pages a ``keep`` test accepts and label the items with that platform and a ``source``.
@@ -25,6 +29,7 @@ from shopify_spy import _jsonld as jsonld
 from shopify_spy import _magento as magento
 from shopify_spy import _sitemap as sitemap
 from shopify_spy._fetch import Response
+from shopify_spy._frontier import Entry, Frontier, shape, trim_query
 from shopify_spy._session import Emit, RequestFailed, StoreContext
 from shopify_spy._utils import canonicalize_url, hostname
 from shopify_spy._woocommerce import FETCH_CONCURRENCY, GONE, _site, moved_away
@@ -36,6 +41,9 @@ logger = logging.getLogger("shopify_spy")
 SITEMAP_PATHS = ("/sitemap.xml", "/sitemap_index.xml", "/xmlsitemap.php")
 PROBE_PAGES = 50  # pages back without an item, before the first, that end the store
 HINT_AFTER = 5  # pages back without an item, before the first, that start the hint probe
+DRY_PAGES = 100  # pages back without a new item, after the first, that end the store
+DEAD_AFTER = 12  # pages of one URL shape without a Product that drop the shape
+READ_AHEAD = 5000  # listed URLs queued ahead of the fetches, to rank across sitemaps
 # WordPress taxonomy sitemaps (Yoast's and Rank Math's product_cat-sitemap.xml, core's
 # wp-sitemap-taxonomies-product_cat-1.xml) list category, tag and brand pages
 _TAXONOMY_FRAGMENTS = (
@@ -279,13 +287,20 @@ class _Counts:
     checked: int = 0
     no_product: int = 0
     skipped: int = 0  # robots.txt-disallowed, or a redirect to a page already fetched
+    robots: int = 0  # the robots.txt-disallowed among ``skipped``
     failed: int = 0  # no response after retries
     statuses: Counter[int] = field(default_factory=Counter)
 
 
 class _Pages:
-    """Fetches the listed pages and emits their Products, up to ``PROBE_PAGES``
-    pages without an item before the first.
+    """Fetches the listed pages from a ranked queue and emits their Products.
+
+    Pages are queued by URL shape and fetched best shape first (see ``_frontier``).
+    A shape is dropped after ``DEAD_AFTER`` fetched pages without a Product; the
+    pages stop after ``PROBE_PAGES`` fetched pages without an item before the
+    first, or ``DRY_PAGES`` fetched pages without a new item after it. Only pages
+    that cost a request count toward those limits, so a robots.txt-disallowed URL
+    or one already fetched as a redirect target moves none of them.
 
     Given ``urls``, it reads those instead of the listing's locs (a caller that
     already drained the listing); the listing then only names the sitemaps in
@@ -294,6 +309,9 @@ class _Pages:
     With ``products_only``, every page read is a product page, so one that answers
     without a Product is a missed product. Otherwise it may be one of the other
     pages a generic store's sitemaps list (categories, blog posts), and isn't.
+    Under ``products_only`` the queue keeps listing order, and no shape is dropped
+    and no drought stops the pages: each kept page is a product, and the listing
+    bounds the requests.
     """
 
     def __init__(
@@ -318,31 +336,38 @@ class _Pages:
         self.emitted = False
         self.failed = False  # a page that should have been read wasn't
         self.capped = False  # stopped at PROBE_PAGES rather than the listing's end
+        self.drought = False  # stopped after DRY_PAGES pages without a new item
+        self.frontier = Frontier(ranked=not products_only)
+        self.fetched = 0  # pages that cost a request
+        self.dry_fetched = 0  # of those, before the first item
+        self.since_new = 0  # of those, since the last new item
+        self.closed: list[str] = []  # patterns of the dropped shapes
+        self.listing_done = False
+        self._keys: set[str] = set()  # new-item keys emitted
+        self._refused: set[str] = set()  # listed URLs of a dropped shape, read after it
         self._limiter = asyncio.Semaphore(FETCH_CONCURRENCY)
         self._fetches: set[asyncio.Task[None]] = set()
         self._probe: asyncio.Task[None] | None = None
         self._tg: asyncio.TaskGroup | None = None
-        self._robots_before = 0
+        self._locs_iter: AsyncIterator[str] | None = None
 
     async def run(self) -> None:
-        self._robots_before = self.ctx.session.stats.robots_disallowed
-        seen: set[str] = set()
         async with (
             asyncio.TaskGroup() as tg,
             contextlib.aclosing(self._locs()) as locs,
         ):
             self._tg = tg
-            async for url in locs:
-                try:
-                    key = canonicalize_url(url)
-                except ValueError:
+            self._locs_iter = locs
+            while await self._take_slot():
+                await self._read_ahead()
+                if (entry := self.frontier.pop()) is None:
+                    self._limiter.release()
+                    if not self._fetches:
+                        break
+                    # A page still in flight may queue more
+                    await asyncio.wait(set(self._fetches), return_when=asyncio.FIRST_COMPLETED)
                     continue
-                if key in seen:
-                    continue
-                seen.add(key)
-                if not await self._take_slot():
-                    break
-                task = tg.create_task(self._fetch(url.split("#", 1)[0]))
+                task = tg.create_task(self._fetch(entry))
                 self._fetches.add(task)
                 task.add_done_callback(self._fetches.discard)
 
@@ -355,53 +380,125 @@ class _Pages:
             for url in self.urls:
                 yield url
 
+    async def _read_ahead(self) -> None:
+        """Queue listed URLs until ``READ_AHEAD`` are queued or the listing ends.
+
+        It runs in the dispatch loop, so no task is held across the listing's yield.
+        """
+        assert self._locs_iter is not None
+        while not self.listing_done and len(self.frontier) < READ_AHEAD:
+            url = await anext(self._locs_iter, None)
+            if url is None:
+                self.listing_done = True
+            else:
+                self._push_listed(url.split("#", 1)[0])
+
+    def _push_listed(self, url: str) -> None:
+        if self.frontier.push(Entry(url, listed=True, from_sitemap=True)):
+            return
+        try:
+            key = canonicalize_url(url)
+        except ValueError:
+            return
+        if key not in self.frontier.seen and key not in self._refused:
+            # Its shape was dropped before the listing reached it: still unread
+            self._refused.add(key)
+            self.frontier.dropped_listed += 1
+
+    def _listed_pending(self) -> bool:
+        """Whether listed URLs are still to be read: the listing wasn't read to its
+        end, or some are queued (those of a dropped shape aren't)."""
+        return not self.listing_done or self.frontier.queued_listed > 0
+
     def _gave_up(self) -> bool:
-        return not self.emitted and self.counts.checked >= PROBE_PAGES
+        return not self.emitted and self.dry_fetched >= PROBE_PAGES
+
+    def _dry(self) -> bool:
+        return (
+            not self.products_only
+            and self.emitted
+            and self.since_new >= DRY_PAGES
+            and self._listed_pending()
+        )
 
     async def _take_slot(self) -> bool:
         """Take a fetch slot; False once ``PROBE_PAGES`` pages came back without an
-        item and the pages still in flight didn't give one either.
+        item, or ``DRY_PAGES`` without a new one, and the pages still in flight
+        didn't give one either.
 
         The slot is taken before the task is created, so a long listing doesn't
         queue one task per page.
         """
         await self._limiter.acquire()
-        if not self._gave_up():
+        if not (self._gave_up() or self._dry()):
             return True
         self._limiter.release()
         if self._fetches:
             await asyncio.wait(set(self._fetches))
+        await self._read_ahead()  # whether the listing has more decides a drought
         if self._gave_up():
             logger.info(
                 "No schema.org Product on %d pages from %s; giving up",
-                self.counts.checked,
+                self.dry_fetched,
                 self.ctx.url,
             )
             self.capped = True
             return False
+        if self._dry():
+            self._stop_dry()
+            return False
         await self._limiter.acquire()
         return True
 
-    async def _fetch(self, url: str) -> None:
+    def _stop_dry(self) -> None:
+        logger.info("No new product on %d pages from %s; stopping", self.since_new, self.ctx.url)
+        self.drought = True
+        # Listed pages that should have been read weren't
+        self.failed = True
+        unread = self.frontier.queued_listed + self.frontier.dropped_listed
+        at_least = "" if self.listing_done else "at least "
+        self.ctx.stop_note = (
+            f"stopped after {DRY_PAGES} pages without a new product; "
+            f"{at_least}{unread} listed pages unread"
+        )
+
+    async def _fetch(self, entry: Entry) -> None:
         # The slot is held until the item is handed off, which bounds the pages
         # held in memory while the consumer is slow
+        url = entry.url
+        session = self.ctx.session
         try:
+            # No await between this check and get(), so nothing records the URL between
+            if session.already_requested(url):
+                self._skipped(robots=False)
+                return
             try:
-                response = await self.ctx.session.get(url)
+                response = await session.get(url)
             except RequestFailed as exc:
                 logger.info("Request failed: %s", exc)
                 self.failed = True
                 self.counts.failed += 1
-                self._missed()
+                self._no_item(fetched=True)
                 return
             if response is None:
+                if not await session.robots_allows(url):
+                    self._skipped(robots=True)
+                    return
+                # A redirect to a page already fetched, which cost a request
                 self.counts.skipped += 1
-                self._missed()
+                self._record(url, product=False)
+                self._no_item(fetched=True)
             elif (node := self._node(url, response)) is not None:
-                item = _item(node, response, self.ctx.images, self.platform, self.source)
-                await self._emit_item(item)
+                await self._emit_page(url, node, response)
         finally:
             self._limiter.release()
+
+    def _skipped(self, *, robots: bool) -> None:
+        """Count a page that cost no request: robots.txt disallowed it, or it was
+        already fetched as a redirect target."""
+        self.counts.skipped += 1
+        self.counts.robots += robots
+        self._no_item(fetched=False)
 
     def _node(self, url: str, response: Response) -> dict[str, Any] | None:
         """The page's Product node, counting the page if it has none."""
@@ -419,22 +516,88 @@ class _Pages:
             self.counts.no_product += 1
             missed = self.products_only and not moved_away(url, response)
             self.failed = self.failed or missed
-        self._missed()
+        self._record(url, product=False)
+        self._no_item(fetched=True)
         return None
 
-    def _missed(self) -> None:
+    def _no_item(self, *, fetched: bool) -> None:
+        """Count a page that gave no item, or no new one; ``fetched`` if it cost a
+        request, which only then counts toward the stop rules."""
+        if fetched:
+            self.fetched += 1
+            if self.emitted:
+                self.since_new += 1
+            else:
+                self.dry_fetched += 1
         if self.emitted:
             return
         self.counts.checked += 1
-        self.ctx.no_item_reason = self.reason()
-        if self.counts.checked >= HINT_AFTER and self._probe is None and self._tg is not None:
+        self.ctx.no_item_reason = self._no_item_reason()
+        if self.dry_fetched >= HINT_AFTER and self._probe is None and self._tg is not None:
             # Started early, so it can finish before --bail on a slow store
             self._probe = self._tg.create_task(_probe_others(self.ctx))
+
+    def _record(self, url: str, *, product: bool) -> None:
+        """Count a fetched page against its URL's shape, and drop the shape once
+        ``DEAD_AFTER`` of its pages gave no Product."""
+        if not self.frontier.ranked:
+            return
+        page_shape = shape(url)
+        stats = self.frontier.record(page_shape, product)
+        if stats.closed or stats.products or stats.fetched < DEAD_AFTER:
+            return
+        dropped = self.frontier.close(page_shape)
+        pattern = page_shape.pattern()
+        logger.info(
+            "Dropping URL shape %s after %d pages without a Product (%d queued URLs)",
+            pattern,
+            stats.fetched,
+            dropped,
+        )
+        self.closed.append(pattern)
+        if not self.emitted:
+            self.ctx.no_item_reason = self._no_item_reason()
+            self.ctx.stop_note = self._dropped_shapes()
+
+    async def _emit_page(self, url: str, node: dict[str, Any], response: Response) -> None:
+        self.fetched += 1
+        self._record(url, product=True)
+        key = self._item_key(node, response)
+        if key not in self._keys:
+            self._keys.add(key)
+            self.since_new = 0
+        elif self.emitted:
+            self.since_new += 1
+        item = _item(node, response, self.ctx.images, self.platform, self.source)
+        # A listed page emits even a repeat, as sitemap stores always have
+        await self._emit_item(item)
+
+    def _item_key(self, node: dict[str, Any], response: Response) -> str:
+        """Which product a page gave, to tell a new item from a repeat (a variant's
+        URL, say): the node's ``url`` when it's a page on the store's site, else the
+        page's, with only the query parameters that name a product kept.
+
+        The site root or another site's URL on every Product (some themes do that)
+        would otherwise make every product look like one.
+        """
+        value = node.get("url")
+        if isinstance(value, str):
+            with contextlib.suppress(ValueError):
+                resolved = urllib.parse.urljoin(response.url, value)
+                parts = urllib.parse.urlsplit(resolved)
+                on_site = _site(hostname(resolved)) in self.listing.sites
+                if parts.scheme in ("http", "https") and on_site and parts.path not in ("", "/"):
+                    return trim_query(resolved)
+        try:
+            return trim_query(response.url)
+        except ValueError:
+            return response.url
 
     async def _emit_item(self, item: dict[str, Any]) -> None:
         if not self.emitted:
             self.emitted = True
             self.ctx.no_item_reason = None
+            self.ctx.stop_note = None  # a dropped shape no longer explains anything
             # A suggestion it already made stays: the store answers like that platform
             if self._probe is not None:
                 self._probe.cancel()
@@ -446,24 +609,43 @@ class _Pages:
             await _probe_others(self.ctx)
 
     def stopped_by(self) -> str:
-        """Which limit ended the pages, for a store without an item (``--bail``'s
-        is added by the runner)."""
+        """Which limits ended the pages, and which shapes were dropped, for a store
+        without an item (``--bail``'s is added by the runner)."""
         if self.capped:
-            return f"stopped at the {PROBE_PAGES}-page limit for pages without a Product"
-        return "no more pages listed"
+            parts = [f"stopped at the {PROBE_PAGES}-page limit for pages without a Product"]
+        else:
+            parts = ["no more pages listed"]
+        if self.drought:
+            parts.append(f"stopped after {DRY_PAGES} pages without a new product")
+        if self.closed:
+            parts.append(self._dropped_shapes())
+        return "; ".join(parts)
+
+    def _dropped_shapes(self) -> str:
+        n = len(self.closed)
+        shown = ", ".join(self.closed[:3])
+        more = f" and {n - 3} more" if n > 3 else ""
+        return (
+            f"dropped {n} URL shape{'s' if n > 1 else ''} after {DEAD_AFTER} pages "
+            f"without a Product: {shown}{more}"
+        )
+
+    def _no_item_reason(self) -> str:
+        reason = self.reason()
+        return f"{reason}; {self._dropped_shapes()}" if self.closed else reason
 
     def reason(self) -> str:
         """Why the store has no item: the pages checked and their outcomes."""
         counts = self.counts
-        robots = self.ctx.session.stats.robots_disallowed - self._robots_before
-        robots = min(robots, counts.skipped)
         outcomes = [f"{n} answered {status}" for status, n in sorted(counts.statuses.items())]
         if counts.failed:
             outcomes.append(f"{counts.failed} failed to respond")
-        if robots:
-            outcomes.append(f"{robots} disallowed by robots.txt")
-        if counts.skipped > robots:
-            outcomes.append(f"{counts.skipped - robots} redirected to a page already fetched")
+        if counts.robots:
+            outcomes.append(f"{counts.robots} disallowed by robots.txt")
+        if counts.skipped > counts.robots:
+            outcomes.append(
+                f"{counts.skipped - counts.robots} redirected to a page already fetched"
+            )
         where = ", ".join(self.listing.roots)
         reason = (
             f"no schema.org Product JSON-LD or microdata on {counts.no_product} of "

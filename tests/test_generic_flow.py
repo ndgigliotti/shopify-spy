@@ -66,6 +66,18 @@ def store(n, start=0, sitemap_url=SITEMAP, page=None):
     return routes
 
 
+def spread(n, segments=10):
+    """``n`` page URLs over ``segments`` first path segments, interleaved, so that no
+    URL shape gets the ``DEAD_AFTER`` pages that would drop it before the limit a
+    test is about."""
+    return [f"{STORE}/s{i % segments}/page{i}" for i in range(n)]
+
+
+def pages_store(locs, page=lambda loc: blank_page()):
+    """A flat sitemap listing ``locs``; ``page(loc)`` answers each."""
+    return {SITEMAP: urlset(*locs), **{loc: page(loc) for loc in locs}}
+
+
 def scrape_ld(routes, **options):
     return scrape(routes, platform="generic", **options)
 
@@ -551,8 +563,8 @@ def assert_fast_exit(s):
 
 
 def test_no_product_gives_up_after_probe_pages():
-    routes = store(PROBE_PAGES + 50, page=lambda i: blank_page())
-    items, result, fetcher = scrape_ld(routes)
+    locs = spread(PROBE_PAGES + 50)
+    items, result, fetcher = scrape_ld(pages_store(locs))
     [s] = result.stores
     assert items == []
     assert s.status == "error"
@@ -566,14 +578,21 @@ def test_no_product_gives_up_after_probe_pages():
     assert PROBE_PAGES <= int(found[1]) < PROBE_PAGES + FETCH_CONCURRENCY
     assert f"product pages checked ({SITEMAP})" in s.errors[0]
     assert f"; stopped at the {PROBE_PAGES}-page limit for pages without a Product" in s.errors[0]
-    assert len(pages_requested(fetcher)) <= PROBE_PAGES + FETCH_CONCURRENCY
+    assert len([u for u in requested(fetcher) if u in locs]) <= PROBE_PAGES + FETCH_CONCURRENCY
     assert_fast_exit(s)
 
 
 def test_items_after_many_pages_without_product():
     """Pages in flight at the PROBE_PAGES mark can still give the first item."""
-    n = PROBE_PAGES - 1
-    routes = store(n + 20, page=lambda i: blank_page() if i < n else product_page(node(i)))
+    # The products share the blank pages' shapes and are listed after them, so
+    # ranking doesn't reach them sooner
+    blanks = spread(PROBE_PAGES - 1, segments=7)
+    products = [f"{STORE}/s{i % 7}/item{i}" for i in range(20)]
+    routes = {
+        SITEMAP: urlset(*blanks, *products),
+        **{loc: blank_page() for loc in blanks},
+        **{loc: product_page(node(i)) for i, loc in enumerate(products)},
+    }
     items, result, _ = scrape_ld(routes)
     assert len(items) == 20
     assert result.stores[0].status == "ok"
@@ -688,7 +707,8 @@ def test_html_catch_all_is_no_sitemap_found():
 
 
 def test_bail_with_pages_checked_is_an_error():
-    routes = store(60, page=lambda i: slow(blank_page(), 0.1))
+    locs = spread(60)
+    routes = pages_store(locs, page=lambda loc: slow(blank_page(), 0.1))
     _, result, fetcher = scrape_ld(routes, bail=0.4)
     [s] = result.stores
     assert s.status == "error"
@@ -696,7 +716,7 @@ def test_bail_with_pages_checked_is_an_error():
     assert "product pages checked" in s.errors[0]
     assert "stopped at --bail (0.4s); raise --bail to check more pages" in s.errors[0]
     assert "page limit" not in s.errors[0]
-    assert len(pages_requested(fetcher)) < 60
+    assert len([u for u in requested(fetcher) if u in locs]) < 60
 
 
 def test_bail_with_no_page_back_times_out():
@@ -709,7 +729,7 @@ def test_bail_with_no_page_back_times_out():
 
 def test_bail_with_rate_limited_pages_is_an_error():
     # As without --bail (test_short_all_429_listing_is_an_error)
-    routes = store(60, page=lambda i: slow((429, ""), 0.2))
+    routes = pages_store(spread(60), page=lambda loc: slow((429, ""), 0.2))
     _, result, _ = scrape_ld(routes, bail=0.5, retries=0)
     [s] = result.stores
     assert s.status == "error"
@@ -732,7 +752,7 @@ def test_retry_after_wait_outlasts_bail():
 
 
 def test_hint_after_probe_pages():
-    routes = store(PROBE_PAGES + 10, page=lambda i: blank_page())
+    routes = pages_store(spread(PROBE_PAGES + 10))
     routes[f"{STORE}/products.json"] = SHOPIFY
     _, result, fetcher = scrape_ld(routes)
     [s] = result.stores
@@ -794,7 +814,7 @@ def test_hint_at_the_end_of_a_short_listing():
 
 
 def test_hint_on_bail():
-    routes = store(60, page=lambda i: slow(blank_page(), 0.1))
+    routes = pages_store(spread(60), page=lambda loc: slow(blank_page(), 0.1))
     routes[f"{STORE}/products.json"] = SHOPIFY
     _, result, _ = scrape_ld(routes, bail=0.5)
     [s] = result.stores
@@ -818,7 +838,7 @@ def test_hint_with_html_catch_all():
 
 
 def test_hanging_hint_probe_on_bail():
-    routes = store(60, page=lambda i: slow(blank_page(), 0.05))
+    routes = pages_store(spread(60), page=lambda loc: slow(blank_page(), 0.05))
     routes[f"{STORE}/products.json"] = slow(SHOPIFY, 5)
     _, result, _ = scrape_ld(routes, bail=0.5)
     [s] = result.stores
