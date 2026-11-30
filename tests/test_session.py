@@ -1826,6 +1826,15 @@ async def test_proxy_switch_on_a_429_still_waits_out_its_retry_after():
     assert session.stats.proxy_changes == 1
 
 
+async def test_detection_challenge_on_a_403_keeps_the_proxy():
+    """A WAF path rule may challenge /products.json on any store; that spends neither
+    a retry nor the store's one proxy switch."""
+    session, fetcher = proxied({f"{STORE}/p": by_line(CHALLENGE, (200, "ok"))})
+    assert (await get(session, f"{STORE}/p", kind=DETECT_PRODUCTS)).status == 403
+    assert lines_sent(fetcher) == [0]
+    assert (session.proxy.changes, session.proxy.stopped) == (0, False)
+
+
 @pytest.mark.parametrize("refusal", [(403, ""), (429, ""), CHALLENGE])
 async def test_concurrent_refusals_of_one_proxy_switch_it_once(refusal):
     urls = [f"{STORE}/{name}" for name in "abc"]

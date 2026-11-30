@@ -819,15 +819,16 @@ class StoreSession:
         route the store already left (retried on the current one, changing nothing),
         or None to leave the refusal, if it is one, to the profile.
 
-        A challenge is a refusal only on a kind that rotates (an image or
-        ``*.myshopify.com`` challenge says nothing about the store's address), and
-        never a normal answer, so it can't clear a switched-to route's trial.
+        A challenge is a refusal only on a kind that rotates on its status (an image or
+        ``*.myshopify.com`` challenge says nothing about the store's address, and a
+        detection path rule's 403 mustn't use up the store's one switch), and never a
+        normal answer, so it can't clear a switched-to route's trial.
         """
         proxy = self.proxy
         if proxy is None or route is None:
             return None
         if challenge:
-            refusal = kind.rotate
+            refusal = kind.may_rotate_on(status)
         else:
             refusal = status in self.retry.rotate_on and kind.may_rotate_on(status)
         if not refusal:
