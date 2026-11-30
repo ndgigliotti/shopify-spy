@@ -186,7 +186,6 @@ class ProxyPool:
         if not self.lines:
             raise ValueError("a proxy pool needs at least one line")
         self.benched: dict[int, str] = {}
-        self.last_bench_reason: str | None = None
         # Per line index, the stores whose requests failed ambiguously through it
         # since its last response
         self._failures: dict[int, set[int]] = {}
@@ -216,7 +215,6 @@ class ProxyPool:
         if not self.is_live(line):
             return
         self.benched[line.index] = reason
-        self.last_bench_reason = reason
         self._failures.pop(line.index, None)
         logger.warning(
             "Benched the proxy on line %d (%s) for the rest of the run: %s",
@@ -243,7 +241,8 @@ class ProxyPool:
     def exhausted_error(self) -> FetchError:
         """The error a request gets once every line is benched, of the last bench's kind."""
         message = "every proxy in the list is benched"
-        if self.last_bench_reason == REFUSED_CREDENTIALS:
+        # benched keeps insertion order and bench never rewrites a line's reason
+        if next(reversed(self.benched.values()), None) == REFUSED_CREDENTIALS:
             return FetchProxyAuthError(message)
         return FetchProxyUnreachable(message)
 
@@ -287,11 +286,18 @@ class StoreProxy:
         line = self.current.line
         return line.has_session and self.pool.is_live(line)
 
+    def _rotation_target(self) -> ProxyLine | None:
+        """The line a switch goes to: the current one for a fresh session, else the
+        next live one; None if switching is off or there is nothing to switch to."""
+        if not self.rotation or self.stopped:
+            return None
+        if self._can_renew_session():
+            return self.current.line
+        return self.pool.next_live(self.current.line.index)
+
     @property
     def rotates(self) -> bool:
-        if not self.rotation or self.stopped:
-            return False
-        return self._can_renew_session() or self.pool.next_live(self.current.line.index) is not None
+        return self._rotation_target() is not None
 
     def answered(self, route: ProxyRoute) -> None:
         """``route`` got a normal answer: a refusal it had escaped was about the proxy."""
@@ -306,12 +312,7 @@ class StoreProxy:
     def rotate(self) -> bool:
         """Switch to a fresh session on a ``{session}`` line, else to the next live
         line; False if switching is off or there is nothing to switch to."""
-        if not self.rotation or self.stopped:
-            return False
-        if self._can_renew_session():
-            line: ProxyLine | None = self.current.line
-        else:
-            line = self.pool.next_live(self.current.line.index)
+        line = self._rotation_target()
         if line is None:
             return False
         self.current = _route(line)
