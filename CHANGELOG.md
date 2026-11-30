@@ -9,9 +9,11 @@
   `/products.json` that answers a products list means Shopify, and that response
   is the bulk pass's first page, so a Shopify store costs no extra request.
   Otherwise one homepage request is read for Shopify, WooCommerce, Magento,
-  BigCommerce and Squarespace markers (BigCommerce reuses it for its token), and
-  the WooCommerce Store API and Magento's GraphQL `storeConfig` are probed only
-  when the markers are missing or conflict. Every detection request obeys
+  BigCommerce, Squarespace and Wix markers (BigCommerce reuses it for its token),
+  and the WooCommerce Store API and Magento's GraphQL `storeConfig` are probed only
+  when the markers are missing or conflict. Behind a homepage that is refused,
+  challenged or fails while `/products.json` answered, Wix's visitor-token
+  endpoint (`/_api/v1/access-tokens`) is probed too. Every detection request obeys
   robots.txt, retries and the throttle. A homepage request that is blocked,
   refused, rate limited or unanswered gives the store its usual status (a
   `/products.json` refusal alone moves on to the homepage). Detection has its own
@@ -20,6 +22,18 @@
   gets the full `--bail`, as with `--platform`, so a slow store can take up to twice
   as long to give up
   ([Auto](docs/platforms.md#auto), [#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
+- A `wix` platform (`--platform wix`, `platform="wix"`) that reads Wix Stores
+  catalogs through the storefront GraphQL API the site's own store pages use, 100
+  products a request, with the Wix Stores app's visitor token, so items have their
+  SKUs, options and variants (`productItems`), where `generic` read one product
+  page a request without them. Items are `WixProductItem`s with
+  `source="catalog_api"`, and the unified schema gives a row per variant. With
+  `--collections`, each product gets its category names (`categories`). The API is
+  undocumented: when it fails or refuses (a 403 or a challenge, not a 429), or
+  lists no products, the product pages `/store-products-sitemap.xml` lists are read
+  as `generic` reads them (`source="product_page"`), and `StoreResult.products_from`
+  says `product pages`. `auto` reads Wix stores with it rather than `generic`
+  ([Wix](docs/platforms.md#wix), [#147](https://github.com/ndgigliotti/shopify-spy/issues/147)).
 - `StoreResult.detection`: `"detected"`, `"not_detected"` (read as generic),
   `"failed"` (no verdict; the status says why) or `None` when the platform was
   given. The status file has each store's `platform` and `detection`, and the
