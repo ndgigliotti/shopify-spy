@@ -32,6 +32,7 @@
                   ./shopify_spy
                   ./scripts
                   ./skills
+                  ./.claude-plugin
                   ./tests
                 ];
               };
