@@ -280,11 +280,13 @@ def scrape(
             f"(default: {_DEFAULTS.scrape.platform.value}). auto detects each store's platform "
             "before scraping it: a /products.json products list means Shopify, else the "
             "homepage's markers name the platform, else the WooCommerce Store API and Magento's "
-            "GraphQL are probed; a store with none detected is read as generic, and one whose "
+            "GraphQL are probed, and Wix's token endpoint too behind a refused or failed "
+            "homepage; a store with none detected is read as generic, and one whose "
             "homepage request fails keeps its status. shopify, woocommerce, magento and "
             "bigcommerce read the platform's own API. squarespace reads a Squarespace store's "
-            "product pages, or with --ignore-robots its collections' ?format=json data. "
-            "generic is for any other store (Wix, custom sites): it reads schema.org product "
+            "product pages, or with --ignore-robots its collections' ?format=json data. wix "
+            "reads the Wix Stores catalog API, or the product pages when it fails. "
+            "generic is for any other store (Shopware, custom sites): it reads schema.org product "
             "data (JSON-LD or microdata) from each product page the sitemaps list, one request "
             "per product, so it's slow; use --limit for a sample. A store that fails because it "
             "looks like Shopify, WooCommerce or Magento gets a hint naming that platform, in the "
@@ -296,8 +298,8 @@ def scrape(
         bool | None,
         typer.Option(
             "--products/--no-products",
-            help="Scrape products. Shopify only; WooCommerce, Magento, BigCommerce, generic and "
-            "Squarespace always do "
+            help="Scrape products. Shopify only; WooCommerce, Magento, BigCommerce, generic, "
+            "Squarespace and Wix always do "
             f"(default: {_on_off(_DEFAULTS.scrape.products)}).",
             rich_help_panel=SCRAPE_PANEL,
         ),

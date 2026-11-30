@@ -76,7 +76,7 @@ def test_piped_scrape_help_content():
         "Fixed User-Agent header, never swapped; turns impersonation off",
         "--no-rotate keeps one identity for the whole run (default: on)",
         "squarespace reads a Squarespace store's product pages",
-        "generic is for any other store (Wix, custom sites)",
+        "generic is for any other store (Shopware, custom sites)",
         "one request per product, so it's slow",
         "gets a hint naming that platform",
         "in the end-of-run summary and the status file",
