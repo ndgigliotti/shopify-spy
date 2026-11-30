@@ -234,6 +234,39 @@ def test_plugin_marketplace():
     }
 
 
+# The skill's repo-route install refs: npx's OWNER/REPO@REF, and gh's two pin forms from
+# `gh skill install --help` (<skill>@<version> and --pin), neither of which names the repo
+# with an @.
+NPX_REF = re.compile(r"ndgigliotti/shopify-spy@(v[\w.]+)")
+GH_REFS = [
+    re.compile(r"gh skill install ndgigliotti/shopify-spy shopify-spy@(v[\w.]+)"),
+    re.compile(r"gh skill install [^\n]*--pin (v[\w.]+)"),
+]
+
+
+def test_skill_install_refs_name_the_current_version():
+    # Pinned like the README's links: an unpinned npx clones master, whose skill may
+    # describe unreleased behavior.
+    pages = [README, *DOCS.glob("*.md"), *SKILL_PAGES]
+    texts = {p: p.read_text(encoding="utf-8") for p in pages}
+    refs = {ref for text in texts.values() for ref in NPX_REF.findall(text)}
+    refs |= {ref for text in texts.values() for gh in GH_REFS for ref in gh.findall(text)}
+    assert refs == {f"v{_version()}"}
+    install = texts[DOCS / "install.md"]
+    assert NPX_REF.search(install)
+    assert any(gh.search(install) for gh in GH_REFS)
+    # Without --skill, the skills CLI also offers the repo's own .claude/skills/release
+    npx_lines = [
+        line
+        for text in texts.values()
+        for block in FENCE.findall(text)
+        for line in block.splitlines()
+        if "npx skills add" in line
+    ]
+    assert npx_lines
+    assert all("--skill shopify-spy" in line for line in npx_lines), npx_lines
+
+
 @pytest.mark.parametrize("name", SKILL_FILES)
 def test_skill_flags_exist(name):
     unknown = (
