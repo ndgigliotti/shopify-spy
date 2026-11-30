@@ -899,6 +899,21 @@ def test_microdata_pages_become_items():
     assert result.stores[0].status == "ok"
 
 
+def test_adapter_stop_note_reaches_the_result_and_hint(monkeypatch):
+    note = "stopped after 100 pages without a new product; 7 listed pages unread"
+
+    async def adapter(ctx, emit):
+        await emit({"id": 1})
+        ctx.stop_note = note
+        return False
+
+    monkeypatch.setitem(runner.ADAPTERS, "generic", adapter)
+    _, result, _ = scrape_ld({})
+    [s] = result.stores
+    assert s.status == "partial"
+    assert (s.stop_note, s.hint) == (note, note)
+
+
 # --- read_pages for another platform ---
 
 SHAPE = "/products/<slug>"

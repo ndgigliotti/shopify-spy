@@ -125,6 +125,10 @@ class StoreResult:
     # verdict or a failure), else None. It doesn't count against the chosen adapter's
     # bail, which starts over when detection ends
     detection_seconds: float | None = None
+    # Why the adapter stopped short of the listed pages or what it dropped, such as a
+    # generic store's "stopped after 100 pages without a new product; 40 listed pages
+    # unread"; None when it read everything it found
+    stop_note: str | None = None
 
     @property
     def failed(self) -> bool:
@@ -151,7 +155,20 @@ class StoreResult:
                 f"products came from {self.products_from}; "
                 "the store's own /products.json was not found"
             )
-        return detection_hint(self)
+        return fallback_hint(self)
+
+
+def fallback_hint(store: StoreResult) -> str | None:
+    """The hint when no earlier rule applies: the detection hint or the stop note.
+
+    A ``not_detected`` hint gets the stop note appended, since under the default
+    ``auto`` it answers for every generic store with no items, so a generic store's
+    note would otherwise never show.
+    """
+    detected = detection_hint(store)
+    if detected and store.stop_note and store.detection == "not_detected":
+        return f"{detected}; {store.stop_note}"
+    return detected or store.stop_note
 
 
 def detection_hint(store: StoreResult) -> str | None:

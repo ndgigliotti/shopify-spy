@@ -1627,6 +1627,49 @@ def test_summary_hints_skip_products_from_hint_of_errored_store_with_items():
     assert not any("products came from" in h for h in summary_hints([store], Config()))
 
 
+STOP_NOTE = "stopped after 100 pages without a new product; 40 listed pages unread"
+
+
+def _partial_store(host, items=3):
+    return dataclasses.replace(
+        _failed_store(host, StoreStatus.partial),
+        platform="generic",
+        items=items,
+        complete=False,
+        stop_note=STOP_NOTE,
+    )
+
+
+def _printed_summary(monkeypatch, stores, *, quiet=False):
+    out = io.StringIO()
+    monkeypatch.setattr(cli_module, "console", Console(file=out, width=200))
+    cli_module._print_done(
+        sum(s.items for s in stores),
+        stores,
+        show_counter=False,
+        multi=len(stores) > 1,
+        paths=[],
+        quiet=quiet,
+    )
+    return out.getvalue()
+
+
+def test_summary_prints_a_partial_stores_stop_note_under_its_host(monkeypatch):
+    stores = [_partial_store("a.com"), dataclasses.replace(_partial_store("b.com"), stop_note=None)]
+    lines = _printed_summary(monkeypatch, stores).splitlines()
+    assert lines.index(f"  a.com: {STOP_NOTE}") > lines.index("  a.com: 3 items")
+    assert not any(line.startswith("  b.com: stopped") for line in lines)
+
+
+def test_quiet_summary_prints_a_partial_stores_stop_note(monkeypatch):
+    printed = _printed_summary(monkeypatch, [_partial_store("a.com")], quiet=True)
+    assert printed.splitlines() == [f"  a.com: {STOP_NOTE}"]
+
+
+def test_summary_hints_list_a_stop_note_of_a_store_with_items():
+    assert summary_hints([_partial_store("a.com")], Config()) == [f"a.com: {STOP_NOTE}"]
+
+
 def test_mixed_run_prints_failed_store_hint(cli):
     routes = merge(shop("ok.com", 2), {"https://woo.com/wp-json/": {"namespaces": ["wc/store/v1"]}})
     run = cli(routes, "https://ok.com", "https://woo.com")
