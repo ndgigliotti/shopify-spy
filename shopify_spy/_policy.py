@@ -43,6 +43,34 @@ def is_challenge(response: Response) -> bool:
     return response.status in (403, 429, 503) and _CHALLENGE_TITLE in response.body[:65536]
 
 
+# The markers Scrapling's _detect_cloudflare checks
+# (https://github.com/D4Vinci/Scrapling, scrapling/engines/_browsers/_base.py,
+# BSD-3-Clause): the challenge script's cType option, else a Turnstile widget's script
+_CHALLENGE_TYPE = re.compile(rb"""\bcType\s*:\s*['"](non-interactive|managed|interactive)['"]""")
+_TURNSTILE_SCRIPT = re.compile(
+    rb"""<script\b[^>]*\bsrc\s*=\s*['"][^'"]*challenges\.cloudflare\.com/turnstile/v""", re.I
+)
+
+
+def challenge_kind(response: Response) -> str | None:
+    """The kind of Cloudflare challenge a response is, for a store's hint: the
+    challenge script's ``"non-interactive"``, ``"managed"`` or ``"interactive"``,
+    ``"turnstile"`` for a page embedding a Turnstile widget, ``"unknown"`` for a
+    challenge whose page names neither, and None for anything else.
+
+    Only a challenge or a 403 is read, so a normal page with a Turnstile form (a
+    contact page, say) isn't one.
+    """
+    challenge = is_challenge(response)
+    if not challenge and response.status != 403:
+        return None
+    if (m := _CHALLENGE_TYPE.search(response.body)) is not None:
+        return m.group(1).decode()
+    if _TURNSTILE_SCRIPT.search(response.body):
+        return "turnstile"
+    return "unknown" if challenge else None
+
+
 def now() -> float:
     """The running loop's clock (excludes paused time under the sync API)."""
     return asyncio.get_running_loop().time()

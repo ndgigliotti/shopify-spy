@@ -952,6 +952,59 @@ def test_challenged_homepage_with_refused_probes_says_so():
         "the homepage answered a bot challenge (403); "
         "the WooCommerce and Magento probes were refused (403)"
     )
+    # Only the homepage was challenged, so naming the platform is the way past it
+    assert (s.challenge, s.challenged_homepage_only) == ("unknown", True)
+    assert s.hint == (
+        "the store answered with a Cloudflare challenge, which needs a browser to pass; "
+        f"platform detection reached no verdict ({s.detection_note}){SKIP}"
+    )
+
+
+MANAGED_CHALLENGE = (
+    403,
+    "<title>Just a moment...</title><script>window._cf_chl_opt={cType: 'managed'};</script>",
+    {"cf-mitigated": "challenge"},
+)
+
+
+def test_challenge_everywhere_names_its_kind_and_suggests_a_proxy():
+    _, result, _ = auto({bulk_url(1): MANAGED_CHALLENGE, HOME: MANAGED_CHALLENGE})
+    [s] = result.stores
+    assert (s.status, s.detection, s.challenge) == ("forbidden", "failed", "managed")
+    assert not s.challenged_homepage_only
+    assert s.hint == (
+        "the store answered with a Cloudflare managed challenge, which needs a browser "
+        "to pass; requests from a different network or proxy may get a different answer"
+    )
+
+
+def test_pinned_challenged_store_names_its_kind():
+    routes = {bulk_url(1): MANAGED_CHALLENGE, SITEMAP: MANAGED_CHALLENGE}
+    _, result, _ = scrape(routes, platform="shopify")
+    [s] = result.stores
+    assert (s.status, s.challenge, s.challenged_homepage_only) == ("forbidden", "managed", False)
+    assert s.hint.startswith("the store answered with a Cloudflare managed challenge")
+
+
+def test_challenged_homepage_of_a_detected_store_has_no_hint():
+    routes = woo_store(**{HOME: MANAGED_CHALLENGE, STORE_API_PROBE: woo_page(1)})
+    _, result, _ = auto(routes, retries=0)
+    [s] = result.stores
+    assert (s.platform, s.status, s.challenge) == ("woocommerce", "ok", "managed")
+    assert s.hint is None
+
+
+def test_challenged_homepage_of_a_detected_store_that_failed_has_the_detection_hint():
+    # Detection got past the challenge, so something else failed the store
+    routes = {HOME: MANAGED_CHALLENGE, STORE_API_PROBE: woo_page(1), WOO_FIRST: (404, "")}
+    _, result, _ = auto({COLLECTIONS_PROBE: [], bulk_url(1): [], **routes}, retries=0)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status) == ("woocommerce", "detected", "not_found")
+    assert s.challenged_homepage_only
+    assert s.hint == (
+        f"platform detection chose WooCommerce in {s.detection_seconds:.1f}s; "
+        "name the store's platform if that's wrong"
+    )
 
 
 def test_generic_verdict_after_refused_probes_is_noted():

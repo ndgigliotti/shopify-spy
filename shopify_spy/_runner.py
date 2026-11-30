@@ -197,6 +197,9 @@ class StoreState:
             duration=duration,
             via_proxy=via_proxy,
             robots_unreachable=sorted(stats.robots_unreachable),
+            challenge=stats.challenge,
+            challenged_homepage_only=stats.challenge is not None
+            and not stats.challenged_beyond_homepage,
         )
 
 

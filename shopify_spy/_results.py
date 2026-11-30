@@ -129,6 +129,12 @@ class StoreResult:
     # generic store's "stopped after 100 pages without a new product; 40 listed pages
     # unread"; None when it read everything it found
     stop_note: str | None = None
+    # The kind of Cloudflare challenge the store answered with, from the page: the
+    # challenge script's "non-interactive", "managed" or "interactive", "turnstile"
+    # for a page embedding a Turnstile widget, or "unknown"; None without a challenge
+    challenge: str | None = None
+    # Only detection's homepage request got the challenge
+    challenged_homepage_only: bool = False
 
     @property
     def failed(self) -> bool:
@@ -155,6 +161,11 @@ class StoreResult:
                 f"products came from {self.products_from}; "
                 "the store's own /products.json was not found"
             )
+        # Detection got past a challenge only its homepage request got, so it didn't
+        # fail the store
+        got_past = self.challenged_homepage_only and self.detection != "failed"
+        if self.challenge is not None and self.failed and not got_past:
+            return challenge_hint(self)
         return fallback_hint(self)
 
 
@@ -169,6 +180,25 @@ def fallback_hint(store: StoreResult) -> str | None:
     if detected and store.stop_note and store.detection == "not_detected":
         return f"{detected}; {store.stop_note}"
     return detected or store.stop_note
+
+
+_CHALLENGE_NAMES = {
+    "non-interactive": "a Cloudflare non-interactive challenge",
+    "managed": "a Cloudflare managed challenge",
+    "interactive": "a Cloudflare interactive challenge",
+    "turnstile": "a page with a Cloudflare Turnstile challenge",
+}
+
+
+def challenge_hint(store: StoreResult) -> str:
+    """The hint for a store that failed on a challenge: its kind, that only a browser
+    passes it, and what works without one."""
+    name = _CHALLENGE_NAMES.get(store.challenge or "", "a Cloudflare challenge")
+    lead = f"the store answered with {name}, which needs a browser to pass"
+    # Naming the platform skips the homepage, so only then is that the way past it
+    if store.challenged_homepage_only and (detection := detection_hint(store)) is not None:
+        return f"{lead}; {detection}"
+    return f"{lead}; requests from a different network or proxy may get a different answer"
 
 
 def detection_hint(store: StoreResult) -> str | None:

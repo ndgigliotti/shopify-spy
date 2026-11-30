@@ -106,7 +106,7 @@ An agent needs nothing installed. `uvx shopify-spy scrape --peek URL` shows an i
 - **Platform detection.** Each store's platform is detected by default, from `/products.json` and then the homepage, so one run can mix platforms; a store with no platform detected is read from its product pages, as `--platform generic` would.
 - **Python library.** `import shopify_spy` gives the same scraping engine as the CLI, with items as typed plain dicts and failures that are never silent.
 - **Spreadsheet-ready output.** JSONL, JSON, CSV, Excel and XML, with a unified schema shared by every platform.
-- **Polite by default.** Robots.txt and its `Crawl-delay` or `Request-rate` are honored, each host gets at most one page or API request a second (slower when it struggles), and a store that produces nothing within `--bail` seconds (default 30) is abandoned instead of hanging the run.
+- **Polite by default.** Robots.txt and its `Crawl-delay` or `Request-rate` are honored (`--ignore-robots` drops both), each host gets at most one page or API request a second (slower when it struggles), and a store that produces nothing within `--bail` seconds (default 30) is abandoned instead of hanging the run.
 - **Proxy support.** HTTP, HTTPS and SOCKS5, for a company network, another region or keeping your IP address private.
 - **Retries.** Timeouts, dropped connections, transient 5xx errors and 429 rate limits are retried, honoring `Retry-After`. Requests use a current browser's TLS and HTTP/2 settings and headers, and a 403 or 429 is retried once as another browser after the usual backoff; see [Retries and identities](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/troubleshooting.md#retries-and-identities).
 

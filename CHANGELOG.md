@@ -54,6 +54,15 @@
   such as `stopped after 100 pages without a new product; 40 listed pages unread`.
   The store's hint carries it when no other hint applies, and so does the hint in
   the status file and the end-of-run summary ([#152](https://github.com/ndgigliotti/shopify-spy/issues/152)).
+- A store that failed on a Cloudflare challenge gets a hint naming its kind, read
+  from the page (a non-interactive, managed or interactive challenge, or a page
+  embedding Turnstile), and that it needs a browser to pass, such as `the store
+  answered with a Cloudflare managed challenge, which needs a browser to pass`. It
+  suggests a different network or proxy, or naming the platform when only detection's
+  homepage request was challenged. `StoreResult.challenge` and
+  `StoreResult.challenged_homepage_only` hold the same facts. Requests are
+  unchanged ([Challenge pages](docs/troubleshooting.md#challenge-pages),
+  [#155](https://github.com/ndgigliotti/shopify-spy/issues/155)).
 
 ### Changed
 
@@ -110,6 +119,11 @@
 - Pages robots.txt disallows no longer count toward a generic or Squarespace
   store's 50-page limit for pages without a Product; they are still never
   requested and are still counted in the error message ([#152](https://github.com/ndgigliotti/shopify-spy/issues/152)).
+- `--ignore-robots` (`respect_robots_txt=False`) applies no robots.txt
+  `Crawl-delay` or `Request-rate`. Before, the generic platform's read of
+  robots.txt for its `Sitemap:` lines, under `squarespace` and `auto` too, set
+  that host's delay even though the rules were ignored. The default throttle and
+  `Retry-After` still apply (see [Ignoring robots.txt](docs/troubleshooting.md#ignoring-robotstxt)).
 
 ### Fixed
 
