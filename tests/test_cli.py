@@ -576,7 +576,11 @@ def test_bad_proxy_file_is_a_one_line_error(cli, tmp_path, content, message):
     assert not run.requests
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads files regardless of mode")
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod can't make a file unreadable")
+@pytest.mark.skipif(
+    sys.platform != "win32" and os.geteuid() == 0,
+    reason="root reads files regardless of mode",
+)
 def test_unreadable_proxy_file_is_a_one_line_error(cli, tmp_path):
     path = _proxy_file(tmp_path, f"gw:1:{USER}:{PASSWORD}")
     path.chmod(0)
