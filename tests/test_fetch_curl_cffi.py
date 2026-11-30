@@ -781,7 +781,7 @@ async def test_https_proxy_receives_connect(clean_proxy_env, ca_env, tls):
     try:
         with pytest.raises(FetchConnectionError) as info:  # the proxy's 502 to CONNECT
             await fetch("https://store.example:8443/", proxy=proxy)
-        assert not isinstance(info.value, FetchTLSError)
+        assert type(info.value) is FetchConnectionError
         assert httpd.records[0][:2] == ("CONNECT", "store.example:8443")
     finally:
         httpd.shutdown()
@@ -927,6 +927,16 @@ def test_curl_code_97_through_a_proxy_is_a_proxy_failure():
     assert isinstance(mapped, FetchConnectionError)
     direct = _fetch._map_curl_error(error, received=False, raw=False, proxy=None)
     assert type(direct) is FetchConnectionError
+
+
+def test_refused_connect_is_the_store_failing_not_the_proxy():
+    """A proxy that answers CONNECT with 502 (say, for a dead domain) was reached."""
+    error = _curl_error("curl: (7) CONNECT tunnel failed, response 502", 7)
+    mapped = _fetch._map_curl_error(error, received=False, raw=False, proxy="http://h:1")
+    assert type(mapped) is FetchConnectionError
+    error = _curl_error("curl: (7) CONNECT tunnel failed, response 407", 7)
+    mapped = _fetch._map_curl_error(error, received=False, raw=False, proxy="http://h:1")
+    assert type(mapped) is FetchProxyAuthError
 
 
 def test_request_proxy_errors_show_only_the_label():

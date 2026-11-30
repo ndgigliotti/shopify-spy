@@ -884,7 +884,7 @@ class CurlCffiFetcher:
         )
 
 
-_CONNECT_407 = re.compile(r"CONNECT tunnel failed, response 407\b")
+_CONNECT_REFUSED = re.compile(r"CONNECT tunnel failed, response (\d+)")
 
 
 def _map_curl_error(
@@ -915,10 +915,14 @@ def _proxy_error(message: str, code: Any) -> FetchConnectionError | None:
     """The error naming the proxy's part in a connection failure through one, if known."""
     from curl_cffi.const import CurlECode
 
-    # libcurl reports a refused CONNECT only in its message: the exception's
-    # response.status_code is 0
-    if _CONNECT_407.search(message):
-        return FetchProxyAuthError(message)
+    # libcurl reports a refused CONNECT only in its message (the exception's
+    # response.status_code is 0), with code 7 as for an unreachable proxy
+    if refused := _CONNECT_REFUSED.search(message):
+        if refused.group(1) == "407":
+            return FetchProxyAuthError(message)
+        # The proxy answered: a 502 or 403 is most often about the store (a dead
+        # domain, a refused target), so it fails the request as it would direct
+        return None
     # Through a proxy, libcurl's only connection of its own is to the proxy
     if code in (CurlECode.COULDNT_RESOLVE_PROXY, CurlECode.COULDNT_CONNECT):
         return FetchProxyUnreachable(message)
