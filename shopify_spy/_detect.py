@@ -5,7 +5,8 @@
 2. The homepage, read for each platform's markers.
 3. Endpoint probes (the WooCommerce Store API, Magento's ``storeConfig``) when the
    markers are missing or conflict, or the homepage refused, failed or was slow
-   while ``/products.json`` answered.
+   while ``/products.json`` answered. BigCommerce, Squarespace and PrestaShop have
+   markers only, with no probe.
 
 A store with no platform detected is read as ``generic``. Each counted detection
 request has its own ``StoreStats``, which join the store's only where a run pinned
@@ -38,7 +39,7 @@ from shopify_spy._session import (
 logger = logging.getLogger("shopify_spy")
 
 # In tie-break and probe order
-ORDER = ("shopify", "woocommerce", "magento", "bigcommerce", "squarespace")
+ORDER = ("shopify", "woocommerce", "magento", "bigcommerce", "squarespace", "prestashop")
 GENERIC = "generic"
 
 MARKERS: dict[str, tuple[re.Pattern[str], ...]] = {
@@ -68,6 +69,12 @@ MARKERS: dict[str, tuple[re.Pattern[str], ...]] = {
     # Stencil themes and Catalyst (headless) storefronts both carry the platform meta
     "bigcommerce": (bigcommerce.platform_meta("stencil|catalyst"),),
     "squarespace": (re.compile(r"static1\.squarespace\.com", re.I),),
+    # The theme's global JS object (1.7 and 8) and 1.6's cart token variable; on the
+    # ground truth they matched all 15 PrestaShop homepages and no other class's
+    "prestashop": (
+        re.compile(r"\bvar\s+prestashop\s*="),
+        re.compile(r"\bvar\s+static_token\s*="),
+    ),
 }
 # Any page embedding a file hosted by the platform carries these, so they count only
 # when no platform's markers matched. BigCommerce's comes first: in the ground-truth
@@ -79,7 +86,7 @@ WEAK_SHOPIFY = re.compile(r"cdn\.shopify\.com", re.I)
 # Statuses that refuse rather than answer, with any 5xx
 _REFUSALS = frozenset({403, 407, 429})
 # The platforms with an endpoint probe (step 3), by name; Shopify's was step 1, and
-# BigCommerce and Squarespace have markers only
+# BigCommerce, Squarespace and PrestaShop have markers only
 _PROBED = {"woocommerce": "WooCommerce", "magento": "Magento"}
 _NO_RESPONSE = "no response"
 _NOT_CONFIRMED = "not confirmed"

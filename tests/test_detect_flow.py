@@ -34,6 +34,9 @@ from tests.test_bigcommerce_flow import REJECTED, GraphQL
 from tests.test_bigcommerce_flow import homepage as bc_homepage
 from tests.test_bigcommerce_flow import page as bc_page
 from tests.test_magento_flow import page as mg_page
+from tests.test_prestashop_flow import CLOTHES, entry, listing
+from tests.test_prestashop_flow import homepage as ps_homepage
+from tests.test_prestashop_flow import store as ps_store
 from tests.test_session import make_session
 from tests.test_squarespace_flow import store as sq_store
 from tests.test_woocommerce_flow import page as woo_page
@@ -339,6 +342,87 @@ def test_weak_bigcommerce_marker_reads_a_headless_bigcommerce_store():
 )
 def test_weak_bigcommerce_marker_precedence(page, found):
     assert _detect.markers(page) == found
+
+
+# --- PrestaShop by homepage markers ---
+
+# 1.7/8 themes declare the global JS object; 1.6 themes declare the cart token
+PRESTASHOP_HOMES = {
+    "var prestashop": ps_homepage()[1],
+    "var static_token": "<script>var static_token = 'tok';var prestashop_version = '1.6';</script>",
+}
+
+
+@pytest.mark.parametrize("marker", list(PRESTASHOP_HOMES))
+def test_prestashop_markers(marker):
+    assert _detect.markers(PRESTASHOP_HOMES[marker]) == ["prestashop"]
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        "<script>var prestashopVersion = 8;</script>",
+        "<p>Built with PrestaShop</p>",
+        '<link href="/themes/classic/assets/css/theme.css">',
+    ],
+    ids=["longer name", "text", "themes path"],
+)
+def test_prestashop_markers_need_the_variable(page):
+    assert _detect.markers(page) == []
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        *OTHER_ASSET_PATHS.values(),
+        *(home[1] for home in MAGENTO_HOMES.values()),
+        WOO_HOME[1],
+        SQUARESPACE_HOME[1],
+        bc_homepage(TOKEN)[1],
+        SHOPIFY_CDN,
+        BC_CDN,
+    ],
+)
+def test_prestashop_markers_stay_off_other_platforms(page):
+    assert not any(m.search(page) for m in _detect.MARKERS["prestashop"])
+
+
+@pytest.mark.parametrize("marker", list(PRESTASHOP_HOMES))
+def test_a_prestashop_homepage_has_no_other_platform_marker(marker):
+    page = PRESTASHOP_HOMES[marker] + '<link href="/modules/ps_shoppingcart/ps_shoppingcart.css">'
+    for platform, patterns in _detect.MARKERS.items():
+        if platform != "prestashop":
+            assert not any(m.search(page) for m in patterns), platform
+    assert not _detect.WEAK_SHOPIFY.search(page)
+    assert not _detect.WEAK_BIGCOMMERCE.search(page)
+
+
+def test_prestashop_is_last_in_order():
+    assert _detect.ORDER[-1] == "prestashop"
+
+
+@pytest.mark.parametrize("weak", [SHOPIFY_CDN, BC_CDN], ids=["shopify", "bigcommerce"])
+def test_prestashop_marker_wins_over_a_weak_marker(weak):
+    assert _detect.markers(weak + PRESTASHOP_HOMES["var prestashop"]) == ["prestashop"]
+
+
+def test_prestashop_store_is_detected_from_homepage_markers():
+    def routes():
+        return ps_store({CLOTHES: [listing(entry(1), entry(2))]})
+
+    detected, pinned = both(routes, "prestashop")
+    assert_parity(detected, pinned, "prestashop")
+    assert store_of(detected).status == "ok"
+    assert len(detected[0]) == 2
+    assert not [u for u in requested(detected[2]) if "/wp-json/" in u or "/graphql" in u]
+
+
+def test_squarespace_and_prestashop_markers_follow_order_without_a_probe():
+    home = html("<body></body>", SQUARESPACE_HOME[1] + PRESTASHOP_HOMES["var prestashop"])
+    assert _detect.markers(home[1]) == ["squarespace", "prestashop"]
+    detected, pinned = both(lambda: {**sq_store(), HOME: home}, "squarespace")
+    assert_parity(detected, pinned, "squarespace")
+    assert detected[2].count(STORE_API_PROBE) == detected[2].count(STORE_CONFIG) == 0
 
 
 ACME = "https://acme.myshopify.com"
@@ -1114,6 +1198,7 @@ def test_exception_in_detect_is_an_error(monkeypatch):
         (lambda: {HOME: MAGENTO_HOMES["module path"], magento_url(1): mg_page(1)}, "magento"),
         (lambda: {**sq_store(), HOME: SQUARESPACE_HOME}, "squarespace"),
         (lambda: {HOME: html("<body></body>")}, "generic"),
+        (lambda: ps_store({CLOTHES: [listing(entry(1))]}), "prestashop"),
         (lambda: {bulk_url(1): products(1), bulk_url(2): products(0)}, "shopify"),
         (
             lambda: {
@@ -1123,7 +1208,15 @@ def test_exception_in_detect_is_an_error(monkeypatch):
             "bigcommerce",
         ),
     ],
-    ids=["woocommerce", "magento", "squarespace", "generic", "shopify", "bigcommerce"],
+    ids=[
+        "woocommerce",
+        "magento",
+        "squarespace",
+        "generic",
+        "prestashop",
+        "shopify",
+        "bigcommerce",
+    ],
 )
 def test_finished_store_keeps_no_prefetched_response(monkeypatch, routes, platform):
     contexts: list[StoreContext] = []
