@@ -175,7 +175,24 @@ def _page(scenario, slug, host):
     return _html(_simple(slug, host))
 
 
-def _two_deep(path, host):
+def _mostly_categories(path, _query, host):
+    if path.startswith("/sale/"):
+        # Every other category page is gone, as most of sweatybetty's were
+        return None if int(path.removeprefix("/sale/cat")) % 2 else _links_page([])
+    if path.startswith("/shop/"):
+        return _html(_simple(path.rsplit("/", 1)[1].removesuffix(".html"), host))
+    return None
+
+
+def _robots_blocks_products(path, _query, host):
+    if path == "/":
+        return _links_page([f"/products/p{i}" for i in range(5)])
+    if path.startswith("/products/"):
+        return _html(_simple(path.removeprefix("/products/"), host))
+    return None
+
+
+def _two_deep(path, _query, host):
     """no_sitemap_two_deep: the homepage links to two categories, which link to the
     four products; the /private/ links are nofollow, by rel and by meta robots."""
     if path == "/":
@@ -223,6 +240,14 @@ def _endless(path, query, host):
     return None
 
 
+_SCENARIO_PAGES = {
+    "mostly_categories": _mostly_categories,
+    "no_sitemap_two_deep": _two_deep,
+    "endless_space": _endless,
+    "robots_blocks_products": _robots_blocks_products,
+}
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     scenario = ""
     hits: list
@@ -265,23 +290,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def _scenario_page(self, path, host):
         """A page of the link-following scenarios, or None for the shared routes."""
-        s = self.scenario
-        if s == "mostly_categories":
-            if path.startswith("/sale/"):
-                # Every other category page is gone, as most of sweatybetty's were
-                return None if int(path.removeprefix("/sale/cat")) % 2 else _links_page([])
-            if path.startswith("/shop/"):
-                return _html(_simple(path.rsplit("/", 1)[1].removesuffix(".html"), host))
-        if s == "no_sitemap_two_deep":
-            return _two_deep(path, host)
-        if s == "endless_space":
-            return _endless(path, urllib.parse.urlsplit(self.path).query, host)
-        if s == "robots_blocks_products":
-            if path == "/":
-                return _links_page([f"/products/p{i}" for i in range(5)])
-            if path.startswith("/products/"):
-                return _html(_simple(path.removeprefix("/products/"), host))
-        return None
+        route = _SCENARIO_PAGES.get(self.scenario)
+        return route(path, urllib.parse.urlsplit(self.path).query, host) if route else None
 
 
 @pytest.fixture
