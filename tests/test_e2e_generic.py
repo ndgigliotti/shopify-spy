@@ -14,7 +14,7 @@ import urllib.parse
 
 import pytest
 
-from shopify_spy._generic import FETCH_CONCURRENCY, PROBE_PAGES
+from shopify_spy._generic import DEAD_AFTER, FETCH_CONCURRENCY, MAX_LINK_PAGES, PROBE_PAGES
 from tests.test_e2e_diagnosis import _free_port
 
 pytestmark = pytest.mark.e2e
@@ -22,6 +22,8 @@ pytestmark = pytest.mark.e2e
 IN_STOCK = "https://schema.org/InStock"
 OUT_OF_STOCK = "https://schema.org/OutOfStock"
 CLIENT_RENDERED_PAGES = 60
+SALE_PAGES = 300  # mostly_categories: category pages listed before the products
+SHOP_PRODUCTS = 10
 
 
 def _offer(price, availability=IN_STOCK, **extra):
@@ -88,6 +90,17 @@ def _html(ld=None):
     return f"<html><head>{script}</head><body><div id='app'></div></body></html>".encode()
 
 
+def _links_page(links, head=""):
+    """A page without a Product whose body links to ``links`` (href or (href, rel))."""
+    anchors = "".join(
+        f'<a href="{link}">x</a>'
+        if isinstance(link, str)
+        else f'<a href="{link[0]}" rel="{link[1]}">x</a>'
+        for link in links
+    )
+    return f"<html><head>{head}</head><body>{anchors}</body></html>".encode()
+
+
 def _urlset(host, paths):
     locs = "".join(f"<url><loc>http://{host}{p}</loc></url>" for p in paths)
     return (
@@ -141,7 +154,15 @@ def _sitemaps(scenario, host):
         return {
             "/sitemap.xml": _urlset(host, ["/products/hat", "/products/cap", "/products/scarf"])
         }
-    return {}  # no_sitemap
+    if scenario == "mostly_categories":
+        # sweatybetty.com's order: category pages that answer 404 or carry no
+        # Product, then the products, of a shape with no better prior than theirs
+        sales = [f"/sale/cat{k}" for k in range(SALE_PAGES)]
+        products = [f"/shop/tops/run-tee{chr(97 + k)}.html" for k in range(SHOP_PRODUCTS)]
+        return {"/sitemap.xml": _urlset(host, sales + products)}
+    if scenario == "robots_blocks_products":
+        return {"/sitemap.xml": _urlset(host, [f"/products/p{i}" for i in range(5)])}
+    return {}  # no_sitemap, no_sitemap_two_deep, endless_space
 
 
 def _page(scenario, slug, host):
@@ -152,6 +173,54 @@ def _page(scenario, slug, host):
     if slug == "tee":
         return _html(_tee(host))
     return _html(_simple(slug, host))
+
+
+def _two_deep(path, host):
+    """no_sitemap_two_deep: the homepage links to two categories, which link to the
+    four products; the /private/ links are nofollow, by rel and by meta robots."""
+    if path == "/":
+        return _links_page(
+            [
+                "/collections/a",
+                "/collections/b",
+                "/collections/hidden",
+                ("/private/one", "nofollow"),
+            ]
+        )
+    if path == "/collections/a":
+        return _links_page(["/products/hat", "/products/cap", "/"])
+    if path == "/collections/b":
+        return _links_page(["/products/scarf", "/products/glove", "/collections/a"])
+    if path == "/collections/hidden":
+        return _links_page(["/private/two"], '<meta name="robots" content="nofollow">')
+    if path.startswith("/products/"):
+        return _html(_simple(path.removeprefix("/products/"), host))
+    return None
+
+
+def _endless(path, query, host):
+    """endless_space: a calendar with a next and a previous month on every page, and
+    facet pages that link to 20 more facets each, without end. Every facet page has
+    its own first segment, so no URL shape gets enough pages to be dropped."""
+    if path == "/":
+        return _links_page(["/products/hat", "/calendar/2026/1", "/f0/all"])
+    if path in ("/products/hat", "/products/cap"):
+        return _html(_simple(path.removeprefix("/products/"), host))
+    if path.startswith("/calendar/"):
+        year, month = (int(x) for x in path.split("/")[2:4])
+        n = year * 12 + month - 1
+        nxt, prev = divmod(n + 1, 12), divmod(n - 1, 12)
+        days = [f"/calendar/{year}/{month}/{d}" for d in range(1, 29)]
+        return _links_page(
+            [f"/calendar/{nxt[0]}/{nxt[1] + 1}", f"/calendar/{prev[0]}/{prev[1] + 1}", *days]
+        )
+    if path.endswith("/all"):
+        facet = path.split("/")[1]
+        page = int(urllib.parse.parse_qs(query).get("page", ["1"])[0])
+        facets = [f"/{facet}-{k}/all" for k in range(20)]
+        extra = ["/products/cap"] if facet == "f0" else []
+        return _links_page([*extra, *facets, f"{path}?color=red", f"{path}?page={page + 1}"])
+    return None
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -178,9 +247,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(
                     200, b"User-agent: *\nSitemap: /sitemaps/index.xml\n", "text/plain"
                 )
+            if s == "robots_blocks_products":
+                return self._send(200, b"User-agent: *\nDisallow: /products/\n", "text/plain")
             return self._send(404)
         if (doc := _sitemaps(s, host).get(self.path)) is not None:
             return self._send(200, doc, "application/xml")
+        if (page := self._scenario_page(path, host)) is not None:
+            return self._send(200, page)
         if path == "/blog/hello":
             return self._send(200, _html())
         if path.startswith("/products/"):
@@ -189,6 +262,26 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(503)
             return self._send(200, _page(s, slug, host))
         return self._send(404)
+
+    def _scenario_page(self, path, host):
+        """A page of the link-following scenarios, or None for the shared routes."""
+        s = self.scenario
+        if s == "mostly_categories":
+            if path.startswith("/sale/"):
+                # Every other category page is gone, as most of sweatybetty's were
+                return None if int(path.removeprefix("/sale/cat")) % 2 else _links_page([])
+            if path.startswith("/shop/"):
+                return _html(_simple(path.rsplit("/", 1)[1].removesuffix(".html"), host))
+        if s == "no_sitemap_two_deep":
+            return _two_deep(path, host)
+        if s == "endless_space":
+            return _endless(path, urllib.parse.urlsplit(self.path).query, host)
+        if s == "robots_blocks_products":
+            if path == "/":
+                return _links_page([f"/products/p{i}" for i in range(5)])
+            if path.startswith("/products/"):
+                return _html(_simple(path.removeprefix("/products/"), host))
+        return None
 
 
 @pytest.fixture
@@ -209,7 +302,7 @@ def stores():
         server.shutdown()
 
 
-def _scrape(tmp_path, urls):
+def _scrape(tmp_path, urls, extra_args=()):
     result = subprocess.run(
         [
             sys.executable,
@@ -227,6 +320,7 @@ def _scrape(tmp_path, urls):
             "--bail",
             "30",
             "--quiet",
+            *extra_args,
         ],
         capture_output=True,
         text=True,
@@ -236,8 +330,9 @@ def _scrape(tmp_path, urls):
     status_files = list(tmp_path.glob("status/*_status.json"))
     assert status_files, result.stdout + result.stderr
     status = json.loads(status_files[0].read_text())
-    (csv_file,) = list(tmp_path.rglob("*.csv"))
-    rows = list(csv.DictReader(csv_file.open(newline="", encoding="utf-8")))
+    # A run without items writes no CSV
+    csv_files = list(tmp_path.rglob("*.csv"))
+    rows = [r for f in csv_files for r in csv.DictReader(f.open(newline="", encoding="utf-8"))]
     return result, status, rows
 
 
@@ -307,3 +402,57 @@ def test_cli_scrapes_generic_stores(tmp_path, stores):
 
     assert set(by_store[urls["page_503"].removeprefix("http://")]) == {"hat", "cap"}
     assert set(by_store[urls["xmlsitemap_php"].removeprefix("http://")]) == {"hat", "cap"}
+
+
+def _store_hits(hits):
+    """The requests besides robots.txt and the sitemaps."""
+    return [h for h in hits if h != "/robots.txt" and not h.startswith("/sitemap")]
+
+
+def test_ranking_reads_products_before_a_dead_category_shape(tmp_path, stores):
+    url, hits = stores("mostly_categories")
+    result, status, rows = _scrape(tmp_path, [url], ["--limit", "3"])
+    (entry,) = status["urls"]
+    assert (entry["code"], entry["items"], entry["finish_reason"]) == ("ok", 3, "item_limit"), (
+        result.stderr
+    )
+    assert len(rows) == 3
+    store = _store_hits(hits)
+    assert len(store) <= 40, store
+    # /sale/{slug} is dropped after DEAD_AFTER pages; only those in flight follow
+    assert len([h for h in store if h.startswith("/sale/")]) <= DEAD_AFTER + FETCH_CONCURRENCY
+
+
+def test_no_sitemap_follows_links_two_deep(tmp_path, stores):
+    url, hits = stores("no_sitemap_two_deep")
+    result, status, rows = _scrape(tmp_path, [url])
+    (entry,) = status["urls"]
+    assert (entry["code"], entry["items"], entry["complete"]) == ("partial", 4, False), (
+        result.stderr
+    )
+    assert {r["handle"] for r in rows} == {"hat", "cap", "scarf", "glove"}
+    assert "following links from the homepage" in entry["hint"]
+    assert "/collections/hidden" in hits
+    assert not [h for h in hits if h.startswith("/private/")]
+
+
+def test_endless_link_space_ends(tmp_path, stores):
+    url, hits = stores("endless_space")
+    result, status, rows = _scrape(tmp_path, [url])
+    (entry,) = status["urls"]
+    assert (entry["code"], entry["items"], entry["complete"]) == ("partial", 2, False), (
+        result.stderr
+    )
+    assert {r["handle"] for r in rows} == {"hat", "cap"}
+    assert "following links from the homepage" in entry["hint"]
+    assert "stopped following links" in entry["hint"]
+    assert len(hits) <= MAX_LINK_PAGES + FETCH_CONCURRENCY + 10
+
+
+def test_robots_blocks_the_product_path(tmp_path, stores):
+    url, hits = stores("robots_blocks_products")
+    result, status, rows = _scrape(tmp_path, [url])
+    (entry,) = status["urls"]
+    assert (entry["code"], entry["items"]) == ("error", 0), result.stderr
+    assert rows == []
+    assert not [h for h in hits if h.startswith("/products/")]
