@@ -2,6 +2,7 @@
 
 import ast
 import inspect
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -216,6 +217,21 @@ def test_install_pins_match():
         for pin in re.findall(r"shopify-spy>=(\d+\.\d+)", text)
     }
     assert len(pins) == 1, pins
+
+
+def test_plugin_marketplace():
+    # Pinned to the release tag, like the README's links, so the plugin serves the released
+    # skill rather than master's.
+    market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text())
+    assert market["name"] == "shopify-spy"
+    assert "email" not in market["owner"]
+    [plugin] = market["plugins"]
+    assert plugin["name"] == "shopify-spy"
+    assert plugin["source"] == {
+        "source": "github",
+        "repo": "ndgigliotti/shopify-spy",
+        "ref": f"v{_version()}",
+    }
 
 
 @pytest.mark.parametrize("name", SKILL_FILES)
