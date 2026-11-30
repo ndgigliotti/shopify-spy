@@ -133,6 +133,9 @@ class _Detection:
         self.facts.append(fact)
         self.inconclusive = self.inconclusive or inconclusive
 
+    def summary(self) -> str | None:
+        return "; ".join(self.facts) or None
+
     def found(self, platform: str, source: str) -> str:
         self.ctx.detection = "detected"
         logger.info("Detected %s for %s (%s)", platform, self.ctx.url, source)
@@ -142,14 +145,14 @@ class _Detection:
         self.ctx.detection = "not_detected"
         # A generic verdict needs no note when every request answered
         if self.inconclusive:
-            self.ctx.detection_note = "; ".join(self.facts)
+            self.ctx.detection_note = self.summary()
         logger.info("No platform detected for %s; reading it as generic", self.ctx.url)
         return GENERIC
 
     def failed(self, why: str) -> None:
         """End detection without a verdict; ``ctx.detection`` stays "failed"."""
         logger.info("Couldn't detect the platform of %s: %s", self.ctx.url, why)
-        self.ctx.detection_note = "; ".join(self.facts) or None
+        self.ctx.detection_note = self.summary()
         self.session.stats.add(self.homepage_stats)
         if not self.homepage_failed:
             self.session.stats.add(self.products_stats)
@@ -386,5 +389,5 @@ async def detect(ctx: StoreContext) -> str | None:
         detection.note_probes()
         if detection.waiting_on is not None:
             detection.facts.append(f"cut short waiting on {detection.waiting_on}")
-        ctx.detection_note = "; ".join(detection.facts) or None
+        ctx.detection_note = detection.summary()
         raise
