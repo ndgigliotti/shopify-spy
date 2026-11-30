@@ -1,5 +1,6 @@
 """Wix adapter flows through spy.scrape with a FakeFetcher."""
 
+import csv
 import json
 import logging
 from pathlib import Path
@@ -596,6 +597,48 @@ def test_item_limit_sends_one_post():
     )
     assert len(posts(fetcher)) == 1
     assert result.stores[0].items == 1
+
+
+def test_unified_rows_decode_variants(tmp_path):
+    options = [
+        {"id": "opt-size", "title": "Size", "selections": [{"id": 1, "value": "S"}]},
+        {"id": "opt-color", "title": "Color", "selections": [{"id": 2, "value": "Red"}]},
+    ]
+    variant = {
+        "id": "v1",
+        "optionsSelections": [2, 1],
+        "sku": "TEE-S-RED",
+        "price": 12.0,
+        "comparePrice": 15.0,
+        "inventory": {"status": "in_stock", "quantity": 0},
+    }
+    tee = wix_product(0, options=options, productItems=[variant], discountedPrice=8.0)
+    items, _, _, _ = scrape_wix({0: wix_page([tee, wix_product(1, discountedPrice=8.0)], 2)})
+    path = tmp_path / "out.csv"
+    spy.write_items(items, path)
+    tee_row, plain_row = list(csv.DictReader(path.open(newline="", encoding="utf-8")))
+    assert (tee_row["platform"], tee_row["source"], tee_row["handle"]) == (
+        "wix",
+        "catalog_api",
+        "product-0",
+    )
+    assert (tee_row["variant_id"], tee_row["sku"], tee_row["variant_title"]) == (
+        "v1",
+        "TEE-S-RED",
+        "S / Red",
+    )
+    assert (tee_row["option1"], tee_row["option2"], tee_row["options"]) == (
+        "S",
+        "Red",
+        "Size, Color",
+    )
+    assert (tee_row["price"], tee_row["compare_at_price"], tee_row["available"]) == (
+        "12.0",
+        "15.0",
+        "true",
+    )
+    assert (plain_row["sku"], plain_row["price"], plain_row["currency"]) == ("SKU1", "8.0", "USD")
+    assert plain_row["image_url"] == "https://static.wixstatic.com/media/image-1.jpg"
 
 
 @pytest.mark.parametrize(

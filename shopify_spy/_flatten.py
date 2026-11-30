@@ -14,8 +14,11 @@ GraphQL ``edges``/``node`` connections read through. Generic products get a row 
 ``hasVariant`` Product, else per offer in a list of offers, else one row; Squarespace
 items read from product pages are generic products. Squarespace ``?format=json``
 products get a row per ``structuredContent.variants`` entry, or one row priced from
-``structuredContent`` when there are none (a digital product). JSONL, JSON and XML keep
-each platform's native item shape.
+``structuredContent`` when there are none (a digital product). Wix catalog products
+get a row per ``productItems`` entry, its options decoded through the product's
+``options``, or one row from the product's own SKU, price and stock; Wix items read
+from product pages are generic products. JSONL, JSON and XML keep each platform's
+native item shape.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from typing import Any
 
 from shopify_spy import _jsonld as jsonld
 from shopify_spy import _squarespace as squarespace
+from shopify_spy import _wix as wix
 from shopify_spy._bigcommerce import image_list, nodes
 from shopify_spy._magento import _dig, gallery_urls
 from shopify_spy._summary import (
@@ -40,11 +44,13 @@ from shopify_spy._summary import (
     is_generic,
     is_magento,
     is_squarespace,
+    is_wix,
     magento_price,
     shopify_price_range,
     squarespace_price,
     squarespace_variants,
     summarize,
+    wix_price,
     woo_money,
 )
 from shopify_spy._utils import dicts
@@ -130,6 +136,8 @@ def _builder(item: dict[str, Any]) -> Callable[[dict[str, Any]], list[dict[str, 
         return _magento
     if is_squarespace(item):
         return _squarespace
+    if is_wix(item):
+        return _wix
     if is_generic(item):
         return _generic
     # Before WooCommerce: both have a prices dict
@@ -141,8 +149,8 @@ def _builder(item: dict[str, Any]) -> Callable[[dict[str, Any]], list[dict[str, 
 
 
 def item_platform(item: dict[str, Any]) -> str | None:
-    """``"shopify"``, ``"woocommerce"``, ``"magento"``, ``"bigcommerce"``, ``"generic"``
-    or ``"squarespace"``; None when it isn't a scraped item."""
+    """``"shopify"``, ``"woocommerce"``, ``"magento"``, ``"bigcommerce"``, ``"generic"``,
+    ``"squarespace"`` or ``"wix"``; None when it isn't a scraped item."""
     builder = _builder(item)
     if builder is _generic:
         return item["platform"]
@@ -587,6 +595,89 @@ def _squarespace_available(variant: dict[str, Any]) -> bool | None:
     return quantity > 0
 
 
+def _wix(item: dict[str, Any]) -> list[dict[str, Any]]:
+    summary = summarize(item)
+    options = dicts(item.get("options"))
+    variants = dicts(item.get("productItems"))
+    images = wix.image_urls(item)
+    updated = item.get("lastUpdated")
+    product = {
+        "platform": "wix",
+        "kind": "product",
+        "store": item.get("store"),
+        "id": summary.id,
+        "handle": item.get("urlPart"),
+        "title": summary.title,
+        "vendor": item.get("brand"),
+        "product_type": item.get("productType"),
+        "categories": _strings(item.get("categories")),
+        "options": _join(o.get("title") for o in options),
+        "created_at": _epoch_ms(item.get("creationDate")),
+        # 0 on a product never updated
+        "updated_at": _epoch_ms(updated) if updated else None,
+        "description": _text(item.get("description")),
+        "html_url": item.get("html_url"),
+        "image_url": images[0] if images else None,
+        "image_count": len(images),
+        "currency": summary.currency,
+        "min_price": summary.min_price,
+        "max_price": summary.max_price,
+        "variant_count": len(variants),
+        **_wix_offer(item, item.get("isInStock")),
+        "source": item.get("source"),
+    } | _image_paths(item)
+    # Selection ids are unique within a product: each names its option and value
+    selections = {
+        s["id"]: (o.get("id"), s.get("value"))
+        for o in options
+        for s in dicts(o.get("selections"))
+        if isinstance(s.get("id"), (int, str))
+    }
+    order = [o.get("id") for o in options]
+    in_stock = item.get("isInStock")
+    return [_wix_variant(product, v, selections, order, in_stock) for v in variants] or [product]
+
+
+def _wix_variant(
+    product: dict[str, Any],
+    variant: dict[str, Any],
+    selections: dict[Any, tuple[Any, Any]],
+    order: list[Any],
+    in_stock: Any,
+) -> dict[str, Any]:
+    """A ``productItems`` entry's row; option1-3 follow the ``options`` column."""
+    chosen = variant.get("optionsSelections")
+    ids = [i for i in chosen if isinstance(i, (int, str))] if isinstance(chosen, list) else []
+    labels = dict(selections[i] for i in ids if i in selections)
+    offer = _wix_offer(variant, in_stock)
+    if offer["price"] is None:
+        offer |= {k: product[k] for k in ("price", "compare_at_price")}
+    return product | {"variant_id": variant.get("id")} | _variant_options(labels, order) | offer
+
+
+def _wix_offer(data: dict[str, Any], in_stock: Any) -> dict[str, Any]:
+    """The price, SKU and stock columns of a Wix product or ``productItems`` entry.
+
+    In stock by ``inventory.status`` (``"in_stock"`` whatever the quantity), else a
+    positive ``inventory.quantity``, else ``in_stock``: the product's ``isInStock``.
+    """
+    price, compare = wix_price(data)
+    status = _dig(data, "inventory", "status")
+    quantity = _dig(data, "inventory", "quantity")
+    if isinstance(status, str):
+        available = status == "in_stock"
+    elif isinstance(quantity, (int, float)) and not isinstance(quantity, bool):
+        available = quantity > 0
+    else:
+        available = in_stock if isinstance(in_stock, bool) else None
+    return {
+        "sku": data.get("sku"),
+        "price": price,
+        "compare_at_price": compare,
+        "available": available,
+    }
+
+
 def _epoch_ms(value: Any) -> str | None:
     """Epoch milliseconds as ISO 8601 UTC, to the second; None for anything else."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -732,6 +823,7 @@ _PLATFORMS: dict[Callable[[dict[str, Any]], list[dict[str, Any]]], str] = {
     _bigcommerce: "bigcommerce",
     _generic: "generic",
     _squarespace: "squarespace",
+    _wix: "wix",
 }
 
 
