@@ -108,7 +108,14 @@ async def read_pages(
         if (reason := listing.no_page_reason(product_shape)) is not None:
             await pages.probe_others()
             raise GenericError(reason)
-        return listing.complete  # no on-site page listed: empty
+        if pages.linked_ok:
+            # The homepage's links led to pages that answered without a Product:
+            # the store has pages, so an error, not an empty store
+            await pages.probe_others()
+            raise GenericError(
+                f"no page listed ({', '.join(listing.roots)}); {pages.link_reason()}"
+            )
+        return listing.complete  # no on-site page listed, nor any linked: empty
     await pages.probe_others()
     reason = f"{pages.reason()}; {pages.stopped_by()}"
     if pages.home_seeded:

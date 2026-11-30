@@ -680,6 +680,20 @@ def test_empty_sitemap_is_empty():
     assert s.complete
 
 
+def test_empty_sitemap_and_a_fruitless_link_walk_is_an_error():
+    routes = {
+        SITEMAP: urlset(),
+        HOME: links("/c/one", "/c/two"),
+        f"{STORE}/c/one": blank_page(),
+        f"{STORE}/c/two": blank_page(),
+    }
+    _, result, _ = scrape_ld(routes)
+    [s] = result.stores
+    assert s.status == "error"
+    assert f"no page listed ({SITEMAP}); then followed links from the homepage" in s.errors[0]
+    assert "3 pages checked, none with a Product" in s.errors[0]
+
+
 # --- No sitemap ---
 
 
