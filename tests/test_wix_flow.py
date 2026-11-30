@@ -12,7 +12,17 @@ from shopify_spy._config import Platform
 from shopify_spy._fetch import FetchConnectionError, Seq
 from shopify_spy._runner import ADAPTERS
 from shopify_spy._wix import _QUERY, API_PATH, CATALOG, PAGE_SIZE, TOKEN, TOKENS_PATH
-from tests.flow_support import STORE, redirect, scrape, wix_page, wix_product, wix_tokens
+from tests.flow_support import (
+    STORE,
+    product_page,
+    redirect,
+    scrape,
+    sitemapindex,
+    urlset,
+    wix_page,
+    wix_product,
+    wix_tokens,
+)
 
 TOKENS = f"{STORE}{TOKENS_PATH}"
 API = f"{STORE}{API_PATH}"
@@ -28,6 +38,37 @@ def errors(*messages, data=None):
 
 
 REJECTED = (401, errors("token expired"))
+SITEMAP = f"{STORE}/sitemap.xml"
+PRODUCTS_SITEMAP = f"{STORE}/store-products-sitemap.xml"
+PAGES_SITEMAP = f"{STORE}/pages-sitemap.xml"
+SLUGS = ["tee", "mug", "cap"]
+
+
+def product_url(slug):
+    return f"{STORE}/product-page/{slug}"
+
+
+def node(slug):
+    return {
+        "@context": "https://schema.org",
+        "@type": "Product",
+        "name": slug.title(),
+        "url": product_url(slug),
+        "offers": {"@type": "Offer", "price": "20.00", "priceCurrency": "USD"},
+    }
+
+
+def pages(slugs=SLUGS, page=None):
+    """A Wix site's sitemaps: an index naming the products and pages sitemaps, and a
+    product page per slug (``page`` overrides each)."""
+    routes = {
+        SITEMAP: sitemapindex(PAGES_SITEMAP, PRODUCTS_SITEMAP),
+        PAGES_SITEMAP: urlset(f"{STORE}/about", f"{STORE}/shop"),
+        PRODUCTS_SITEMAP: urlset(*map(product_url, slugs)),
+    }
+    for slug in slugs:
+        routes[product_url(slug)] = page or product_page(node(slug))
+    return routes
 
 
 class Catalog:
@@ -280,27 +321,64 @@ def test_first_page_429_is_rate_limited():
     assert len(posts(fetcher)) == 1
 
 
-@pytest.mark.parametrize(
+REFUSALS = pytest.mark.parametrize(
     "answer",
     [(403, ""), (403, "<html></html>", CHALLENGE), (503, "<html></html>", CHALLENGE)],
     ids=["403", "403-challenge", "503-challenge"],
 )
-def test_refused_token_is_not_repeated(answer):
-    _, result, fetcher, _ = scrape_wix({0: page(1)}, tokens=answer)
+
+
+@REFUSALS
+def test_refused_token_reads_the_product_pages(answer):
+    items, result, fetcher, _ = scrape_wix({0: page(1)}, tokens=answer, routes=pages())
     assert fetcher.count(TOKENS) == 1
     assert posts(fetcher) == []
+    assert [i["name"] for i in items] == ["Tee", "Mug", "Cap"]
+    assert {i["platform"] for i in items} == {"wix"}
+    assert {i["source"] for i in items} == {"product_page"}
     store = result.stores[0]
-    assert store.status in ("forbidden", "unavailable")
+    assert store.status == "ok"
+    assert store.products_from == "product pages"
     assert store.identity_changes == 0
+    assert (store.challenge is not None) == (len(answer) == 3)
 
 
-def test_refused_first_page_is_not_repeated():
-    _, result, fetcher, _ = scrape_wix({0: (403, "")})
+@REFUSALS
+def test_refused_first_page_reads_the_product_pages(answer):
+    items, result, fetcher, _ = scrape_wix({0: answer}, routes=pages())
     assert len(posts(fetcher)) == 1
     assert fetcher.count(TOKENS) == 1
+    assert {i["source"] for i in items} == {"product_page"}
+    store = result.stores[0]
+    assert store.status == "ok"
+    assert store.products_from == "product pages"
+    assert store.identity_changes == 0
+
+
+@pytest.mark.parametrize(
+    ("tokens", "pages_"),
+    [((403, ""), {0: page(1)}), (None, {0: (403, "")}), ((403, "<html></html>", CHALLENGE), {})],
+    ids=["token-403", "first-page-403", "token-403-challenge"],
+)
+def test_refusal_with_no_sitemap_is_forbidden(tokens, pages_, caplog):
+    with caplog.at_level(logging.WARNING, logger="shopify_spy"):
+        items, result, _, _ = scrape_wix(pages_, tokens=tokens)
+    assert items == []
     store = result.stores[0]
     assert store.status == "forbidden"
-    assert store.identity_changes == 0
+    assert store.errors == []
+    assert store.products_from is None
+    assert "HTTP 403" in caplog.text
+    assert "no sitemap answered 2xx: HTTP 404" in caplog.text
+
+
+def test_503_challenge_with_no_sitemap_is_an_error():
+    _, result, _, _ = scrape_wix({0: page(1)}, tokens=(503, "<html></html>", CHALLENGE))
+    store = result.stores[0]
+    assert store.status == "error"
+    assert "HTTP 503 (a challenge)" in store.errors[0]
+    assert "no sitemap answered 2xx: HTTP 404" in store.errors[0]
+    assert store.challenge is not None
 
 
 @pytest.mark.parametrize(
@@ -317,27 +395,112 @@ def test_refused_first_page_is_not_repeated():
         (None, {0: {"data": {"catalog": None}}}, "no catalog products"),
     ],
 )
-def test_outright_api_failure_ends_the_store(tokens, pages, why):
-    items, result, _, _ = scrape_wix(pages, tokens=tokens)
+def test_outright_api_failure_reads_the_product_pages(tokens, pages, why, caplog):
+    with caplog.at_level(logging.WARNING, logger="shopify_spy"):
+        items, result, _, _ = scrape_wix(pages, tokens=tokens, routes=globals()["pages"]())
+    assert [i["name"] for i in items] == ["Tee", "Mug", "Cap"]
+    assert {(i["platform"], i["source"]) for i in items} == {("wix", "product_page")}
+    store = result.stores[0]
+    assert store.status == "ok"
+    assert store.complete
+    assert store.products_from == "product pages"
+    assert why in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("tokens", "pages"),
+    [
+        ((404, ""), {0: page(1)}),
+        (None, {0: errors("Cannot query field")}),
+        (None, {0: (500, "")}),
+    ],
+    ids=["token-404", "graphql-errors", "500"],
+)
+def test_outright_api_failure_with_no_sitemap_is_an_error(tokens, pages):
+    items, result, _, _ = scrape_wix(pages, tokens=tokens, retries=0)
     assert items == []
     store = result.stores[0]
     assert store.status == "error"
-    assert why in store.errors[0]
+    assert "no product pages read (no sitemap answered 2xx: HTTP 404)" in store.errors[0]
+    assert store.products_from is None
 
 
-def test_failed_first_request_ends_the_store():
-    pages = {0: FetchConnectionError("connection reset")}
-    _, result, _, _ = scrape_wix(pages, retries=0)
+def test_failed_first_request_reads_the_product_pages():
+    pages_ = {0: FetchConnectionError("connection reset")}
+    items, result, _, _ = scrape_wix(pages_, retries=0, routes=pages())
+    assert len(items) == 3
+    assert result.stores[0].status == "ok"
+
+
+def test_failed_first_request_with_no_sitemap_is_an_error():
+    pages_ = {0: FetchConnectionError("connection reset")}
+    _, result, _, _ = scrape_wix(pages_, retries=0)
     assert result.stores[0].status == "error"
     assert "request failed" in result.stores[0].errors[0]
 
 
-def test_robots_disallowing_the_api_ends_the_store():
+def test_robots_disallowing_the_api_reads_the_product_pages():
     robots = (200, "User-agent: *\nDisallow: /_api/\n")
-    _, result, fetcher, _ = scrape_wix({0: page(1)}, routes={f"{STORE}/robots.txt": robots})
-    assert result.stores[0].status == "error"
-    assert "robots.txt" in result.stores[0].errors[0]
+    routes = {f"{STORE}/robots.txt": robots, **pages()}
+    items, result, fetcher, _ = scrape_wix({0: page(1)}, routes=routes)
     assert fetcher.count(TOKENS) == 0
+    assert len(items) == 3
+    assert result.stores[0].status == "ok"
+    assert result.stores[0].products_from == "product pages"
+
+
+@pytest.mark.parametrize(
+    ("routes", "outcome"),
+    [
+        ({}, "no product pages read (no sitemap answered 2xx: HTTP 404)"),
+        (
+            {SITEMAP: (403, ""), f"{STORE}/sitemap_index.xml": (403, "")},
+            "no product pages read (no sitemap answered 2xx: HTTP 403, HTTP 404)",
+        ),
+        (
+            {
+                f"{STORE}/robots.txt": (
+                    200,
+                    "User-agent: *\nDisallow: /sitemap\nDisallow: /xmlsitemap\n",
+                )
+            },
+            "no product pages read (robots.txt disallows the sitemaps)",
+        ),
+        ({SITEMAP: urlset()}, "no product pages read (the sitemap lists no product page)"),
+        (
+            {SITEMAP: urlset(f"{STORE}/about")},
+            "no product page (/product-page/<slug>) among the 1 pages listed",
+        ),
+        (
+            pages(page=product_page({"@type": "WebPage"})),
+            "no schema.org Product",
+        ),
+    ],
+    ids=["404", "403", "robots", "empty-sitemap", "no-product-page", "no-product-data"],
+)
+def test_graphql_errors_with_no_pages_name_both_reasons(routes, outcome):
+    items, result, _, _ = scrape_wix({0: errors("Cannot query field")}, routes=routes)
+    assert items == []
+    store = result.stores[0]
+    assert store.status == "error"  # never empty
+    assert "Cannot query field" in store.errors[0]
+    assert outcome in store.errors[0]
+    assert store.products_from is None
+
+
+def test_no_item_reason_is_the_api_reason_before_the_pages(monkeypatch):
+    seen = []
+    read_pages = _wix.generic.read_pages
+
+    async def spy_read_pages(ctx, *args, **kwargs):
+        seen.append(ctx.no_item_reason)
+        return await read_pages(ctx, *args, **kwargs)
+
+    monkeypatch.setattr(_wix.generic, "read_pages", spy_read_pages)
+    scrape_wix({0: errors("Cannot query field")}, routes=pages())
+    assert len(seen) == 1
+    assert seen[0].startswith(f"{API} offset 0")
+    assert "Cannot query field" in seen[0]
 
 
 def test_graphql_errors_beside_products_keep_the_products(caplog):
@@ -373,10 +536,34 @@ def test_empty_page_before_total_stops():
     assert result.stores[0].status == "partial"
 
 
-def test_empty_first_page_is_empty():
-    items, result, _, _ = scrape_wix({0: wix_page([], 0)})
+@pytest.mark.parametrize(
+    "routes", [{}, {SITEMAP: urlset()}, pages(slugs=[])], ids=["no-sitemap", "empty", "no-locs"]
+)
+def test_empty_first_page_with_no_pages_is_empty(routes):
+    items, result, _, _ = scrape_wix({0: wix_page([], 0)}, routes=routes)
     assert items == []
-    assert result.stores[0].status == "empty"
+    store = result.stores[0]
+    assert store.status == "empty"
+    assert store.errors == []
+    assert store.products_from is None
+
+
+@pytest.mark.parametrize("answer", [wix_page([], 0), wix_page([], 5)], ids=["total-0", "list"])
+def test_empty_first_page_reads_the_product_pages(answer, caplog):
+    with caplog.at_level(logging.WARNING, logger="shopify_spy"):
+        items, result, _, _ = scrape_wix({0: answer}, routes=pages())
+    assert len(items) == 3
+    assert {i["source"] for i in items} == {"product_page"}
+    assert result.stores[0].status == "ok"
+    assert "the catalog API listed no products" in caplog.text
+
+
+def test_empty_first_page_then_a_page_without_a_product_is_an_error():
+    routes = pages(page=product_page({"@type": "WebPage"}))
+    _, result, _, _ = scrape_wix({0: wix_page([], 0)}, routes=routes)
+    store = result.stores[0]
+    assert store.status == "error"
+    assert "the catalog API listed no products" in store.errors[0]
 
 
 def test_item_limit_sends_one_post():

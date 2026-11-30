@@ -8,6 +8,11 @@ to ``/_api/wix-ecommerce-storefront-web/api``. The adapter takes that token and 
 only for public catalog fields, each checked live. A rejected token (401 or 403)
 fetches the tokens again once, as tokens expire.
 
+When the API fails outright, refuses with a 403 or a challenge (not a 429), or lists
+no products on its first page, the product pages that ``/store-products-sitemap.xml``
+lists are read with the ``generic`` platform's reader instead, each item the page's
+Product node with ``platform="wix"`` and ``source="product_page"``.
+
 No language or currency is chosen, so the site's default is scraped.
 """
 
@@ -16,12 +21,14 @@ from __future__ import annotations
 import json
 import logging
 import urllib.parse
+from collections import Counter
 from typing import Any
 
+from shopify_spy import _generic as generic
 from shopify_spy._fetch import Response
 from shopify_spy._magento import _dig, _first_error
 from shopify_spy._policy import is_challenge
-from shopify_spy._session import Emit, RequestFailed, RequestKind, StoreContext
+from shopify_spy._session import Emit, RequestFailed, RequestKind, StoreContext, StoreStats
 from shopify_spy._utils import dicts, origin
 
 __all__ = ["WixError", "image_urls", "is_product_url", "run"]
@@ -77,10 +84,11 @@ class WixError(Exception):
 class _Failure(Exception):
     """A token or first-page request that didn't give what the adapter needs."""
 
-    def __init__(self, outcome: str, message: str) -> None:
+    def __init__(self, outcome: str, message: str, status: int | None = None) -> None:
         super().__init__(message)
         self.outcome = outcome
         self.message = message
+        self.status = status  # the answer's HTTP status, if there was one
 
 
 def is_product_url(url: str) -> bool:
@@ -120,7 +128,7 @@ async def _token(ctx: StoreContext, site: str) -> tuple[str, str]:
     if response is None:
         raise _Failure(_FAILED, f"{url}: disallowed by robots.txt")
     if (outcome := _outcome(response)) is not None:
-        raise _Failure(outcome, f"{url}: {_status(response)}")
+        raise _Failure(outcome, f"{url}: {_status(response)}", response.status)
     data = response.json_or_none()
     apps = _dig(data, "apps")
     if not isinstance(apps, dict):
@@ -154,30 +162,85 @@ def _status(response: Response) -> str:
 
 
 async def _first_failure(ctx: StoreContext, emit: Emit, failure: _Failure) -> bool:
-    """End a store whose tokens or first catalog page failed."""
+    """End a store whose tokens or first catalog page failed: a 429 is left to
+    diagnose(), anything else reads the product pages."""
     if failure.outcome == _LIMITED:
         logger.info("Wix %s: rate limited: %s", ctx.url, failure.message)
         return False
     if failure.outcome == _UNEXPECTED:
         raise WixError(failure.message)
-    return await _fallback(ctx, emit, failure.message, refused=failure.outcome == _REFUSED)
+    # A 503 challenge isn't one: with no page read, diagnose() would call it unavailable
+    refused = failure.outcome == _REFUSED and failure.status == 403
+    return await _fallback(ctx, emit, failure.message, refused=refused)
 
 
 async def _fallback(
     ctx: StoreContext, emit: Emit, reason: str, *, refused: bool, empty_api: bool = False
 ) -> bool:
-    """End the store after the catalog API failed (``reason``), was refused, or listed
-    no products (``empty_api``).
+    """Read the product pages the sitemap lists after the catalog API failed
+    (``reason``), refused with a 403 (``refused``), or listed no products
+    (``empty_api``).
 
-    TODO(#147 milestone 3): read the product pages that /store-products-sitemap.xml
-    lists instead.
+    With nothing read, raise WixError naming both reasons, since the catalog's 200
+    (GraphQL errors included) would make diagnose() say empty. Two cases return
+    instead: a 403 refusal with no 2xx counted, so diagnose() reports the refusal;
+    and an empty catalog, so a store whose sitemap lists nothing either is empty.
     """
-    logger.warning("Wix %s: %s", ctx.url, reason)
-    if empty_api:
-        return True
-    if refused:
-        return False  # diagnose() reports the 403
-    raise WixError(reason)
+    logger.warning("Wix %s: %s; reading the product pages its sitemap lists", ctx.url, reason)
+    ctx.no_item_reason = reason
+    stats = ctx.session.stats
+    before = (stats.successes, Counter(stats.by_status), stats.robots_disallowed)
+    emitted = 0
+
+    async def emit_page(item: dict[str, Any]) -> None:
+        nonlocal emitted
+        if not emitted:
+            ctx.products_from = "product pages"
+        emitted += 1
+        await emit(item)
+
+    try:
+        complete = await generic.read_pages(
+            ctx,
+            emit_page,
+            platform="wix",
+            source="product_page",
+            keep=is_product_url,
+            product_shape=PRODUCT_SHAPE,
+        )
+    except generic.GenericError as exc:
+        pages_reason = str(exc)
+        complete = None
+    else:
+        if emitted:
+            if empty_api:
+                logger.warning(
+                    "Wix %s: the catalog API listed no products, but %d product pages did",
+                    ctx.url,
+                    emitted,
+                )
+            return complete
+        pages_reason = f"no product pages read ({_sitemap_outcome(stats, *before)})"
+    if refused and stats.successes == 0:
+        logger.warning("Wix %s: %s; %s", ctx.url, reason, pages_reason)
+        return False  # diagnose() reports the 403, or robots.txt
+    if empty_api and complete is not None:
+        return complete
+    raise WixError(f"{reason}; {pages_reason}")
+
+
+def _sitemap_outcome(
+    stats: StoreStats, successes: int, by_status: Counter[int], robots_disallowed: int
+) -> str:
+    """Why ``read_pages`` returned with no item, from the session's counts since
+    ``successes``, ``by_status`` and ``robots_disallowed``: it returns only a bool."""
+    if stats.successes > successes:
+        return "the sitemap lists no product page"
+    if stats.robots_disallowed > robots_disallowed:
+        return "robots.txt disallows the sitemaps"
+    statuses = sorted((stats.by_status - by_status).keys())
+    named = f": {', '.join(f'HTTP {s}' for s in statuses)}" if statuses else ""
+    return f"no sitemap answered 2xx{named}"
 
 
 class _Pager:
@@ -277,7 +340,7 @@ class _Pager:
             outcome = _FAILED  # a GraphQL validation error: the query no longer fits
         if outcome is not None:
             detail = f": {error}" if error else ""
-            raise _Failure(outcome, f"{self.where}: {_status(response)}{detail}")
+            raise _Failure(outcome, f"{self.where}: {_status(response)}{detail}", response.status)
         if data is None:
             raise _Failure(_FAILED, f"{self.where}: not JSON")
         products = _dig(data, "data", "catalog", "products")
