@@ -747,9 +747,10 @@ def skill_install(
         installed = install_skill(Path.home() if global_ else Path.cwd())
     except (SkillInstallError, FileNotFoundError) as exc:
         _fail(str(exc), 1)
+    installed_version = version("shopify-spy")
     for path in installed.paths:
         console.print(
-            f"Installed the shopify-spy skill ({version('shopify-spy')}) to {escape(str(path))}",
+            f"Installed the shopify-spy skill ({installed_version}) to {escape(str(path))}",
             soft_wrap=True,
         )
     for alias, path in installed.aliases.items():
