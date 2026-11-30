@@ -1007,6 +1007,20 @@ def test_a_shape_without_products_is_dropped(caplog):
     assert "Dropping URL shape /blog/{slug}" in caplog.text
 
 
+@pytest.mark.parametrize("status", [404, 503])
+def test_error_statuses_never_drop_a_shape(status):
+    gone = [url(i) for i in range(DEAD_AFTER + 3)]
+    goods = [url(i) for i in range(100, 103)]
+    routes = {
+        SITEMAP: urlset(*gone, *goods),
+        **{loc: (status, "") for loc in gone},
+        **{loc: product_page(node(int(loc.rsplit("p", 1)[1]))) for loc in goods},
+    }
+    items, _, fetcher = scrape_ld(routes)
+    assert len(items) == 3
+    assert all(fetcher.count(loc) for loc in goods)
+
+
 DROPPED_PRODUCTS = "dropped 1 URL shape after 12 pages without a Product: /products/{slug}"
 
 

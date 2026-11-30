@@ -362,7 +362,7 @@ class _Pages:
     and emits their Products.
 
     Pages are queued by URL shape and fetched best shape first (see ``_frontier``).
-    A shape is dropped after ``DEAD_AFTER`` fetched pages without a Product; the
+    A shape is dropped after ``DEAD_AFTER`` 2xx pages without a Product; the
     pages stop after ``PROBE_PAGES`` fetched pages without an item before the
     first, or ``DRY_PAGES`` fetched pages without a new item after it. Only pages
     that cost a request count toward those limits, so a robots.txt-disallowed URL
@@ -654,9 +654,10 @@ class _Pages:
             if not await session.robots_allows(url, kind):
                 self._no_item(entry, "robots", counted=False)
             else:
-                # A redirect to a page already fetched, which cost a request
+                # A redirect to a page already fetched, which cost a request; not
+                # counted toward the shape, as a variant's redirect to its product
+                # page says nothing against the shape
                 self.fetched += 1
-                self._record(url, product=False)
                 self._no_item(entry, "skipped", counted=True)
             return None
         self.fetched += 1
@@ -679,7 +680,9 @@ class _Pages:
             missed = self.products_only and not moved_away(entry.url, response)
             outcome = "missed" if missed else "no_product"
             self.linked_ok += not entry.listed and entry is not self._home
-        self._record(entry.url, product=False)
+            # Only a page that answered counts toward its shape: a run of 429s or
+            # 503s says nothing about whether the shape holds products
+            self._record(entry.url, product=False)
         self._no_item(entry, outcome, counted=True)
         if response.ok:
             self._follow(entry, response)
