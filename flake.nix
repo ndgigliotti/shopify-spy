@@ -31,6 +31,7 @@
                   ./LICENSE
                   ./shopify_spy
                   ./scripts
+                  ./skills
                   ./tests
                 ];
               };
