@@ -125,9 +125,10 @@ def test_no_detection_hint_with_the_platform_given():
         (StoreStatus.ok, 3, "finished"),
         (StoreStatus.empty, 0, "finished"),
         (StoreStatus.timed_out, 0, "shutdown"),
+        (StoreStatus.error, 3000, "finished"),
     ],
 )
-def test_no_hint_for_a_detected_store_that_didnt_fail(status, items, finish_reason):
+def test_no_hint_for_a_detected_store_that_didnt_fail_or_has_items(status, items, finish_reason):
     result = _auto_result(
         status, items, detection="detected", platform="magento", finish_reason=finish_reason
     )

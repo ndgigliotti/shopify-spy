@@ -156,8 +156,8 @@ class StoreResult:
 
 def detection_hint(store: StoreResult) -> str | None:
     """The hint about the store's platform detection: none once a generic store has
-    items or a detected one didn't fail, or after a shutdown, which isn't the store's
-    doing."""
+    items and didn't fail, once a detected one has items or didn't fail, or after a
+    shutdown, which isn't the store's doing."""
     stopped = store.finish_reason in ("shutdown", "closed")
     note = f" ({store.detection_note})" if store.detection_note else ""
     bail = store.finish_reason == "bail"
@@ -178,7 +178,7 @@ def detection_hint(store: StoreResult) -> str | None:
         if note:
             return f"{NOT_DETECTED_HINT}{note}; name its platform if you know it"
         return NOT_DETECTED_HINT
-    if store.detection == "detected" and store.failed and not stopped:
+    if store.detection == "detected" and store.failed and store.items == 0 and not stopped:
         name = _PLATFORM_NAMES.get(store.platform, store.platform)
         lead = f"platform detection chose {name}{took}"
         if bail:
