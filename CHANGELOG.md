@@ -34,6 +34,10 @@
   own. A store that fails after detection gets a hint naming the platform chosen
   and that time, and after a `bail` suggests raising it or naming the platform
   ([#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
+- A `detection_seconds` key in each store's status-file row, after `detection`:
+  how long detection took, rounded to 0.1 s, or `null` when the platform was given
+  or `--bail` cut detection short, so a script needn't read it from the hint
+  ([#153](https://github.com/ndgigliotti/shopify-spy/issues/153)).
 
 ### Changed
 
