@@ -450,6 +450,21 @@ def test_homepage_is_requested_once():
     assert fetcher.count(HOME) == 1
 
 
+def test_auto_reuses_the_detection_homepage():
+    def routes():
+        return store(overlapping(), home=homepage(currency="CHF"))
+
+    items, result, fetcher = scrape(routes(), platform="auto")
+    pinned_items, pinned, _ = scrape_ps(routes())
+    [s], [p] = result.stores, pinned.stores
+    assert (s.status, s.platform, s.detection) == ("ok", "prestashop", "detected")
+    assert fetcher.count(HOME) == 1
+    assert items == pinned_items
+    assert {item["currency"] for item in items} == {"CHF"}
+    # The reused homepage counts once, as the pinned run's own request does
+    assert s.responses_by_status == p.responses_by_status
+
+
 @pytest.mark.parametrize(
     "home", [(500, ""), homepage(script=False), FetchConnectionError("refused")]
 )
