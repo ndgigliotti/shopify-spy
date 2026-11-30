@@ -148,7 +148,7 @@ def test_detected_store_that_failed_otherwise_names_the_platform():
 
 
 def test_generic_store_timed_out_after_detection_names_its_time():
-    note = "the homepage didn't answer within 6.0s (half the bail time)"
+    note = "the homepage didn't answer within 6.0s (half the remaining bail time)"
     result = _auto_result(
         StoreStatus.timed_out, finish_reason="bail", detection_seconds=12.0, detection_note=note
     )

@@ -266,7 +266,9 @@ class _Detection:
             if not deadline.expired():
                 raise
             response, why = None, f"no answer from {url} within {budget:.1f}s"
-            self.note(f"the homepage didn't answer within {budget:.1f}s (half the bail time)")
+            self.note(
+                f"the homepage didn't answer within {budget:.1f}s (half the remaining bail time)"
+            )
         except RequestFailed as exc:
             response, why = None, f"{url} failed: {exc}"
             self.note("the homepage got no response")
