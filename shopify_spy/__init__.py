@@ -1,5 +1,5 @@
 """Scrape product and collection data from Shopify, WooCommerce, Magento, BigCommerce,
-Squarespace and other stores.
+Squarespace, Wix and other stores.
 
 Scripts::
 
