@@ -6,7 +6,6 @@ import re
 import tomllib
 from pathlib import Path
 
-import click
 import pytest
 import typer
 import yaml
@@ -176,8 +175,8 @@ def _cli_flags() -> set[str]:
         command = commands.pop()
         for param in command.params:
             flags.update(param.opts, param.secondary_opts)
-        if isinstance(command, click.Group):
-            commands.extend(command.commands.values())
+        # Not isinstance(click.Group): Typer 0.27 vendors Click as typer._click
+        commands.extend(getattr(command, "commands", {}).values())
     return {f for f in flags if f.startswith("--")}
 
 
