@@ -52,7 +52,8 @@
   ([Generic](docs/platforms.md#generic), [#143](https://github.com/ndgigliotti/shopify-spy/issues/143)).
 - `StoreResult.stop_note`: why a generic store stopped short or what it left out,
   such as `stopped after 100 pages without a new product; 40 listed pages unread`.
-  The store's hint, the status file and the end-of-run summary carry it ([#152](https://github.com/ndgigliotti/shopify-spy/issues/152)).
+  The store's hint carries it when no other hint applies, and so does the hint in
+  the status file and the end-of-run summary ([#152](https://github.com/ndgigliotti/shopify-spy/issues/152)).
 
 ### Changed
 
