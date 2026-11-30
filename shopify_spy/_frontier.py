@@ -264,21 +264,30 @@ class _LinkReader(HTMLParser):
         if tag not in ("a", "link", "base", "meta"):
             return
         values = {k: v or "" for k, v in attrs}
-        rel = set(values.get("rel", "").lower().split())
         if tag == "meta":
-            if values.get("name", "").lower() == "robots":
-                directives = set(re.split(r"[\s,]+", values.get("content", "").lower()))
-                if directives & {"nofollow", "none"}:
-                    self.nofollow = True
-                    raise _Done
+            self._meta(values)
         elif tag == "base":
-            if not self._base_set and "href" in values:
-                self._base_set = True
-                self.base = _join(self.base, values["href"]) or self.base
-        elif "href" in values and not rel & NOFOLLOW_RELS:
-            if tag == "link" and "next" not in rel:
-                return
-            self._add(values["href"], bool(rel & {"next", "prev"}))
+            self._base(values)
+        else:
+            self._link(tag, values)
+
+    def _meta(self, values: dict[str, str]) -> None:
+        if values.get("name", "").lower() != "robots":
+            return
+        if set(re.split(r"[\s,]+", values.get("content", "").lower())) & {"nofollow", "none"}:
+            self.nofollow = True
+            raise _Done
+
+    def _base(self, values: dict[str, str]) -> None:
+        if not self._base_set and "href" in values:
+            self._base_set = True
+            self.base = _join(self.base, values["href"]) or self.base
+
+    def _link(self, tag: str, values: dict[str, str]) -> None:
+        rel = set(values.get("rel", "").lower().split())
+        if "href" not in values or rel & NOFOLLOW_RELS or (tag == "link" and "next" not in rel):
+            return
+        self._add(values["href"], bool(rel & {"next", "prev"}))
 
     def _add(self, href: str, paged: bool) -> None:
         url = _join(self.base, href)
