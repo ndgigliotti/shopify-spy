@@ -129,13 +129,16 @@ def _plan(base: Path) -> tuple[list[_Slot], dict[Path, Path]]:
     claude = base / ".claude" / "skills" / SKILL_NAME
     slots: list[_Slot] = []
     aliases: dict[Path, Path] = {}
+    requested: dict[Path, Path] = {}
     for target, other in ((agents, claude), (claude, agents)):
         if target.is_symlink():
             _check_symlink(target, other)
         real = _real_location(target)
-        if any(slot.target == real for slot in slots):
-            aliases[target] = real
+        if real in requested:
+            # Report the path that goes through a link, whichever pass found it first
+            aliases[target if target != real else requested[real]] = real
             continue
+        requested[real] = target
         slots.append(_Slot(real, had_old=_check_target(real)))
     return slots, aliases
 

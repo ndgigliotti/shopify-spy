@@ -210,6 +210,20 @@ def test_parent_level_link_is_written_once(base):
 
 
 @needs_symlinks
+def test_agents_link_to_claude_is_reported_as_the_alias(base):
+    agents, claude = _targets(base)
+    _older_install(base)
+    shutil.rmtree(agents)
+    agents.symlink_to(Path("..") / ".." / ".claude" / "skills" / "shopify-spy", True)
+    result = _install()
+    assert result.exit_code == 0, result.output
+    stdout = " ".join(result.stdout.split())
+    assert f"{agents} is the same directory as {claude}" in stdout
+    assert agents.is_symlink()
+    assert _tree(claude) == _tree(SOURCE)
+
+
+@needs_symlinks
 def test_per_skill_link_is_refreshed_and_kept(base):
     agents, claude = _targets(base)
     _older_install(base)
