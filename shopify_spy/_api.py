@@ -63,7 +63,14 @@ class ScrapeOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
     platform: Literal[
-        "auto", "shopify", "woocommerce", "magento", "bigcommerce", "generic", "squarespace"
+        "auto",
+        "shopify",
+        "woocommerce",
+        "magento",
+        "bigcommerce",
+        "generic",
+        "squarespace",
+        "prestashop",
     ] = "auto"
     products: bool = True
     collections: bool = False
