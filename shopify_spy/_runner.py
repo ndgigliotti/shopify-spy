@@ -26,6 +26,7 @@ from shopify_spy import _generic as generic
 from shopify_spy import _magento as magento
 from shopify_spy import _shopify as shopify
 from shopify_spy import _squarespace as squarespace
+from shopify_spy import _wix as wix
 from shopify_spy import _woocommerce as woocommerce
 from shopify_spy._fetch import (
     DEFAULT_IMPERSONATE,
@@ -62,6 +63,7 @@ ADAPTERS: dict[str, Callable[[StoreContext, Emit], Awaitable[bool]]] = {
     "bigcommerce": bigcommerce.run,
     "generic": generic.run,
     "squarespace": squarespace.run,
+    "wix": wix.run,
 }
 
 

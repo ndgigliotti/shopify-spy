@@ -339,7 +339,7 @@ def test_cli_scrape_warns_shopify_only_flags_squarespace(flag, warning):
 def test_cli_init_lists_platforms(tmp_path):
     config_file = tmp_path / "test-config.yaml"
     runner.invoke(app, ["init", str(config_file)])
-    platforms = "# Platform: auto, shopify, woocommerce, magento, bigcommerce, generic, squarespace"
+    platforms = "# auto, shopify, woocommerce, magento, bigcommerce, generic, squarespace, wix"
     assert platforms in config_file.read_text()
 
 

@@ -56,6 +56,7 @@ _PLATFORM_NAMES = {
     "generic": "the generic platform",
     "bigcommerce": "BigCommerce",
     "squarespace": "Squarespace",
+    "wix": "Wix",
 }
 
 _LABELS = {

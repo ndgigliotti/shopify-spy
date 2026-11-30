@@ -10,6 +10,7 @@ Each store is read by the adapter for its platform, chosen with `--platform` (`p
 | `magento` | storefront GraphQL | 100 | yes | yes | no | no | no |
 | `bigcommerce` | Storefront GraphQL, with the homepage's token | 50 | yes | yes | yes | yes | no |
 | `squarespace` | product pages; `?format=json` with `--ignore-robots` | 1; about 200 with `--ignore-robots` | with `--ignore-robots` | yes | product pages only | product pages only | no |
+| `wix` | the storefront catalog API, with the site's visitor token | 100 | yes | yes | no | no | no |
 | `generic` | product pages from the sitemaps | 1 | when the page lists them | when the page says | when the page says | when the page says | no |
 
 "Products per request" is the most a page of results holds. The adapters that read product pages make one request per product, so a large catalog takes many requests and, at the default one-second minimum gap per host, a long time; use `--limit` for a sample.
@@ -81,6 +82,14 @@ Squarespace Commerce stores are read from the `/<collection>/p/<slug>` product p
 - **With `--ignore-robots`:** each collection's `?format=json` pages, about 200 products a request, with every variant's price, sale price and stock (`"source": "format_json"`). Listed products the collections don't give are read from their product pages. `--ignore-robots` applies to every request of the run, and is the user's choice (see [Squarespace stores](troubleshooting.md#squarespace-stores)).
 - **Digital products** have no variants and are priced from the product itself.
 - **Partial:** a listed product page that fails or has no Product data, since every page read is a product page, or, with `--ignore-robots`, a collection page that can't be read.
+
+## Wix
+
+Wix Stores sites are read from the storefront catalog API that the site's own store pages use, at `/_api/wix-ecommerce-storefront-web/api`, 100 products a request, with the Wix Stores app's visitor token from `/_api/v1/access-tokens`. No language or currency is chosen, so the site's default is read. The API is Wix's own and undocumented, so it can change without notice.
+
+- **Token:** a site without the Wix Stores app ends `error`; try `generic`. A token that expires partway is fetched again once.
+- **What you get:** each product as the API gives it, with its options and `productItems` (variants with their own SKU, price and stock).
+- **Partial:** a page of results that fails after the first, or a token rejected again after a refresh.
 
 ## Generic
 

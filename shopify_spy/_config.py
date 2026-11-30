@@ -28,6 +28,7 @@ class Platform(StrEnum):
     bigcommerce = "bigcommerce"
     generic = "generic"
     squarespace = "squarespace"
+    wix = "wix"
 
 
 class _Section(BaseModel):
@@ -151,7 +152,7 @@ DEFAULT_CONFIG_YAML = """\
 # See https://github.com/ndgigliotti/shopify-spy for documentation
 
 scrape:
-  platform: auto  # Platform: auto, shopify, woocommerce, magento, bigcommerce, generic, squarespace
+  platform: auto  # auto, shopify, woocommerce, magento, bigcommerce, generic, squarespace, wix
   products: true      # Scrape product data (Shopify only)
   collections: false  # Scrape collection data (Shopify only)
   images: false       # Download product images
