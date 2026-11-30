@@ -34,7 +34,7 @@ from shopify_spy._policy import is_challenge
 from shopify_spy._session import Emit, RequestFailed, RequestKind, StoreContext, StoreStats
 from shopify_spy._utils import dicts, origin
 
-__all__ = ["WixError", "image_urls", "is_product_url", "run"]
+__all__ = ["WixError", "image_urls", "is_product_url", "looks_like_wix", "run"]
 
 logger = logging.getLogger("shopify_spy")
 
@@ -111,6 +111,16 @@ def is_product_url(url: str) -> bool:
     except ValueError:
         return False
     return len(segments) in (2, 3) and segments[-2] == "product-page"
+
+
+def looks_like_wix(data: Any) -> bool:
+    """Whether a ``TOKENS_PATH`` answer is a Wix site's: an ``apps`` object and a
+    ``metaSiteId`` string, with or without the Wix Stores app."""
+    return (
+        isinstance(data, dict)
+        and isinstance(data.get("apps"), dict)
+        and isinstance(data.get("metaSiteId"), str)
+    )
 
 
 async def run(ctx: StoreContext, emit: Emit) -> bool:

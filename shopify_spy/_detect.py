@@ -5,7 +5,9 @@
 2. The homepage, read for each platform's markers.
 3. Endpoint probes (the WooCommerce Store API, Magento's ``storeConfig``) when the
    markers are missing or conflict, or the homepage refused, failed or was slow
-   while ``/products.json`` answered.
+   while ``/products.json`` answered. Wix's visitor-token endpoint is probed only
+   in the latter case, or among conflicting markers: an answering Wix homepage
+   always carries a marker.
 
 A store with no platform detected is read as ``generic``. Each counted detection
 request has its own ``StoreStats``, which join the store's only where a run pinned
@@ -19,10 +21,13 @@ import asyncio
 import copy
 import logging
 import re
+from collections.abc import Callable
+from typing import Any
 
 from shopify_spy import _bigcommerce as bigcommerce
 from shopify_spy import _magento as magento
 from shopify_spy import _shopify as shopify
+from shopify_spy import _wix as wix
 from shopify_spy import _woocommerce as woocommerce
 from shopify_spy._fetch import Response
 from shopify_spy._policy import is_challenge
@@ -38,7 +43,7 @@ from shopify_spy._session import (
 logger = logging.getLogger("shopify_spy")
 
 # In tie-break and probe order
-ORDER = ("shopify", "woocommerce", "magento", "bigcommerce", "squarespace")
+ORDER = ("shopify", "woocommerce", "magento", "bigcommerce", "squarespace", "wix")
 GENERIC = "generic"
 
 MARKERS: dict[str, tuple[re.Pattern[str], ...]] = {
@@ -68,6 +73,15 @@ MARKERS: dict[str, tuple[re.Pattern[str], ...]] = {
     # Stencil themes and Catalyst (headless) storefronts both carry the platform meta
     "bigcommerce": (bigcommerce.platform_meta("stencil|catalyst"),),
     "squarespace": (re.compile(r"static1\.squarespace\.com", re.I),),
+    "wix": (
+        re.compile(r"static\.parastorage\.com", re.I),
+        # <meta name="generator" content="Wix.com Website Builder">, in either order
+        re.compile(
+            r"""<meta\b(?=[^>]*\sname\s*=\s*["']?generator\b)"""
+            r"""(?=[^>]*\scontent\s*=\s*["']?Wix\.com Website Builder)""",
+            re.I,
+        ),
+    ),
 }
 # Any page embedding a file hosted by the platform carries these, so they count only
 # when no platform's markers matched. BigCommerce's comes first: in the ground-truth
@@ -80,7 +94,18 @@ WEAK_SHOPIFY = re.compile(r"cdn\.shopify\.com", re.I)
 _REFUSALS = frozenset({403, 407, 429})
 # The platforms with an endpoint probe (step 3), by name; Shopify's was step 1, and
 # BigCommerce and Squarespace have markers only
-_PROBED = {"woocommerce": "WooCommerce", "magento": "Magento"}
+_PROBED = {"woocommerce": "WooCommerce", "magento": "Magento", "wix": "Wix"}
+# Each probe's path and whether its JSON answer confirms the platform
+_PROBES: dict[str, tuple[str, Callable[[Any], bool]]] = {
+    "woocommerce": (f"{woocommerce.API_PATH}?per_page=1", lambda d: isinstance(d, list)),
+    "magento": (magento.STORE_CONFIG_PATH, magento.looks_like_magento),
+    "wix": (wix.TOKENS_PATH, wix.looks_like_wix),
+}
+# Behind a refused, challenged or failed homepage, which shows no markers
+_BLIND_PROBES = ("woocommerce", "magento", "wix")
+# Behind an answering homepage without markers: every saved Wix homepage that
+# answered had one, so a Wix probe there would cost each generic store a request
+_MARKERLESS_PROBES = tuple(p for p in ORDER if p != "wix")
 _NO_RESPONSE = "no response"
 _NOT_CONFIRMED = "not confirmed"
 
@@ -95,6 +120,11 @@ def markers(text: str) -> list[str]:
     if WEAK_SHOPIFY.search(text):
         return ["shopify"]
     return []
+
+
+def _join(names: list[str]) -> str:
+    """``names`` as "A", "A and B" or "A, B and C"."""
+    return " and ".join(names) if len(names) < 3 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def _refused(response: Response | None) -> bool:
@@ -290,7 +320,7 @@ class _Detection:
         if not self.answered:
             return self.failed(why)
         self.restore_identity()
-        platform = await self.probe(("woocommerce", "magento"))
+        platform = await self.probe(_BLIND_PROBES)
         if platform is None:
             return self.failed(f"{why} and no endpoint confirmed a platform")
         return platform
@@ -300,7 +330,7 @@ class _Detection:
         if len(matched) == 1:
             return self.found(matched[0], "homepage markers")
         if not matched:
-            return await self.probe(ORDER) or self.not_detected()
+            return await self.probe(_MARKERLESS_PROBES) or self.not_detected()
         if (platform := await self.probe(matched)) is not None:
             return platform
         logger.info("%s has markers of %s; trying %s", self.ctx.url, ", ".join(matched), matched[0])
@@ -313,7 +343,7 @@ class _Detection:
         if not self.answered:
             return self.failed(why)
         self.restore_identity()
-        return await self.probe(("woocommerce", "magento")) or self.not_detected()
+        return await self.probe(_BLIND_PROBES) or self.not_detected()
 
     def restore_identity(self) -> None:
         """Undo the homepage's profile switches: a store that refuses its HTML pages on
@@ -336,7 +366,7 @@ class _Detection:
     def note_probes(self) -> None:
         """Note the probes' outcomes, those that got the same one together."""
         for outcome, names in self.probed.items():
-            probes = f"the {' and '.join(names)} probe{'s' if len(names) > 1 else ''}"
+            probes = f"the {_join(names)} probe{'s' if len(names) > 1 else ''}"
             if outcome == _NOT_CONFIRMED:
                 self.note(f"{probes} confirmed nothing", inconclusive=False)
             elif outcome == _NO_RESPONSE:
@@ -349,10 +379,7 @@ class _Detection:
     async def confirms(self, platform: str) -> str | None:
         """None if the platform's endpoint answers like it, else what it got (see
         ``_outcome``, or ``_NO_RESPONSE``, ``_NOT_CONFIRMED``)."""
-        if platform == "woocommerce":
-            path, looks_right = f"{woocommerce.API_PATH}?per_page=1", lambda d: isinstance(d, list)
-        else:
-            path, looks_right = magento.STORE_CONFIG_PATH, magento.looks_like_magento
+        path, looks_right = _PROBES[platform]
         self.waiting_on = f"the {_PROBED[platform]} probe"
         try:
             # Uncounted, an optional check outside any pinned run's diagnosis, but a 429
