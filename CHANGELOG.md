@@ -99,7 +99,8 @@
   from which shapes give products in the run, instead of in listing order, so a
   sitemap that lists hundreds of category pages before its products reaches the
   products early. A shape that gives 12 pages without a Product is dropped and
-  logged, without making the store partial; a store that ends with no item names
+  logged (one at the site's root, such as `/{slug}`, never is), without making
+  the store partial; a store that ends with no item names
   the dropped shapes in its error and hint ([#152](https://github.com/ndgigliotti/shopify-spy/issues/152)).
 - A generic store that has an item stops after 100 pages without a new product,
   and ends `partial` when listed pages were still unread, with a hint saying how

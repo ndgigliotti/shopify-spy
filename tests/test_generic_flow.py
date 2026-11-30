@@ -1035,6 +1035,18 @@ def test_error_statuses_never_drop_a_shape(status):
     assert all(fetcher.count(loc) for loc in goods)
 
 
+def test_a_root_level_shape_is_never_dropped():
+    menu = [f"/dept-{k}" for k in range(DEAD_AFTER + 5)]
+    goods = [f"/blue-widget-{k}" for k in range(3)]
+    routes = {
+        HOME: links(*menu, *goods),
+        **{f"{STORE}{path}": blank_page() for path in menu},
+        **products_at(*goods),
+    }
+    items, _, _ = scrape_ld(routes)
+    assert len(items) == 3
+
+
 DROPPED_PRODUCTS = "dropped 1 URL shape after 12 pages without a Product: /products/{slug}"
 
 

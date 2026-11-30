@@ -770,7 +770,11 @@ class _Pages:
             return
         page_shape = shape(url)
         stats = self.frontier.record(page_shape, product)
-        if stats.closed or stats.products or stats.fetched < DEAD_AFTER:
+        # A root-level shape (/{slug}, /{slug}.html, OpenCart's index.php?route=...)
+        # holds a store's products, categories and info pages alike, so it's never
+        # dropped; its score still ranks it
+        root = not page_shape.first
+        if root or stats.closed or stats.products or stats.fetched < DEAD_AFTER:
             return
         dropped = self.frontier.close(page_shape)
         pattern = page_shape.pattern()
