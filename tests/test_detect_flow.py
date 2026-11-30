@@ -58,6 +58,15 @@ MAGENTO_HOMES = {
     "module path": html("<body></body>", '<link href="/static/Magento_Theme/css/a.css">'),
     "mage script": html("<body></body>", '<script src="/static/mage/cookies.js"></script>'),
     "data-mage-init": html("<body><div data-mage-init='{\"x\": {}}'></div></body>"),
+    # A Hyvä theme (firebox.com's), with none of the markers above
+    "hyva static path": html(
+        "<body></body>",
+        '<link href="https://shop.test/static/version1795139682/frontend/Radbag/hyva/en_GB/'
+        'css/styles.css">',
+    ),
+    "unsigned static path": html(
+        "<body></body>", '<script src="/static/frontend/Vendor/theme/en_US/requirejs/require.js">'
+    ),
 }
 SQUARESPACE_HOME = html("<body></body>", '<link href="https://static1.squarespace.com/a.css">')
 SHOPIFY_THEME = "<script>Shopify.theme = {};</script>"
@@ -184,6 +193,21 @@ def test_magento_markers(marker):
     detected, pinned = both(routes, "magento")
     assert_parity(detected, pinned, "magento")
     assert store_of(detected).status == "ok"
+
+
+# Asset paths of the other platforms, as their homepages in the ground-truth study had them
+OTHER_ASSET_PATHS = {
+    "shopify": '<link href="//shop.test/cdn/shop/t/12/assets/base.css?v=1">' + SHOPIFY_THEME,
+    "woocommerce": '<link href="/wp-content/plugins/woocommerce/assets/css/woocommerce.css">',
+    "bigcommerce": '<script src="https://cdn11.bigcommerce.com/s-abc123/stencil/0a1b/e/'
+    'dist/theme-bundle.main.js"></script><meta name="platform" content="bigcommerce.stencil">',
+    "squarespace": '<script src="https://static1.squarespace.com/static/vta/5c5a/scripts/site-bundle.js">',
+}
+
+
+@pytest.mark.parametrize("platform", list(OTHER_ASSET_PATHS))
+def test_magento_static_path_marker_stays_off_other_platforms(platform):
+    assert _detect.markers(OTHER_ASSET_PATHS[platform]) == [platform]
 
 
 def test_bigcommerce_reuses_the_detection_homepage():

@@ -55,6 +55,9 @@ MARKERS: dict[str, tuple[re.Pattern[str], ...]] = {
         re.compile(r"\bMagento_[A-Z][A-Za-z0-9]*/"),
         re.compile(r"/mage/"),
         re.compile(r"\bdata-mage-init\b"),
+        # The static-asset path Luma and Hyvä themes share (Hyvä has none of the
+        # others); the version segment is missing with static signing off
+        re.compile(r"/static/(?:version\d+/)?frontend/[\w-]+/[\w-]+/"),
     ),
     "bigcommerce": (bigcommerce._STENCIL,),
     "squarespace": (re.compile(r"static1\.squarespace\.com", re.I),),
