@@ -59,22 +59,21 @@ def test_readme_docs_links_name_the_current_version():
 
 @pytest.mark.parametrize("page", PAGES, ids=lambda p: p.relative_to(ROOT).as_posix())
 def test_links_resolve(page):
-    broken = []
-    for link in _links(page):
-        if m := DOCS_URL.fullmatch(link):
-            target, anchor = DOCS / m.group(2), (m.group(3) or "")[1:]
-        elif link.startswith(("http://", "https://", "mailto:")):
-            continue
-        else:
-            path, _, anchor = link.partition("#")
-            target = (page.parent / path) if path else page
-            # The installed skill is this directory alone, so it can't link outside it
-            if page.is_relative_to(SKILL) and not target.resolve().is_relative_to(SKILL):
-                broken.append(link)
-                continue
-        if not target.is_file() or (anchor and anchor not in _anchors(target)):
-            broken.append(link)
-    assert not broken
+    assert not [link for link in _links(page) if _link_broken(page, link)]
+
+
+def _link_broken(page: Path, link: str) -> bool:
+    if m := DOCS_URL.fullmatch(link):
+        target, anchor = DOCS / m.group(2), (m.group(3) or "")[1:]
+    elif link.startswith(("http://", "https://", "mailto:")):
+        return False
+    else:
+        path, _, anchor = link.partition("#")
+        target = (page.parent / path) if path else page
+        # The installed skill is this directory alone, so it can't link outside it
+        if page.is_relative_to(SKILL) and not target.resolve().is_relative_to(SKILL):
+            return True
+    return not target.is_file() or bool(anchor and anchor not in _anchors(target))
 
 
 @pytest.mark.parametrize(
@@ -231,40 +230,41 @@ def test_skill_flags_exist(name):
 @pytest.mark.parametrize("name", SKILL_FILES)
 def test_skill_python_examples(name):
     text = _skill_text(name)
-    public = set(spy.__all__)
-    params = set(OPTION_NAMES)
-    for attr in public:
-        if inspect.isfunction(obj := getattr(spy, attr)):
-            params.update(inspect.signature(obj).parameters)
+    problems = [
+        problem
+        for block in PYTHON_BLOCK.findall(text)
+        for node in ast.walk(ast.parse(block))
+        for problem in _example_problems(node)
+    ]
+    params = OPTION_NAMES | {
+        param
+        for attr in spy.__all__
+        if inspect.isfunction(obj := getattr(spy, attr))
+        for param in inspect.signature(obj).parameters
+    }
     params.discard("fetcher_factory")
-    statuses = {s.value for s in StoreStatus}
-
-    problems = []
-    for block in PYTHON_BLOCK.findall(text):
-        for node in ast.walk(ast.parse(block)):
-            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-                if node.value.id == "spy" and node.attr not in public:
-                    problems.append(f"spy.{node.attr}")
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if node.func.attr in ("scrape", "scrape_async"):
-                    problems += [
-                        k.arg for k in node.keywords if k.arg and k.arg not in OPTION_NAMES
-                    ]
-            elif isinstance(node, ast.Compare) and isinstance(node.left, ast.Attribute):
-                if node.left.attr == "status":
-                    for right in node.comparators:
-                        values = (
-                            right.elts
-                            if isinstance(right, ast.Tuple | ast.List | ast.Set)
-                            else [right]
-                        )
-                        problems += [
-                            v.value
-                            for v in values
-                            if isinstance(v, ast.Constant) and v.value not in statuses
-                        ]
     problems += [m for m in INLINE_KWARG.findall(FENCE.sub("", text)) if m not in params]
     assert not problems
+
+
+def _example_problems(node: ast.AST) -> list[str]:
+    """A spy.<name> outside __all__, an unknown scrape() option or an unknown status."""
+    match node:
+        case ast.Attribute(value=ast.Name(id="spy"), attr=attr) if attr not in spy.__all__:
+            return [f"spy.{attr}"]
+        case ast.Call(func=ast.Attribute(attr="scrape" | "scrape_async"), keywords=keywords):
+            return [k.arg for k in keywords if k.arg and k.arg not in OPTION_NAMES]
+        case ast.Compare(left=ast.Attribute(attr="status"), comparators=comparators):
+            return [v for v in _string_constants(comparators) if v not in set(StoreStatus)]
+    return []
+
+
+def _string_constants(nodes: list[ast.expr]) -> list[str]:
+    """The strings compared against: `x == "a"` or `x in ("a", "b")`."""
+    values = []
+    for node in nodes:
+        values += node.elts if isinstance(node, ast.Tuple | ast.List | ast.Set) else [node]
+    return [v.value for v in values if isinstance(v, ast.Constant) and isinstance(v.value, str)]
 
 
 def test_skill_failures_cover_every_status():
