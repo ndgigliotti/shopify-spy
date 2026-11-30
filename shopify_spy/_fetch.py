@@ -62,6 +62,8 @@ class Request:
     timeout: float
     headers: Mapping[str, str] = field(default_factory=dict)
     body: bytes | None = None
+    # The proxy for this request alone, replacing the fetcher's and the environment's
+    proxy: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -122,6 +124,18 @@ class FetchTLSError(FetchConnectionError):
 
 class FetchProxyAuthError(FetchConnectionError):
     """The proxy refused the request's credentials (407 to CONNECT)."""
+
+
+class FetchProxyUnreachable(FetchConnectionError):
+    """The proxy itself couldn't be reached (its name didn't resolve, or it refused)."""
+
+
+class FetchProxyFailed(FetchConnectionError):
+    """The proxy failed the request (curl code 97).
+
+    A SOCKS proxy reports both its own refusal of the credentials and a target it
+    couldn't reach this way, so it doesn't say which side failed.
+    """
 
 
 class FetchTooLarge(FetchError):
@@ -594,8 +608,27 @@ def _socks_on_proxy(proxy: str) -> str:
     return f"socks5h://{rest}" if sep and scheme.lower() == "socks5" else proxy
 
 
-def _scrub(message: str, proxy: str | None) -> str:
-    return message.replace(proxy, redact_url(proxy)) if proxy else message
+def _scrub(message: str, proxy: str | None, request_proxy: str | None = None) -> str:
+    """``message`` with the proxy's credentials taken out.
+
+    The fetcher's own proxy keeps redact_url's ``USER:***@`` form, as before. A
+    request's proxy comes from a list whose usernames carry session ids and tokens,
+    so it is shown as its proxy_label, in every form the transport may have quoted.
+    """
+    if not proxy:
+        return message
+    if request_proxy is None:
+        return message.replace(proxy, redact_url(proxy))
+    label = proxy_label(request_proxy)
+    encoded = encode_proxy_userinfo(request_proxy)
+    forms = {request_proxy, encoded, _socks_on_proxy(encoded), proxy}
+    for form in sorted(forms, key=len, reverse=True):  # a longer form may hold a shorter
+        message = message.replace(form, label)
+    for form in {request_proxy, encoded}:
+        userinfo = form.partition("://")[2].rpartition("@")[0]
+        if userinfo:
+            message = message.replace(userinfo, "***")
+    return message
 
 
 def _curl_ca_options(trust_env: bool) -> dict[Any, Any]:
@@ -650,7 +683,8 @@ class CurlCffiFetcher:
 
     No redirects followed, no cookies kept, the MAX_SIZE cap, a total deadline on
     the loop clock, and proxies chosen by env_proxy_for (an explicit ``proxy``
-    replaces the environment's). CAs come from ca_locations, read on entry.
+    replaces the environment's, and ``Request.proxy`` replaces both for its
+    request). CAs come from ca_locations, read on entry.
     Each request uses ``Request.identity.impersonate``, or ``impersonate`` when that
     is None. A browser profile brings its own TLS and HTTP/2 fingerprint, user agent
     and headers, so the identity's are never applied. With neither, the request is
@@ -757,7 +791,10 @@ class CurlCffiFetcher:
         if scheme not in ("http", "https"):
             # libcurl would read file:// and open dict://, ftp:// and the rest
             raise FetchConnectionError(f"unsupported protocol in {request.url!r}")
-        proxy = self._proxy or (env_proxy_for(request.url) if self._trust_env else None)
+        if request.proxy is not None:
+            proxy: str | None = encode_proxy_userinfo(request.proxy)
+        else:
+            proxy = self._proxy or (env_proxy_for(request.url) if self._trust_env else None)
         if proxy:
             proxy = _socks_on_proxy(proxy)
         # proxies={"all": ""} sets an empty CURLOPT_PROXY: direct, whatever the
@@ -826,7 +863,11 @@ class CurlCffiFetcher:
             if size > MAX_SIZE:
                 raise FetchTooLarge(f"response exceeded {MAX_SIZE} bytes") from exc
             raise _map_curl_error(
-                exc, received=first_byte is not None, raw=raw, proxy=proxy
+                exc,
+                received=first_byte is not None,
+                raw=raw,
+                proxy=proxy,
+                request_proxy=request.proxy,
             ) from exc
         latency = (loop.time() if first_byte is None else first_byte) - start
         body = b"".join(chunks)
@@ -846,12 +887,14 @@ class CurlCffiFetcher:
 _CONNECT_407 = re.compile(r"CONNECT tunnel failed, response 407\b")
 
 
-def _map_curl_error(exc: Any, *, received: bool, raw: bool, proxy: str | None) -> Exception:
+def _map_curl_error(
+    exc: Any, *, received: bool, raw: bool, proxy: str | None, request_proxy: str | None = None
+) -> Exception:
     """The Fetch* error (or _UndecodableBody) for a curl_cffi RequestException."""
     from curl_cffi.const import CurlECode
     from curl_cffi.requests import exceptions as cx
 
-    message = _scrub(str(exc) or repr(exc), proxy)
+    message = _scrub(str(exc) or repr(exc), proxy, request_proxy)
     code = getattr(exc, "code", None)
     if isinstance(exc, cx.Timeout):
         return FetchTimeout(message)
@@ -869,6 +912,11 @@ def _map_curl_error(exc: Any, *, received: bool, raw: bool, proxy: str | None) -
     # response.status_code is 0
     if proxy and _CONNECT_407.search(message):
         return FetchProxyAuthError(message)
+    # Through a proxy, libcurl's only connection of its own is to the proxy
+    if proxy and code in (CurlECode.COULDNT_RESOLVE_PROXY, CurlECode.COULDNT_CONNECT):
+        return FetchProxyUnreachable(message)
+    if proxy and code == CurlECode.PROXY:
+        return FetchProxyFailed(message)
     return FetchConnectionError(message)
 
 

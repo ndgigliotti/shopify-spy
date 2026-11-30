@@ -31,6 +31,9 @@ from shopify_spy._fetch import (
     FetchConnectionError,
     FetchIncomplete,
     FetchInvalidURL,
+    FetchProxyAuthError,
+    FetchProxyFailed,
+    FetchProxyUnreachable,
     FetchTimeout,
     FetchTLSError,
     FetchTooLarge,
@@ -57,7 +60,11 @@ ENDLESS = 10
 
 
 def make_request(
-    url: str, *, timeout: float = 3.0, headers: dict[str, str] | None = None
+    url: str,
+    *,
+    timeout: float = 3.0,
+    headers: dict[str, str] | None = None,
+    proxy: str | None = None,
 ) -> Request:
     return Request(
         method="GET",
@@ -65,6 +72,7 @@ def make_request(
         identity=Identity(user_agent="pool-agent/1.0", headers=dict(DEFAULT_HEADERS)),
         timeout=timeout,
         headers=headers or {},
+        proxy=proxy,
     )
 
 
@@ -559,7 +567,7 @@ async def test_connection_refused():
     with pytest.raises(FetchConnectionError) as info:
         # Windows retries a refused connect for about 2s before reporting it
         await fetch(f"http://127.0.0.1:{_free_port()}/", timeout=4)
-    assert not isinstance(info.value, FetchTLSError)
+    assert not isinstance(info.value, (FetchTLSError, FetchProxyUnreachable))
 
 
 async def test_unknown_host():
@@ -835,3 +843,175 @@ async def test_socks_proxy_resolves_the_name(
     response = await fetch(f"http://{SOCKS_NAME}:{port}/ok", transport, **kwargs)
     assert (response.status, response.body) == (200, b"ok")
     assert socks_proxy.records == [(3, SOCKS_NAME, port)]
+
+
+# --- Per-request proxies -------------------------------------------------------------------
+
+
+class _TunnellingProxyHandler(_RecordingProxyHandler):
+    """Answers CONNECT with 200 and pipes the tunnel to ``server.upstream``."""
+
+    def do_CONNECT(self):  # noqa: N802
+        self._record()
+        upstream = socket.create_connection(self.server.upstream)  # type: ignore[attr-defined]
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.flush()
+        client = self.connection
+        with upstream, selectors.DefaultSelector() as sel:
+            sel.register(client, selectors.EVENT_READ, upstream)
+            sel.register(upstream, selectors.EVENT_READ, client)
+            while self._pipe(sel):
+                pass
+        self.close_connection = True
+
+    @staticmethod
+    def _pipe(sel: selectors.BaseSelector) -> bool:
+        for key, _ in sel.select(timeout=ENDLESS):
+            try:
+                data = key.fileobj.recv(65536)  # type: ignore[union-attr]
+            except OSError:
+                return False
+            if not data:
+                return False
+            key.data.sendall(data)
+        return True
+
+
+@pytest.mark.parametrize("transport", ["profile", "plain"])
+async def test_request_proxy_replaces_the_fetcher_and_environment_proxy(
+    server, clean_proxy_env, recording_proxy, transport
+):
+    proxy = recording_proxy()
+    for name in ("HTTP_PROXY", "http_proxy"):
+        clean_proxy_env.setenv(name, DEAD_PROXY)
+    async with _fetcher(transport, proxy=DEAD_PROXY) as fetcher:
+        response = await fetcher.fetch(make_request(f"{server.url}/echo", proxy=proxy.url))
+    assert response.json() == {"proxied": True}
+    assert proxy.records[0][:2] == ("GET", f"{server.url}/echo")
+
+
+async def test_request_proxy_credentials_reach_the_proxy(server, clean_proxy_env, recording_proxy):
+    proxy = recording_proxy()
+    url = proxy.url.replace("http://", "http://us?er:pa/ss@")
+    async with CurlCffiFetcher() as fetcher:
+        await fetcher.fetch(make_request(f"{server.url}/echo", proxy=url))
+    assert proxy.records[0][2] == "Basic " + base64.b64encode(b"us?er:pa/ss").decode()
+
+
+@pytest.mark.parametrize("via", ["request", "fetcher"])
+@pytest.mark.parametrize(
+    "proxy", [DEAD_PROXY, "http://no-such-proxy.invalid:8080", "socks5://127.0.0.1:9"]
+)
+async def test_unreachable_proxy(server, clean_proxy_env, via, proxy):
+    kwargs = {"proxy": proxy} if via == "fetcher" else {}
+    async with CurlCffiFetcher(**kwargs) as fetcher:
+        request = make_request(
+            f"{server.url}/ok", timeout=5, proxy=proxy if via == "request" else None
+        )
+        with pytest.raises(FetchProxyUnreachable) as info:
+            await fetcher.fetch(request)
+    assert isinstance(info.value, FetchConnectionError)
+
+
+def _curl_error(message: str, code: int):
+    from curl_cffi.requests.exceptions import RequestException
+
+    return RequestException(message, code=code)
+
+
+def test_curl_code_97_through_a_proxy_is_a_proxy_failure():
+    error = _curl_error("curl: (97) SOCKS5 request granted but connection failed", 97)
+    mapped = _fetch._map_curl_error(error, received=False, raw=False, proxy="socks5h://h:1")
+    assert type(mapped) is FetchProxyFailed
+    assert isinstance(mapped, FetchConnectionError)
+    direct = _fetch._map_curl_error(error, received=False, raw=False, proxy=None)
+    assert type(direct) is FetchConnectionError
+
+
+def test_request_proxy_errors_show_only_the_label():
+    """The fetcher's own proxy keeps redact_url's text; a request's shows no username."""
+    raw = "socks5://user-session-ab12cd34:p/w@127.0.0.1:1080"
+    sent = "socks5h://user-session-ab12cd34:p%2Fw@127.0.0.1:1080"
+    quoted = (
+        f"curl: (7) via {raw}, {sent}, user-session-ab12cd34:p%2Fw and user-session-ab12cd34:p/w"
+    )
+    error = _curl_error(quoted, 7)
+    message = str(
+        _fetch._map_curl_error(error, received=False, raw=False, proxy=sent, request_proxy=raw)
+    )
+    assert "user-session" not in message and "ab12cd34" not in message and "p/w" not in message
+    assert "socks5://127.0.0.1:1080" in message
+    fixed = "http://user:hunter2@127.0.0.1:9"
+    error = _curl_error(f"curl: (7) via {fixed}", 7)
+    message = str(_fetch._map_curl_error(error, received=False, raw=False, proxy=fixed))
+    assert "http://user:***@127.0.0.1:9" in message
+
+
+async def test_request_proxy_credentials_stay_out_of_errors(server, clean_proxy_env):
+    proxy = "http://user-session-ab12cd34:pw@127.0.0.1:9"
+    async with CurlCffiFetcher() as fetcher:
+        with pytest.raises(FetchProxyUnreachable) as info:
+            await fetcher.fetch(make_request(f"{server.url}/ok", proxy=proxy))
+    message = str(info.value)
+    assert "user-session" not in message and "ab12cd34" not in message and ":pw@" not in message
+
+
+async def test_request_proxy_407_on_connect(clean_proxy_env, recording_proxy):
+    proxy = recording_proxy(reject_connect=True)
+    url = f"http://user-session-ab12cd34:secret@127.0.0.1:{proxy.port}"
+    async with asyncio.timeout(5):
+        async with CurlCffiFetcher(None) as fetcher:
+            with pytest.raises(FetchProxyAuthError) as info:
+                await fetcher.fetch(make_request("https://shop.test/", proxy=url))
+    assert "407" in str(info.value)
+    assert "secret" not in str(info.value) and "ab12cd34" not in str(info.value)
+    [(command, _, auth)] = proxy.records
+    assert command == "CONNECT"
+    assert auth == "Basic " + base64.b64encode(b"user-session-ab12cd34:secret").decode()
+
+
+async def test_untrusted_https_request_proxy_is_a_tls_error(clean_proxy_env, ca_env, tls):
+    """The proxy's certificate is checked even with verify=False, as for --proxy."""
+    httpd = _serve(_RecordingProxyHandler, tls=tls, records=[])
+    proxy = f"https://user-session-ab12cd34:pw@127.0.0.1:{httpd.server_address[1]}"
+    try:
+        async with CurlCffiFetcher(verify=False) as fetcher:
+            with pytest.raises(FetchTLSError) as info:
+                await fetcher.fetch(make_request("https://store.example:8443/", proxy=proxy))
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    message = str(info.value)
+    assert "user-session" not in message and "ab12cd34" not in message and ":pw@" not in message
+    assert httpd.records == []
+
+
+@pytest.mark.parametrize("transport", ["profile", "plain"])
+async def test_tunnel_is_reused_only_for_its_own_proxy_username(
+    clean_proxy_env, ca_env, tls, tls_server, transport
+):
+    """A {session} swap must leave through a new CONNECT, not the old tunnel (decision 2).
+
+    The fetcher's curl sessions are shared by every proxy, so this pins libcurl's
+    reuse rule: a curl_cffi upgrade that reused tunnels across usernames fails here.
+    """
+    port = int(tls_server.rsplit(":", 1)[1])
+    httpd = _serve(_TunnellingProxyHandler, records=[], upstream=("127.0.0.1", port))
+    ca_env.setenv("SSL_CERT_FILE", tls.ca)
+    base = f"127.0.0.1:{httpd.server_address[1]}"
+    try:
+        async with _fetcher(transport) as fetcher:
+            for session in ("aaaa1111", "aaaa1111", "bbbb2222"):
+                proxy = f"http://user-session-{session}:pw@{base}"
+                response = await fetcher.fetch(make_request(f"{tls_server}/ok", proxy=proxy))
+                assert (response.status, response.body) == (200, b"ok")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    connects = [(path, auth) for command, path, auth in httpd.records if command == "CONNECT"]
+    expected = [
+        base64.b64encode(f"user-session-{session}:pw".encode()).decode()
+        for session in ("aaaa1111", "bbbb2222")
+    ]
+    assert connects == [(f"127.0.0.1:{port}", f"Basic {token}") for token in expected]
