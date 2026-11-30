@@ -993,6 +993,19 @@ def test_challenged_homepage_of_a_detected_store_has_no_hint():
     assert s.hint is None
 
 
+def test_challenged_homepage_of_a_detected_store_that_failed_suggests_a_proxy():
+    # Detection chose a platform, so its hint isn't the way past the challenge
+    routes = {HOME: MANAGED_CHALLENGE, STORE_API_PROBE: woo_page(1), WOO_FIRST: (404, "")}
+    _, result, _ = auto({COLLECTIONS_PROBE: [], bulk_url(1): [], **routes}, retries=0)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status) == ("woocommerce", "detected", "not_found")
+    assert s.challenged_homepage_only
+    assert s.hint == (
+        "the store answered with a Cloudflare managed challenge, which needs a browser "
+        "to pass; a proxy in another region may get a different answer"
+    )
+
+
 def test_generic_verdict_after_refused_probes_is_noted():
     routes = {HOME: html("<body></body>"), STORE_API_PROBE: (403, ""), STORE_CONFIG: (503, "")}
     _, result, _ = auto(routes, retries=0)
