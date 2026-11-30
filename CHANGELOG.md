@@ -39,6 +39,15 @@
   or detection didn't end on its own (`--bail`, a shutdown or an error cut it
   short), so a script needn't read it from the hint
   ([#153](https://github.com/ndgigliotti/shopify-spy/issues/153)).
+- A store that failed on a Cloudflare challenge gets a hint naming its kind, read
+  from the page (a non-interactive, managed or interactive challenge, or a page
+  embedding Turnstile), and that it needs a browser to pass, such as `the store
+  answered with a Cloudflare managed challenge, which needs a browser to pass`. It
+  suggests a different network or proxy, or naming the platform when only detection's
+  homepage request was challenged. `StoreResult.challenge` and
+  `StoreResult.challenged_homepage_only` hold the same facts. Requests are
+  unchanged ([Challenge pages](docs/troubleshooting.md#challenge-pages),
+  [#155](https://github.com/ndgigliotti/shopify-spy/issues/155)).
 
 ### Changed
 

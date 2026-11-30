@@ -12,6 +12,7 @@ from shopify_spy._fetch import (
     CurlCffiFetcher,
     FetcherCapabilities,
     Identity,
+    Response,
 )
 from shopify_spy._policy import (
     RETRY_MAX_DELAY,
@@ -20,6 +21,7 @@ from shopify_spy._policy import (
     RetryPolicy,
     RobotsRules,
     ThrottleSettings,
+    challenge_kind,
     parse_retry_after,
     retry_policy_for,
 )
@@ -885,3 +887,43 @@ def test_robots_without_sitemap_lines_lists_none(text):
 def test_robots_has_groups(text, expected):
     # Reads Protego's private _user_agents; this fails if an upgrade renames it
     assert RobotsRules(text).has_groups is expected
+
+
+# Trimmed Cloudflare pages: the interstitial with its challenge script's options, and
+# a block page embedding a Turnstile widget
+def _interstitial(ctype: str) -> bytes:
+    return (
+        "<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>"
+        "<script>(function(){window._cf_chl_opt={cvId: '3',cZone: 'shop.example',"
+        f"cType: '{ctype}',cRay: '8f0e1d2c3b4a5968'}};}}());</script></body></html>"
+    ).encode()
+
+
+_TURNSTILE_PAGE = (
+    b"<html><head><title>Verify you are human</title>"
+    b'<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer>'
+    b'</script></head><body><div class="cf-turnstile"></div></body></html>'
+)
+_CHALLENGE_HEADER = {"cf-mitigated": "challenge"}
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "body", "kind"),
+    [
+        (403, _CHALLENGE_HEADER, _interstitial("non-interactive"), "non-interactive"),
+        (403, _CHALLENGE_HEADER, _interstitial("managed"), "managed"),
+        (403, {}, _interstitial("interactive"), "interactive"),
+        (200, _CHALLENGE_HEADER, _interstitial("managed"), "managed"),
+        (403, _CHALLENGE_HEADER, _TURNSTILE_PAGE, "turnstile"),
+        (403, {}, _TURNSTILE_PAGE, "turnstile"),
+        (403, _CHALLENGE_HEADER, b"<title>Just a moment...</title>", "unknown"),
+        (403, {}, b"<h1>Forbidden</h1>", None),
+        # A normal page with a Turnstile form, and a status the title alone doesn't make
+        # a challenge
+        (200, {}, _TURNSTILE_PAGE, None),
+        (200, {}, _interstitial("managed"), None),
+    ],
+)
+def test_challenge_kind(status, headers, body, kind):
+    response = Response(url="https://shop.example/", status=status, headers=headers, body=body)
+    assert challenge_kind(response) == kind

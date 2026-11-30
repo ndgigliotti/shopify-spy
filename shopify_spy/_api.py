@@ -644,9 +644,11 @@ _SCRAPE_DOC = """
     recorded one (generic pages, or Squarespace collection pages, checked without a
     product). An empty store is not a failure. A store's ``hint``
     and ``products_from`` also name the ``myshopify.com`` domain a headless store's
-    products came from. Invalid URLs and options raise ValueError at call time.
-    Requests to non-public addresses (loopback, private networks, cloud metadata)
-    are refused with a warning unless the store's own URL is on one.
+    products came from, and a challenged store's ``hint`` and ``challenge`` the kind
+    of Cloudflare challenge it answered with. Invalid URLs and options raise
+    ValueError at call time. Requests to non-public addresses (loopback, private
+    networks, cloud metadata) are refused with a warning unless the store's own URL
+    is on one.
 
     Items are each platform's native shape plus ``store``, ``platform``
     ("shopify", "woocommerce", "magento", "bigcommerce", "generic" or "squarespace";
