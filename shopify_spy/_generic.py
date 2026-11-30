@@ -735,15 +735,20 @@ class _Pages:
             self._stop_following()
 
     def _follow(self, entry: Entry, response: Response) -> None:
-        """Queue a page's same-site links. Pagination keeps the page's depth, but a
-        pagination page that adds no other new link adds no more pages either, so
-        an endless "next" chain ends."""
+        """Queue a page's same-site links, up to ``LINKS_PER_PAGE`` new ones.
+        Pagination keeps the page's depth, but a pagination page that adds no other
+        new link adds no more pages either, so an endless "next" chain ends.
+
+        The cap counts only links the queue takes, so a header menu of links already
+        queued doesn't use it up before the product grid."""
         if not self.following or entry.depth >= MAX_LINK_DEPTH or not _is_html(response):
             return
-        links = extract_links(response.text, response.url, response.headers, LINKS_PER_PAGE)
+        links = extract_links(response.text, response.url, response.headers)
         on_site = [(u, paged) for u, paged in links if self.listing.contains(u)]
         added = 0
         for link, paged in on_site:
+            if added >= LINKS_PER_PAGE:
+                return
             if not paged:
                 added += self.frontier.push(
                     Entry(link, depth=entry.depth + 1, from_sitemap=entry.from_sitemap)
@@ -751,8 +756,10 @@ class _Pages:
         if entry.pagination and not added:
             return
         for link, paged in on_site:
+            if added >= LINKS_PER_PAGE:
+                return
             if paged:
-                self.frontier.push(
+                added += self.frontier.push(
                     Entry(link, depth=entry.depth, from_sitemap=entry.from_sitemap, pagination=True)
                 )
 

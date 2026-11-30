@@ -1448,6 +1448,16 @@ def test_a_page_queues_only_its_first_links(pages_made):
     assert f"{STORE}/x/l{generic.LINKS_PER_PAGE}" not in seen
 
 
+def test_links_already_queued_leave_the_cap_to_new_ones():
+    menu = [f"/n/m{i}" for i in range(generic.LINKS_PER_PAGE + 50)]
+    routes = {HOME: links(*menu)}
+    for i, path in enumerate(menu):
+        routes[f"{STORE}{path}"] = links(*menu, f"/products/x{i}")
+        routes |= products_at(f"/products/x{i}")
+    items, _, _ = scrape_ld(routes, max_items_per_store=3)
+    assert len(items) == 3
+
+
 def test_pagination_keeps_the_depth():
     sub = f"{STORE}/cat/sub"
 

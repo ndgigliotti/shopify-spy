@@ -3,7 +3,6 @@
 import pytest
 
 from shopify_spy._frontier import (
-    LINKS_PER_PAGE,
     UNLIKELY_SEGMENTS,
     Entry,
     Frontier,
@@ -252,13 +251,12 @@ def test_x_robots_tag_nofollow(value):
     assert links('<a href="/products/a">A</a>', headers={"x-robots-tag": value}) == []
 
 
-def test_link_cap_keeps_the_first_distinct_links():
+def test_links_are_given_once_in_document_order():
     page = "".join(f'<a href="/p/{i % 400}">x</a>' for i in range(800))
     urls = links(page)
-    assert len(urls) == LINKS_PER_PAGE
+    assert len(urls) == 400
     assert urls[0] == (f"{STORE}/p/0", False)
-    assert urls[-1] == (f"{STORE}/p/{LINKS_PER_PAGE - 1}", False)
-    assert len(extract_links(page, STORE, {}, limit=3)) == 3
+    assert urls[-1] == (f"{STORE}/p/399", False)
 
 
 def test_facet_queries_collapse():

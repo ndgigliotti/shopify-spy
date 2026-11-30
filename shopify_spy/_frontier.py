@@ -31,7 +31,7 @@ PRODUCT_PRIOR = 0.5
 UNLIKELY_PRIOR = 0.05
 DEFAULT_PRIOR = 0.2
 PRIOR_WEIGHT = 2  # how many fetched pages the prior is worth
-LINKS_PER_PAGE = 250
+LINKS_PER_PAGE = 250  # new links queued from one page
 MAX_SEGMENTS = 8
 MAX_URL_LENGTH = 512
 # Query parameters that name a product (OpenCart, osCommerce, SFCC) or a page of a list;
@@ -279,12 +279,11 @@ class _Done(Exception):
 
 
 class _LinkReader(HTMLParser):
-    def __init__(self, url: str, limit: int) -> None:
+    def __init__(self, url: str) -> None:
         super().__init__(convert_charrefs=True)
         self.base = url
         self.page = trim_query(url)
         self.unpaged = _unpaged(self.page)
-        self.limit = limit
         self.found: dict[str, bool] = {}
         self.nofollow = False
         self._base_set = False
@@ -326,8 +325,6 @@ class _LinkReader(HTMLParser):
         if trimmed == self.page or trimmed in self.found:
             return
         self.found[trimmed] = paged or _unpaged(trimmed) == self.unpaged
-        if len(self.found) >= self.limit:
-            raise _Done
 
 
 def _join(base: str, href: str) -> str | None:
@@ -352,22 +349,20 @@ def _followable(url: str) -> bool:
     return not (ext and ext.group(1).lower() in ASSET_EXTENSIONS)
 
 
-def extract_links(
-    page: str, base: str, headers: Mapping[str, str], limit: int = LINKS_PER_PAGE
-) -> list[tuple[str, bool]]:
+def extract_links(page: str, base: str, headers: Mapping[str, str]) -> list[tuple[str, bool]]:
     """The followable links on an HTML page, resolved against ``base`` (the response
     URL), as (trimmed URL, is pagination) pairs in document order.
 
     Reads ``<a href>`` and ``<link rel="next">`` and honors ``<base href>``. A page with
     ``<meta name="robots">`` or an ``X-Robots-Tag`` header saying ``nofollow`` (or
     ``none``) gives no links; links marked ``rel`` nofollow, sponsored or ugc are
-    skipped. Queries are cut to :data:`KEPT_PARAMS`, and only the first ``limit``
-    distinct links are kept. Site filtering is left to the caller.
+    skipped. Queries are cut to :data:`KEPT_PARAMS`, and each link is given once.
+    Site filtering and the :data:`LINKS_PER_PAGE` cap are left to the caller.
     """
     # Fetchers lowercase header names
     if re.search(r"\b(?:nofollow|none)\b", headers.get("x-robots-tag", ""), re.I):
         return []
-    reader = _LinkReader(base, limit)
+    reader = _LinkReader(base)
     try:
         reader.feed(page)
         reader.close()

@@ -43,8 +43,8 @@
   as a category page, has its links read, and a store without a usable sitemap, or
   whose listed pages give no item, is read from its homepage's links (with
   `auto`, detection's homepage request is reused). Links go at most 3 deep (a
-  category's next pages don't count), 250 a page and 1,000 linked pages without a
-  Product; `rel="nofollow"`, `sponsored` and `ugc` links, and the links on a page
+  category's next pages don't count), 250 new ones a page and 1,000 linked pages
+  without a Product; `rel="nofollow"`, `sponsored` and `ugc` links, and the links on a page
   whose robots meta tag or `X-Robots-Tag` says `nofollow`, aren't followed, and
   robots.txt is obeyed. A page reached only by a link is emitted only when its
   product wasn't already. A store whose products all came from the homepage's
