@@ -157,7 +157,10 @@ class StoreResult:
                 f"products came from {self.products_from}; "
                 "the store's own /products.json was not found"
             )
-        if self.challenge is not None and self.failed:
+        # Detection got past a challenge only its homepage request got, so it didn't
+        # fail the store
+        got_past = self.challenged_homepage_only and self.detection != "failed"
+        if self.challenge is not None and self.failed and not got_past:
             return challenge_hint(self)
         return detection_hint(self)
 
@@ -175,12 +178,8 @@ def challenge_hint(store: StoreResult) -> str:
     passes it, and what works without one."""
     name = _CHALLENGE_NAMES.get(store.challenge or "", "a Cloudflare challenge")
     lead = f"the store answered with {name}, which needs a browser to pass"
-    # Naming the platform skips the homepage, so with no verdict that is the way past it
-    if (
-        store.challenged_homepage_only
-        and store.detection == "failed"
-        and (detection := detection_hint(store)) is not None
-    ):
+    # Naming the platform skips the homepage, so only then is that the way past it
+    if store.challenged_homepage_only and (detection := detection_hint(store)) is not None:
         return f"{lead}; {detection}"
     return f"{lead}; a proxy in another region may get a different answer"
 
