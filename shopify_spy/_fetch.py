@@ -237,6 +237,24 @@ def encode_proxy_userinfo(url: str) -> str:
     return f"{scheme}://{userinfo.translate(_USERINFO_ESCAPES)}@{hostport}"
 
 
+def proxy_label(url: str) -> str:
+    """``scheme://host:port`` of a proxy URL, with no credentials (IPv6 host bracketed).
+
+    Unlike redact_url it drops the username too, where gateways take session ids
+    and tokens. Never raises; an unparseable URL comes back as its scheme alone.
+    """
+    scheme = url.partition("://")[0].lower() if "://" in url else "http"
+    try:
+        parts = urllib.parse.urlsplit(encode_proxy_userinfo(url))
+        host = parts.hostname or ""
+        port = parts.port
+    except ValueError:
+        return f"{scheme}://"
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{scheme}://{host}" + (f":{port}" if port is not None else "")
+
+
 def validate_proxy(url: str) -> str:
     """Return ``url`` if it is a usable proxy URL, else raise ValueError (redacted).
 
