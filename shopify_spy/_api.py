@@ -480,16 +480,16 @@ _SCRAPE_DOC = """
         urls: A store URL or an iterable of them. Only the host matters; paths are
             ignored. With "auto", the default platform, a list can mix platforms.
         platform: "auto", "shopify", "woocommerce", "magento", "bigcommerce",
-            "generic" or "squarespace" (default {platform}). "auto" detects each
+            "generic", "squarespace" or "prestashop" (default {platform}). "auto" detects each
             store's platform before scraping it: a ``/products.json`` that answers a
             products list means Shopify (that response is reused as the first page);
             otherwise the homepage is read for Shopify, WooCommerce, Magento,
-            BigCommerce and Squarespace markers (BigCommerce reuses it for its
-            token), and only when the markers are missing or conflict, or the
-            homepage refuses, fails or is slow, are the WooCommerce Store API and
-            Magento's GraphQL ``storeConfig`` probed. A store with no platform
-            detected is read as "generic". ``StoreResult.platform`` is the adapter
-            that ran (``"auto"`` when detection failed) and
+            BigCommerce, Squarespace and PrestaShop markers (BigCommerce reuses it
+            for its token, PrestaShop for its currency), and only when the markers
+            are missing or conflict, or the homepage refuses, fails or is slow, are
+            the WooCommerce Store API and Magento's GraphQL ``storeConfig`` probed.
+            A store with no platform detected is read as "generic".
+            ``StoreResult.platform`` is the adapter that ran (``"auto"`` when detection failed) and
             ``StoreResult.detection`` is "detected", "not_detected" (read as
             generic), "failed" or None (platform given); ``detection_note`` says
             what detection saw when it reached no verdict or was cut short, or
@@ -525,8 +525,21 @@ _SCRAPE_DOC = """
             (``source="format_json"``), then reads the listed product pages no
             record matched, as by default (all of them when no collection gives a
             product). The log says which source was read.
+            "prestashop" pages each category's listing as JSON (``?page=N&from-xhr``,
+            the request the theme's own paging sends), with the categories from the
+            sitemap in one language (the homepage's, else the first listed), and
+            emits each product once, the first time it is seen
+            (``source="category_listing"``, ``currency`` from the homepage). A
+            category that fails or answers without listing JSON after a product was
+            emitted makes the store partial; one answering 404 or 410 doesn't. When
+            no listing gives a product (PrestaShop 1.6, a theme or module that
+            changes the listing, robots.txt disallowing it, listings that all fail),
+            or the sitemap lists no category or product URL of PrestaShop's default
+            shapes, the listed product pages are read as "generic" does
+            (``source="product_page"``) and ``products_from`` is "product pages".
         products: Scrape products (default {products}). Shopify only; WooCommerce,
-            Magento, BigCommerce, generic and Squarespace always scrape products.
+            Magento, BigCommerce, generic, Squarespace and PrestaShop always scrape
+            products.
         collections: Also scrape collections (default {collections}). Shopify only.
         images: Download product images into ``images_dir/full/`` (default {images}).
             Requires ``images_dir``. Each item gains ``scraped_images`` records
@@ -643,32 +656,38 @@ _SCRAPE_DOC = """
     BigCommerce store without a token on its homepage, or whose ``/graphql``
     answered without products, a generic store whose sitemaps weren't found, a
     generic or Squarespace store whose pages have no Product data (with robots.txt
-    ignored, a Squarespace store whose collections gave no product either), or a
-    Squarespace store whose sitemap lists no product page); ``run.result.failed``
-    lists them with a status and, sometimes, a ``hint`` (e.g. a likely wrong
+    ignored, a Squarespace store whose collections gave no product either), a
+    Squarespace store whose sitemap lists no product page, or a PrestaShop store
+    whose category listings gave no product and whose product pages gave none or
+    weren't listed, with the listings' outcomes first in the message, or that has
+    no sitemap and no category or product link on its homepage);
+    ``run.result.failed`` lists them with a status and, sometimes, a ``hint`` (e.g. a likely wrong
     ``platform``; with "auto" no such hint is given, since detection chose). A
     store stopped by ``bail`` can also end ``error`` with a reason when its adapter
-    recorded one (generic pages, or Squarespace collection pages, checked without a
-    product). An empty store is not a failure. A store's ``hint``
-    and ``products_from`` also name the ``myshopify.com`` domain a headless store's
-    products came from, and a challenged store's ``hint`` and ``challenge`` the kind
+    recorded one (generic pages, Squarespace collection pages, or PrestaShop
+    sitemaps, category listings or product pages, read without a product). An empty
+    store is not a failure. A store's ``hint`` and ``products_from`` also name the
+    ``myshopify.com`` domain a headless store's products came from, or say that a
+    PrestaShop store's came from its product pages (``products_from`` is then
+    "product pages"), and a challenged store's ``hint`` and ``challenge`` the kind
     of Cloudflare challenge it answered with. Invalid URLs and options raise
     ValueError at call time. Requests to non-public addresses (loopback, private
     networks, cloud metadata) are refused with a warning unless the store's own URL
     is on one.
 
     Items are each platform's native shape plus ``store``, ``platform``
-    ("shopify", "woocommerce", "magento", "bigcommerce", "generic" or "squarespace";
-    with "auto", the detected adapter's, never "auto")
-    and ``image_urls`` (Magento, BigCommerce, generic and Squarespace items also get
-    ``html_url``; a generic item is the page's schema.org Product or ProductGroup
+    ("shopify", "woocommerce", "magento", "bigcommerce", "generic", "squarespace" or
+    "prestashop"; with "auto", the detected adapter's, never "auto")
+    and ``image_urls`` (Magento, BigCommerce, generic, Squarespace and PrestaShop
+    items also get ``html_url``; a generic item is the page's schema.org Product or ProductGroup
     node, with ``@type``, ``name``, ``offers`` and so on, and so is a Squarespace
-    item with ``source="product_page"``; one with ``source="format_json"`` is the
-    Squarespace product record; see ``ShopifyProductItem``,
-    ``WooCommerceProductItem``, ``MagentoProductItem``, ``BigCommerceProductItem``,
-    ``GenericProductItem``, ``SquarespaceProductItem``); ``write_items(...,
-    schema="unified")`` flattens them into one row per variant with the same
-    columns on every platform.
+    or PrestaShop item with ``source="product_page"``; one with
+    ``source="format_json"`` is the Squarespace product record, and one with
+    ``source="category_listing"`` the PrestaShop listing entry without its cart URLs;
+    see ``ShopifyProductItem``, ``WooCommerceProductItem``, ``MagentoProductItem``,
+    ``BigCommerceProductItem``, ``GenericProductItem``, ``SquarespaceProductItem``,
+    ``PrestaShopProductItem``); ``write_items(..., schema="unified")`` flattens them
+    into one row per variant with the same columns on every platform.
 
     Nothing is written to disk unless ``images=True``, and no config file is read.
 """.format_map(

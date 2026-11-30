@@ -101,6 +101,12 @@ def test_platform_squarespace_accepted_and_a_typo_rejected():
         spy.scrape(STORE, platform="squarespac")
 
 
+def test_platform_prestashop_accepted_and_a_typo_rejected():
+    spy.scrape(STORE, platform="prestashop")  # nothing runs until iteration
+    with pytest.raises(ValueError, match="platform"):
+        spy.scrape(STORE, platform="prestashp")
+
+
 def test_images_without_images_dir():
     with pytest.raises(ValueError, match="images_dir"):
         spy.scrape(STORE, images=True)
