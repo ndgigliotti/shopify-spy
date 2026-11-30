@@ -31,6 +31,7 @@ from shopify_spy._fetch import (
     validate_impersonate,
 )
 from shopify_spy._policy import ThrottleSettings
+from shopify_spy._proxies import ProxyLine, parse_proxy_lines
 from shopify_spy._results import RunResult, ScrapeFailed, StoreResult, run_finish_reason
 from shopify_spy._runner import RunConfig, Runner
 from shopify_spy._utils import blank_to_none, is_valid_url, normalize_url, origin
@@ -78,6 +79,7 @@ class ScrapeOptions(BaseModel):
     respect_robots_txt: bool = True
     verify_tls: bool = True
     proxy: str | None = Field(default=None, repr=False)
+    proxies: list[str] | None = Field(default=None, repr=False)
     # None: DEFAULT_IMPERSONATE, or impersonation off when user_agent is set
     impersonate: str | None = None
     rotate: bool = True
@@ -99,25 +101,43 @@ class ScrapeOptions(BaseModel):
         return blank_to_none(value)
 
 
-def _prepare(
-    urls: str | Iterable[str], options: dict[str, Any]
-) -> tuple[list[tuple[str, str]], ScrapeOptions, bool]:
-    backoff = options.pop("_backoff", True)
+def _check_proxy_types(options: dict[str, Any]) -> None:
+    """Check the proxy options' types before pydantic, which would echo the values,
+    and those may hold credentials."""
     proxy = options.get("proxy")
     if proxy is not None and not isinstance(proxy, str):
-        # Checked here so pydantic never echoes the value, which may hold credentials
         raise TypeError(f"proxy must be a URL string, got {type(proxy).__name__}")
+    proxies = options.get("proxies")
+    if proxies is None:
+        return
+    if isinstance(proxies, (str, bytes)) or not isinstance(proxies, Iterable):
+        raise TypeError(f"proxies must be a list of URL strings, got {type(proxies).__name__}")
+    proxies = options["proxies"] = list(proxies)
+    for item in proxies:
+        if not isinstance(item, str):
+            raise TypeError(f"proxies must hold URL strings, got {type(item).__name__}")
+    if proxy is not None:
+        raise ValueError("proxy and proxies can't be combined; pass one of them")
+
+
+def _prepare(
+    urls: str | Iterable[str], options: dict[str, Any]
+) -> tuple[list[tuple[str, str]], ScrapeOptions, RunConfig]:
+    backoff = options.pop("_backoff", True)
+    _check_proxy_types(options)
     try:
         opts = ScrapeOptions(**options)
     except ValidationError as exc:
         raise ValueError(str(exc)) from None
+    proxies = () if opts.proxies is None else parse_proxy_lines(opts.proxies, "proxies")
     if opts.impersonate is not None and opts.user_agent is not None:
         raise ValueError(
             "impersonate sets the user agent from the browser profile; drop user_agent, "
             "or drop impersonate to send user_agent without impersonation"
         )
     if opts.fetcher_factory is None:  # a custom transport ignores the transport settings
-        check_proxy_support(opts.proxy)
+        if not proxies:  # a list replaces the environment's proxies
+            check_proxy_support(opts.proxy)
         if opts.verify_tls:
             ca_locations()  # a bad CA variable fails here, not once the run is under way
         if opts.impersonate is not None:
@@ -128,7 +148,7 @@ def _prepare(
         )
     if opts.images_dir is not None:
         opts.images_dir = opts.images_dir.expanduser().resolve()
-    return _prepare_urls(urls), opts, backoff
+    return _prepare_urls(urls), opts, _config(opts, backoff, proxies)
 
 
 def _prepare_urls(urls: str | Iterable[str]) -> list[tuple[str, str]]:
@@ -161,7 +181,7 @@ def _prepare_urls(urls: str | Iterable[str]) -> list[tuple[str, str]]:
     return stores
 
 
-def _config(opts: ScrapeOptions, backoff: bool) -> RunConfig:
+def _config(opts: ScrapeOptions, backoff: bool, proxies: tuple[ProxyLine, ...] = ()) -> RunConfig:
     return RunConfig(
         platform=opts.platform,
         products=opts.products,
@@ -177,6 +197,7 @@ def _config(opts: ScrapeOptions, backoff: bool) -> RunConfig:
         respect_robots_txt=opts.respect_robots_txt,
         verify_tls=opts.verify_tls,
         proxy=opts.proxy,
+        proxies=proxies,
         impersonate=opts.impersonate,
         rotate=opts.rotate,
         max_concurrent_stores=opts.max_concurrent_stores,
@@ -195,10 +216,10 @@ def _config(opts: ScrapeOptions, backoff: bool) -> RunConfig:
 
 
 class _BaseRun:
-    def __init__(self, stores: list[tuple[str, str]], opts: ScrapeOptions, backoff: bool):
+    def __init__(self, stores: list[tuple[str, str]], opts: ScrapeOptions, config: RunConfig):
         self._stores = stores
         self._opts = opts
-        self._config = _config(opts, backoff)
+        self._config = config
         self._runner: Runner | None = None
         self._result: RunResult | None = None
         self._iterated = False
@@ -679,8 +700,7 @@ def scrape(urls: str | Iterable[str], **options: Any) -> ScrapeRun:
     Iterating it inside a running event loop (Jupyter, async code) raises
     RuntimeError; use ``scrape_async`` there.
     """
-    stores, opts, backoff = _prepare(urls, options)
-    return ScrapeRun(stores, opts, backoff)
+    return ScrapeRun(*_prepare(urls, options))
 
 
 def scrape_async(urls: str | Iterable[str], **options: Any) -> AsyncScrapeRun:
@@ -689,8 +709,7 @@ def scrape_async(urls: str | Iterable[str], **options: Any) -> AsyncScrapeRun:
     ``await scrape_async(...)`` returns a RunResult with all items. Takes the same
     options as ``scrape()``.
     """
-    stores, opts, backoff = _prepare(urls, options)
-    return AsyncScrapeRun(stores, opts, backoff)
+    return AsyncScrapeRun(*_prepare(urls, options))
 
 
 # Python 3.13+ dedents docstrings at compile time and 3.11-3.12 don't, so clean both
