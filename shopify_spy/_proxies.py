@@ -1,17 +1,29 @@
-"""Proxy lists: parsing the lines of a proxy file or list into proxy URLs.
+"""Proxy lists: parsing a proxy file or list, and spreading a run's stores over it.
 
-Proxy lines carry credentials, so nothing here puts a line's text in an error:
-errors name the source, the 1-based line number and the reason only.
+Proxy lines carry credentials, so nothing here puts a line's text in an error or
+a log record: errors name the source, the 1-based line number and the reason
+only, and logs name a proxy by its line number and ``scheme://host:port``.
 """
 
 from __future__ import annotations
 
+import logging
+import secrets
+import string
 import urllib.parse
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from shopify_spy._fetch import proxy_label, validate_proxy
+from shopify_spy._fetch import (
+    FetchError,
+    FetchProxyAuthError,
+    FetchProxyUnreachable,
+    proxy_label,
+    validate_proxy,
+)
+
+logger = logging.getLogger("shopify_spy")
 
 SESSION = "{session}"
 ACCEPTED_FORMS = "scheme://user:pass@host:port, user:pass@host:port, host:port, host:port:user:pass"
@@ -128,3 +140,199 @@ def read_proxy_file(path: Path) -> list[str]:
         raise ValueError(f"can't read the proxy file {path}: not UTF-8 text") from None
     except OSError as exc:
         raise ValueError(f"can't read the proxy file {path}: {exc.strerror or exc}") from None
+
+
+# Bench reasons
+REFUSED_CREDENTIALS = "refused its credentials (407)"
+UNREACHABLE = "couldn't be reached"
+
+# Timeouts and other ambiguous failures through a line bench it only once this
+# many distinct stores saw them with no response through it in between, so one
+# store that hangs (or has a bad certificate) never benches a healthy line
+PROXY_FAILURE_STORES = 2
+
+_SESSION_CHARS = string.ascii_lowercase + string.digits
+_SESSION_LENGTH = 8
+
+
+def _session_id() -> str:
+    return "".join(secrets.choice(_SESSION_CHARS) for _ in range(_SESSION_LENGTH))
+
+
+@dataclass(frozen=True)
+class ProxyRoute:
+    """A proxy line and, on a ``{session}`` line, the session id sent through it."""
+
+    line: ProxyLine
+    session: str | None = field(default=None, repr=False)
+
+    @property
+    def url(self) -> str:
+        return self.line.url(self.session)
+
+
+def _route(line: ProxyLine) -> ProxyRoute:
+    return ProxyRoute(line, _session_id() if line.has_session else None)
+
+
+class ProxyPool:
+    """A run's proxy lines and which of them are benched for the rest of the run."""
+
+    def __init__(self, lines: Iterable[ProxyLine]) -> None:
+        self.lines = tuple(lines)
+        if not self.lines:
+            raise ValueError("a proxy pool needs at least one line")
+        self.benched: dict[int, str] = {}
+        self.last_bench_reason: str | None = None
+        # Per line index, the stores whose requests failed ambiguously through it
+        # since its last response
+        self._failures: dict[int, set[int]] = {}
+
+    def is_live(self, line: ProxyLine) -> bool:
+        return line.index not in self.benched
+
+    def assign(self, store_index: int, rotation: bool = True) -> StoreProxy:
+        """The proxy state of the store at ``store_index`` in input order."""
+        line = self.lines[store_index % len(self.lines)]
+        if not self.is_live(line):
+            line = self.next_live(line.index) or line
+        return StoreProxy(self, store_index, _route(line), rotation=rotation)
+
+    def next_live(self, after: int) -> ProxyLine | None:
+        """The first live line after index ``after`` in list order, wrapping, never
+        ``after`` itself; None if there is none."""
+        n = len(self.lines)
+        for step in range(1, n):
+            line = self.lines[(after + step) % n]
+            if self.is_live(line):
+                return line
+        return None
+
+    def bench(self, line: ProxyLine, reason: str) -> None:
+        """Stop using ``line`` for the rest of the run; a second call does nothing."""
+        if not self.is_live(line):
+            return
+        self.benched[line.index] = reason
+        self.last_bench_reason = reason
+        self._failures.pop(line.index, None)
+        logger.warning(
+            "Benched the proxy on line %d (%s) for the rest of the run: %s",
+            line.line,
+            line.label,
+            reason,
+        )
+        if len(self.benched) == len(self.lines):
+            logger.warning("Every proxy in the list is benched")
+
+    def failed(self, line: ProxyLine, store_index: int, reason: str) -> None:
+        """A request of the store timed out or failed ambiguously through ``line``."""
+        if not self.is_live(line):
+            return
+        stores = self._failures.setdefault(line.index, set())
+        stores.add(store_index)
+        if len(stores) >= PROXY_FAILURE_STORES:
+            self.bench(line, reason)
+
+    def answered(self, line: ProxyLine) -> None:
+        """A response came back through ``line``, so it forwards."""
+        self._failures.pop(line.index, None)
+
+    def exhausted_error(self) -> FetchError:
+        """The error a request gets once every line is benched, of the last bench's kind."""
+        message = "every proxy in the list is benched"
+        if self.last_bench_reason == REFUSED_CREDENTIALS:
+            return FetchProxyAuthError(message)
+        return FetchProxyUnreachable(message)
+
+
+@dataclass(frozen=True)
+class ProxySnapshot:
+    """A store's route and trial, as ``StoreProxy.snapshot`` saved them."""
+
+    current: ProxyRoute
+    on_trial: ProxyRoute | None
+    stopped: bool
+
+
+class StoreProxy:
+    """A store's proxy: one route for its run, switched only after a refusal or a bench.
+
+    Like ``IdentityPool``, a switch tests whether a refusal is specific to the
+    proxy (or the gateway session). If the switched-to route is refused before it
+    is answered normally, the block isn't, and the store stops switching proxies.
+    """
+
+    def __init__(
+        self, pool: ProxyPool, store_index: int, current: ProxyRoute, rotation: bool = True
+    ) -> None:
+        self.pool = pool
+        self.store_index = store_index
+        self.current = current
+        self.rotation = rotation
+        self.changes = 0  # proxy or session switches, refusal or bench
+        self.stopped = False  # a switched-to route was refused
+        # The route switched to, until it is answered normally
+        self._on_trial: ProxyRoute | None = None
+
+    def __repr__(self) -> str:
+        return (
+            f"StoreProxy(store_index={self.store_index}, line={self.current.line.line}, "
+            f"changes={self.changes}, stopped={self.stopped})"
+        )
+
+    def _can_renew_session(self) -> bool:
+        line = self.current.line
+        return line.has_session and self.pool.is_live(line)
+
+    @property
+    def rotates(self) -> bool:
+        if not self.rotation or self.stopped:
+            return False
+        return self._can_renew_session() or self.pool.next_live(self.current.line.index) is not None
+
+    def answered(self, route: ProxyRoute) -> None:
+        """``route`` got a normal answer: a refusal it had escaped was about the proxy."""
+        if route == self._on_trial:
+            self._on_trial = None
+
+    def refused(self, route: ProxyRoute) -> None:
+        """``route`` was refused; refusing a switched-to route stops the switches."""
+        if route == self._on_trial:
+            self.stopped = True
+
+    def rotate(self) -> bool:
+        """Switch to a fresh session on a ``{session}`` line, else to the next live
+        line; False if switching is off or there is nothing to switch to."""
+        if not self.rotation or self.stopped:
+            return False
+        if self._can_renew_session():
+            line: ProxyLine | None = self.current.line
+        else:
+            line = self.pool.next_live(self.current.line.index)
+        if line is None:
+            return False
+        self.current = _route(line)
+        self._on_trial = self.current
+        self.changes += 1
+        return True
+
+    def ensure_live(self) -> bool:
+        """Move off a benched line to the next live one; False when none is live."""
+        if self.pool.is_live(self.current.line):
+            return True
+        line = self.pool.next_live(self.current.line.index)
+        if line is None:
+            return False
+        self.current = _route(line)
+        self.changes += 1
+        return True
+
+    def snapshot(self) -> ProxySnapshot:
+        return ProxySnapshot(self.current, self._on_trial, self.stopped)
+
+    def restore(self, snapshot: ProxySnapshot) -> None:
+        """Put back a snapshot's route and trial; switches and benches stay counted,
+        and a route on a since-benched line is moved on by the next ``ensure_live``."""
+        self.current = snapshot.current
+        self._on_trial = snapshot.on_trial
+        self.stopped = snapshot.stopped
