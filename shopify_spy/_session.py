@@ -239,13 +239,13 @@ class HostRegistry:
             rules = await _fetch_robots(key, session, robots_kind)
             # Once per origin; the generic adapter reads robots.txt for its sitemaps
             # even when its rules are ignored
-            if rules.unreachable and self.respect_robots_txt:
-                logger.warning(
-                    "robots.txt for %s couldn't be fetched (%s); its rules weren't applied",
-                    key,
-                    rules.unreachable,
-                )
             if self.respect_robots_txt:
+                if rules.unreachable:
+                    logger.warning(
+                        "robots.txt for %s couldn't be fetched (%s); its rules weren't applied",
+                        key,
+                        rules.unreachable,
+                    )
                 self._note_crawl_delay(key, rules, session.robots_agents)
             return rules
 
