@@ -129,6 +129,11 @@ class Entry:
     from_sitemap: bool = False  # listed, or reached by links from a listed page
     pagination: bool = False
     seq: int = 0  # set by Frontier.push
+    queued: bool = False  # in the frontier's queue, not yet popped
+    dropped: bool = False  # its shape was closed while it was queued
+    # What the page gave once fetched, and whether it counted as checked: set by the
+    # reader, so a page a link reached first can be counted as listed later
+    outcome: tuple[str | int, bool] | None = None
 
 
 class Frontier:
@@ -174,6 +179,7 @@ class Frontier:
         self._seq += 1
         self.seen[key] = entry
         self._queues.setdefault(group, deque()).append(entry)
+        entry.queued = True
         self._count(entry, 1)
         return True
 
@@ -191,6 +197,7 @@ class Frontier:
         entry = queue.popleft()
         if not queue:
             del self._queues[group]
+        entry.queued = False
         self._count(entry, -1)
         return entry
 
@@ -213,12 +220,43 @@ class Frontier:
         """
         self._stats(s).closed = True
         queue = self._queues.pop(s, deque())
+        for entry in queue:
+            entry.queued = False
+            entry.dropped = True
         listed = sum(e.listed for e in queue)
         self.queued_listed -= listed
         self.queued_found -= len(queue) - listed
         self.dropped_listed += listed
         self.dropped_found += len(queue) - listed
         return len(queue)
+
+    def promote(self, entry: Entry) -> None:
+        """Make an entry a link queued (or fetched) a listed one, as the sitemap
+        lists it too: it then counts as a listed page from its start."""
+        if entry.queued:
+            self.queued_found -= 1
+            self.queued_listed += 1
+        entry.listed = entry.from_sitemap = True
+        entry.depth = 0
+        entry.pagination = False
+
+    def drop_found(self) -> int:
+        """Drop every queued entry that isn't listed, and forget their URLs, so the
+        sitemap can still queue them; returns how many were dropped."""
+        dropped = 0
+        for group, queue in list(self._queues.items()):
+            kept = deque(e for e in queue if e.listed)
+            for entry in queue:
+                if not entry.listed:
+                    entry.queued = False
+                    del self.seen[canonicalize_url(entry.url)]
+                    dropped += 1
+            if kept:
+                self._queues[group] = kept
+            else:
+                del self._queues[group]
+        self.queued_found -= dropped
+        return dropped
 
 
 def _keep_params(url: str, keep: Callable[[str], bool]) -> str:

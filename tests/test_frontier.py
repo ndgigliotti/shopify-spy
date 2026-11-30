@@ -142,6 +142,37 @@ def test_close_drops_the_queue_and_refuses_the_shape():
     assert frontier.pop() is None
 
 
+def test_promote_makes_a_queued_link_listed():
+    frontier = Frontier()
+    entry = found("/products/p1")
+    entry.depth, entry.pagination = 2, True
+    frontier.push(entry)
+    frontier.promote(entry)
+    assert (frontier.queued_listed, frontier.queued_found) == (1, 0)
+    assert (entry.listed, entry.from_sitemap, entry.depth, entry.pagination) == (
+        True,
+        True,
+        0,
+        False,
+    )
+    popped = frontier.pop()
+    assert popped is entry
+    assert not entry.queued
+
+
+def test_drop_found_keeps_listed_entries_and_forgets_the_rest():
+    frontier = Frontier()
+    frontier.push(listed("/products/p1"))
+    frontier.push(found("/products/p2"))
+    frontier.push(found("/about/us/team"))
+    assert frontier.drop_found() == 2
+    assert (frontier.queued_listed, frontier.queued_found) == (1, 0)
+    assert frontier.pop().url == f"{STORE}/products/p1"
+    assert frontier.pop() is None
+    # The sitemap can still queue a dropped link
+    assert frontier.push(listed("/products/p2"))
+
+
 def test_unranked_pops_in_push_order():
     frontier = Frontier(ranked=False)
     paths = ["/blog/a", "/shop/p/a", "/products/p1", "/store/p/b-12345", "/sale/p/c"]
