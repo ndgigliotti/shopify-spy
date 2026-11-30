@@ -23,12 +23,12 @@ XML files declare `UTF-8`. Characters XML 1.0 can't hold, such as control charac
 
 ## Schemas
 
-- **`native`** (the default for JSONL, JSON and XML): each item as the store's API returned it, described under [Shopify items](#shopify-items), [WooCommerce items](#woocommerce-items), [Magento items](#magento-items), [BigCommerce items](#bigcommerce-items), [generic items](#generic-items) and [Squarespace items](#squarespace-items). It keeps every field.
+- **`native`** (the default for JSONL, JSON and XML): each item as the store's API returned it, described under [Shopify items](#shopify-items), [WooCommerce items](#woocommerce-items), [Magento items](#magento-items), [BigCommerce items](#bigcommerce-items), [generic items](#generic-items), [Squarespace items](#squarespace-items) and [Wix items](#wix-items). It keeps every field.
 - **`unified`** (`--schema unified`, or `output.schema` in the config): one record per variant with the same columns on every platform, described under [Unified schema](#unified-schema). CSV and XLSX are always unified, and `--schema native` with them is an error. In XML each row is an `<item>`.
 
 ## Shopify items
 
-Each line holds the full product or collection JSON from Shopify's API, plus four added fields. `platform` tells it apart from a WooCommerce, Magento, BigCommerce, generic or Squarespace item, and `image_urls` is empty unless `--images` is given.
+Each line holds the full product or collection JSON from Shopify's API, plus four added fields. `platform` tells it apart from a WooCommerce, Magento, BigCommerce, generic, Squarespace or Wix item, and `image_urls` is empty unless `--images` is given.
 
 ```json
 {
@@ -223,6 +223,52 @@ With `--platform squarespace`, an item's shape depends on where it was read from
 - **Fallback:** when no collection gives a product, the listed product pages are read instead, and when the collections give some, the listed product pages no record's `fullUrl` matches are read after them, so a run with `--ignore-robots` can give `product_page` items too.
 - **XML:** keys that aren't valid element names (such as a product-page item's `@type`) have their invalid characters replaced with `_`.
 
+## Wix items
+
+With `--platform wix`, an item's shape depends on where it was read from, which its `source` field records (see [Wix stores](troubleshooting.md#wix-stores)).
+
+**From the catalog API** (`"source": "catalog_api"`): each item is a product from the storefront GraphQL `catalog.products` query, as Wix returned it, plus five added fields (`image_urls` is empty unless `--images` is given):
+
+```json
+{
+  "id": "product-1",
+  "name": "Tee",
+  "description": "<p>A cotton tee.</p>",
+  "urlPart": "tee",
+  "sku": "TEE",
+  "brand": "Acme",
+  "productType": "physical",
+  "price": 20,
+  "comparePrice": 0,
+  "discountedPrice": 20,
+  "currency": "USD",
+  "isInStock": true,
+  "inventory": { "status": "in_stock", "quantity": null },
+  "media": [{ "url": "abc123_tee~mv2.jpg", "mediaType": "PHOTO", "width": 1000, "height": 1000 }],
+  "options": [{ "id": "size", "title": "Size", "optionType": "drop_down", "selections": [{ "id": 1, "value": "S" }, { "id": 2, "value": "M" }] }],
+  "productItems": [
+    { "id": "v1", "optionsSelections": [1], "sku": "TEE-S", "price": 20, "comparePrice": 0, "inventory": { "status": "in_stock", "quantity": 4 } },
+    { "id": "v2", "optionsSelections": [2], "sku": "TEE-M", "price": 22, "comparePrice": 0, "inventory": { "status": "out_of_stock", "quantity": 0 } }
+  ],
+  "categoryIds": ["c1"],
+  "creationDate": 1735787045000,
+  "lastUpdated": 1767323045000,
+  "store": "store.com",
+  "platform": "wix",
+  "html_url": "https://store.com/product-page/tee",
+  "image_urls": [],
+  "source": "catalog_api"
+}
+```
+
+- **Fields:** `id`, `name`, `description` (HTML), `urlPart`, `pageUrl`, `sku`, `brand`, `productType`, `ribbon`, `price`, `comparePrice`, `discountedPrice`, `currency`, `isInStock`, `isVisible`, `inventory`, `media`, `options`, `productItems`, `categoryIds`, `creationDate` and `lastUpdated`; `WixProductItem` lists them. The API is undocumented, so only these public catalog fields are asked for. Prices are numbers in the site's default currency: `discountedPrice` is the selling price when it is below `price`, and `comparePrice` is 0 when unset. `creationDate` and `lastUpdated` are epoch milliseconds (`lastUpdated` is 0 on a product never updated).
+- **Variants:** each `productItems` entry is a variant, naming its option values by selection `id` in `optionsSelections`, with its own `sku`, `price`, `comparePrice`, `weight` and `inventory`. A product without options has no entries. `inventory.status` `in_stock` holds whatever the `quantity`, which is often 0 or `null` when the store doesn't track stock.
+- **`html_url`** is `pageUrl` resolved against the store, else `/product-page/<urlPart>`.
+- **Images:** `image_urls` lists the photo `media` entries, a bare file name resolved against `https://static.wixstatic.com/media/`.
+- **Categories:** with `--collections`, each item also gets `categories`, the names of its `categoryIds` in order.
+
+**From product pages** (`"source": "product_page"`, when the catalog API fails or lists no products): each item is the page's schema.org `Product` or `ProductGroup` node, exactly as a [generic item](#generic-items) is, with `"platform": "wix"` and `source` added. Only the `/product-page/<slug>` pages that `/store-products-sitemap.xml` lists are read.
+
 ## Images
 
 With `--images`, each item gets a `scraped_images` field recording each download, one record per distinct image URL (a Shopify product's `image` is also the first of its `images`, and is listed once in `image_urls`):
@@ -247,44 +293,44 @@ Supported formats are JPEG, PNG, GIF, WebP, AVIF, HEIC/HEIF, JPEG XL, JPEG 2000,
 
 ## Unified schema
 
-The unified schema has one row per variant and a plain value in every cell (no embedded JSON), so you can sort and filter it in a spreadsheet or load it as a table. CSV and Excel (XLSX) always use it; JSONL, JSON and XML use it with `--schema unified`. The product's columns repeat on each of its variant rows, and a product without variants still gets one row. Every platform shares the same columns, so one file can hold Shopify, WooCommerce, Magento, BigCommerce, generic and Squarespace items. Squarespace items read from product pages fill the Generic column; the Squarespace column is for `format_json` items. A column a platform lacks is blank on its rows (empty in CSV and XML, `null` in JSON).
+The unified schema has one row per variant and a plain value in every cell (no embedded JSON), so you can sort and filter it in a spreadsheet or load it as a table. CSV and Excel (XLSX) always use it; JSONL, JSON and XML use it with `--schema unified`. The product's columns repeat on each of its variant rows, and a product without variants still gets one row. Every platform shares the same columns, so one file can hold Shopify, WooCommerce, Magento, BigCommerce, generic, Squarespace and Wix items. Squarespace and Wix items read from product pages fill the Generic column; the Squarespace column is for `format_json` items, and the Wix column for `catalog_api` items. A column a platform lacks is blank on its rows (empty in CSV and XML, `null` in JSON).
 
-| Column | Shopify | WooCommerce | Magento | BigCommerce | Generic | Squarespace (`format_json`) |
-|---|---|---|---|---|---|---|
-| `platform` | `shopify` | `woocommerce` | `magento` | `bigcommerce` | `generic` | `squarespace` |
-| `kind` | `product` or `collection` (`--collections`) | `product` | `product` | `product` | `product` | `product` |
-| `store`, `sku`, `image_count` | yes | yes | yes | yes | yes | yes |
-| `id` | `id` | `id` | `uid` | `entityId` | `productID`, `productGroupID`, `sku` or `@id` | `id` |
-| `tags` | yes | yes | | | | yes |
-| `handle` | `handle` | `slug` | `url_key` | `path` without its slashes | the last segment of the page's path | `urlId` |
-| `title` | `title` | `name` | `name` | `name` | `name` | `title` |
-| `vendor` | `vendor` | brand names | | `brand.name` | `brand` names | |
-| `product_type` | `product_type` | | | | | |
-| `categories` | | category names | category names | category names | `category` | `categories` |
-| `options` | option names, such as `Color, Size` | names of the attributes that define variations | `configurable_options` labels (the attribute code for an option without one) | `displayName` of the `productOptions` that define variants | the `variesBy` properties of a `ProductGroup`, such as `size` | `structuredContent.variantOptionOrdering`, else the variants' `attributes` names |
-| `created_at`, `updated_at`, `published_at` | yes | | | `created_at` (`createdAt.utc`) | | `addedOn`, `updatedOn`, `publishOn`, in UTC |
-| `description` | `body_html` as plain text | `description` as plain text | `description.html` as plain text | `description` as plain text | `description` as plain text | `body` as plain text, else `excerpt` |
-| `short_description` | | as plain text | `short_description.html` as plain text | | | |
-| `html_url` | the product or collection page | `permalink` | `html_url` | `html_url` | `html_url` | `html_url` |
-| `image_url` | the first image | the first image | the first `media_gallery` image by position, not disabled | the default image, else the first | the first `image` | the first `items` image, else `assetUrl` |
-| `products_count` | collections only | | | | | |
-| `currency` | | `currency_code` | the minimum final price's `currency` | the price range's `currencyCode` | the currency of the row's `price`: its offers' `priceCurrency`, else the product's (a variant that takes the product's price takes its currency too) | the first variant's `priceMoney.currency` |
-| `min_price`, `max_price` | the lowest and highest variant price (products only) | the price range | the minimum and maximum final price | `priceRange` (else `price`) | the lowest and highest offer price, across variants (an `AggregateOffer`'s `lowPrice` and `highPrice`); blank when they're in more than one currency | the lowest and highest variant price (the sale price when `onSale`) |
-| `on_sale`, `is_purchasable` | | yes (a variation's own, when its record has them) | | `is_purchasable` (the variant's) | | `on_sale`: any variant's `onSale` |
-| `average_rating`, `review_count` | | yes; for items from product pages, as for generic | | `summationOfRatings / numberOfReviews`, to 2 decimals (blank without reviews), and `numberOfReviews` | the `aggregateRating`'s `ratingValue`, out of 5 (one on another `bestRating` scale is converted), and its `reviewCount` or `ratingCount` | |
-| `variant_count` | variants | variations | `variants` | `variants` | `hasVariant` entries with `offers` or a `sku`, or the offers in a list of offers | `structuredContent.variants` |
-| `variant_id` | the variant's ID | the variation's ID | the variant product's `uid` | the variant's `entityId` | the variant's `productID`, `sku` or `@id`; an offer's `sku`, `@id` or `url` | the variant's `id` |
-| `variant_title` | such as `Red / S` | the variation's attribute values, such as `Red / S` | the variant's option labels, such as `Red / S` | the variant's option values, such as `Red / S` | the variant's `variesBy` values, such as `Red / S`, else its `name`; an offer's `name` | the variant's `attributes` values, such as `Red / S` |
-| `gtin`, `mpn` | | for items from product pages only, as for generic | blank: only store-defined custom attributes hold them | the variant's `gtin` (else its `upc`) and `mpn`, else the product's | the variant's (or its offer's) `gtin`, `gtin13`, `gtin12`, `gtin14` or `gtin8` and `mpn`, else the product's (or its offer's; an offer's row doesn't take another offer's) | |
-| `option1`-`option3` | the variant's option values | the variation's attribute values, in the product's attribute order | the variant's option labels, in `configurable_options` order | the variant's option values, in `productOptions` order | the variant's `variesBy` values, in `variesBy` order | the variant's `attributes` values, in `options` order |
-| `price` | the variant's price | `price` | the final price (the variant's, else the product's minimum) | `prices.price` (the variant's, else the product's) | the lowest offer price (the variant's or offer's, else the product's) | `salePriceMoney.value` when `onSale`, else `priceMoney.value` |
-| `compare_at_price` | the variant's `compare_at_price` | `regular_price`, only when `price` is below it | the regular price, only when `price` is below it | the first of `basePrice` and `retailPrice` (MSRP) that `price` is below | a `ListPrice` or `StrikethroughPrice`, only when `price` is below it | `priceMoney.value`, only when `price` is below it |
-| `available` | the variant's `available` | `is_in_stock` | `stock_status` is `IN_STOCK` | `inventory.isInStock` | `availability` isn't `OutOfStock`, `SoldOut` or `Discontinued` (an `AggregateOffer` without one has an in-stock offer's among its `offers`, if any) | `unlimited`, or `qtyInStock` above 0 |
-| `grams`, `requires_shipping`, `taxable`, `variant_position` | the variant's | | | | | |
-| `variant_image_url` | the variant's | | the variant product's `image.url` | the variant's `defaultImage.urlOriginal` | the variant's first `image` | the variant's `mainImage.assetUrl` |
-| `url` | the scraped JSON document | | | | | |
-| `source` | | `store_api`, or `product_page` for the partial items read from product pages | | | `product_page` on Squarespace items read from product pages (by default, or in an `--ignore-robots` run, for products its collections didn't give) | `format_json` |
-| `image_paths` | with `--images`: the downloaded files | with `--images`: the downloaded files | with `--images`: the downloaded files | with `--images`: the downloaded files | with `--images`: the downloaded files | with `--images`: the downloaded files |
+| Column | Shopify | WooCommerce | Magento | BigCommerce | Generic | Squarespace (`format_json`) | Wix (`catalog_api`) |
+|---|---|---|---|---|---|---|---|
+| `platform` | `shopify` | `woocommerce` | `magento` | `bigcommerce` | `generic` | `squarespace` | `wix` |
+| `kind` | `product` or `collection` (`--collections`) | `product` | `product` | `product` | `product` | `product` | `product` |
+| `store`, `sku`, `image_count` | yes | yes | yes | yes | yes | yes | yes |
+| `id` | `id` | `id` | `uid` | `entityId` | `productID`, `productGroupID`, `sku` or `@id` | `id` | `id` |
+| `tags` | yes | yes | | | | yes | |
+| `handle` | `handle` | `slug` | `url_key` | `path` without its slashes | the last segment of the page's path | `urlId` | `urlPart` |
+| `title` | `title` | `name` | `name` | `name` | `name` | `title` | `name` |
+| `vendor` | `vendor` | brand names | | `brand.name` | `brand` names | | `brand` |
+| `product_type` | `product_type` | | | | | | `productType` |
+| `categories` | | category names | category names | category names | `category` | `categories` | category names (`--collections`) |
+| `options` | option names, such as `Color, Size` | names of the attributes that define variations | `configurable_options` labels (the attribute code for an option without one) | `displayName` of the `productOptions` that define variants | the `variesBy` properties of a `ProductGroup`, such as `size` | `structuredContent.variantOptionOrdering`, else the variants' `attributes` names | `options` titles |
+| `created_at`, `updated_at`, `published_at` | yes | | | `created_at` (`createdAt.utc`) | | `addedOn`, `updatedOn`, `publishOn`, in UTC | `creationDate`, `lastUpdated`, in UTC |
+| `description` | `body_html` as plain text | `description` as plain text | `description.html` as plain text | `description` as plain text | `description` as plain text | `body` as plain text, else `excerpt` | `description` as plain text |
+| `short_description` | | as plain text | `short_description.html` as plain text | | | | |
+| `html_url` | the product or collection page | `permalink` | `html_url` | `html_url` | `html_url` | `html_url` | `html_url` |
+| `image_url` | the first image | the first image | the first `media_gallery` image by position, not disabled | the default image, else the first | the first `image` | the first `items` image, else `assetUrl` | the first photo `media` |
+| `products_count` | collections only | | | | | | |
+| `currency` | | `currency_code` | the minimum final price's `currency` | the price range's `currencyCode` | the currency of the row's `price`: its offers' `priceCurrency`, else the product's (a variant that takes the product's price takes its currency too) | the first variant's `priceMoney.currency` | `currency` |
+| `min_price`, `max_price` | the lowest and highest variant price (products only) | the price range | the minimum and maximum final price | `priceRange` (else `price`) | the lowest and highest offer price, across variants (an `AggregateOffer`'s `lowPrice` and `highPrice`); blank when they're in more than one currency | the lowest and highest variant price (the sale price when `onSale`) | the lowest and highest `productItems` price, else the product's |
+| `on_sale`, `is_purchasable` | | yes (a variation's own, when its record has them) | | `is_purchasable` (the variant's) | | `on_sale`: any variant's `onSale` | |
+| `average_rating`, `review_count` | | yes; for items from product pages, as for generic | | `summationOfRatings / numberOfReviews`, to 2 decimals (blank without reviews), and `numberOfReviews` | the `aggregateRating`'s `ratingValue`, out of 5 (one on another `bestRating` scale is converted), and its `reviewCount` or `ratingCount` | | |
+| `variant_count` | variants | variations | `variants` | `variants` | `hasVariant` entries with `offers` or a `sku`, or the offers in a list of offers | `structuredContent.variants` | `productItems` |
+| `variant_id` | the variant's ID | the variation's ID | the variant product's `uid` | the variant's `entityId` | the variant's `productID`, `sku` or `@id`; an offer's `sku`, `@id` or `url` | the variant's `id` | the entry's `id` |
+| `variant_title` | such as `Red / S` | the variation's attribute values, such as `Red / S` | the variant's option labels, such as `Red / S` | the variant's option values, such as `Red / S` | the variant's `variesBy` values, such as `Red / S`, else its `name`; an offer's `name` | the variant's `attributes` values, such as `Red / S` | the entry's option values, such as `Red / S` |
+| `gtin`, `mpn` | | for items from product pages only, as for generic | blank: only store-defined custom attributes hold them | the variant's `gtin` (else its `upc`) and `mpn`, else the product's | the variant's (or its offer's) `gtin`, `gtin13`, `gtin12`, `gtin14` or `gtin8` and `mpn`, else the product's (or its offer's; an offer's row doesn't take another offer's) | | |
+| `option1`-`option3` | the variant's option values | the variation's attribute values, in the product's attribute order | the variant's option labels, in `configurable_options` order | the variant's option values, in `productOptions` order | the variant's `variesBy` values, in `variesBy` order | the variant's `attributes` values, in `options` order | the entry's option values, in `options` order |
+| `price` | the variant's price | `price` | the final price (the variant's, else the product's minimum) | `prices.price` (the variant's, else the product's) | the lowest offer price (the variant's or offer's, else the product's) | `salePriceMoney.value` when `onSale`, else `priceMoney.value` | `discountedPrice` when below `price`, else `price` (the entry's, else the product's) |
+| `compare_at_price` | the variant's `compare_at_price` | `regular_price`, only when `price` is below it | the regular price, only when `price` is below it | the first of `basePrice` and `retailPrice` (MSRP) that `price` is below | a `ListPrice` or `StrikethroughPrice`, only when `price` is below it | `priceMoney.value`, only when `price` is below it | `comparePrice`, only when above `price` |
+| `available` | the variant's `available` | `is_in_stock` | `stock_status` is `IN_STOCK` | `inventory.isInStock` | `availability` isn't `OutOfStock`, `SoldOut` or `Discontinued` (an `AggregateOffer` without one has an in-stock offer's among its `offers`, if any) | `unlimited`, or `qtyInStock` above 0 | `inventory.status` is `in_stock`, else `inventory.quantity` above 0, else `isInStock` |
+| `grams`, `requires_shipping`, `taxable`, `variant_position` | the variant's | | | | | | |
+| `variant_image_url` | the variant's | | the variant product's `image.url` | the variant's `defaultImage.urlOriginal` | the variant's first `image` | the variant's `mainImage.assetUrl` | |
+| `url` | the scraped JSON document | | | | | | |
+| `source` | | `store_api`, or `product_page` for the partial items read from product pages | | | `product_page` on Squarespace items read from product pages (by default, or in an `--ignore-robots` run, for products its collections didn't give) and Wix items read from product pages | `format_json` | `catalog_api` |
+| `image_paths` | with `--images`: the downloaded files | with `--images`: the downloaded files | with `--images`: the downloaded files | with `--images`: the downloaded files | with `--images`: the downloaded files | with `--images`: the downloaded files | with `--images`: the downloaded files |
 
 - **Prices** are decimal amounts, with WooCommerce's minor units converted. JSON-LD prices written with a currency symbol or separators are read: of a dot and a comma, the last is the decimal point (`1.234,56`, `1,299.00`), and a lone comma is decimal (`19,99`) unless three digits follow it (`1,299`). A price that can't be read is left blank. `min_price` and `max_price` are the product's price range on each of its rows. In JSON, prices are strings.
 - **Mixed currencies:** a generic product whose own offers and its variants' offers have amounts in more than one currency (compared ignoring case, so `usd` and `USD` are one) has blank `min_price` and `max_price`, since no one range spans them; a currency named with no amount doesn't count. Each row's `price` and `currency` still describe its own offers, or the product's when it has no price, so a row can have a `currency` while its `min_price` and `max_price` are blank. A row whose own offers mix currencies has a blank `price`, `compare_at_price` and `currency`. WooCommerce items read from product pages are blanked the same way (see [Items from product pages](#items-from-product-pages)).
@@ -293,8 +339,9 @@ The unified schema has one row per variant and a plain value in every cell (no e
 - **BigCommerce variant rows** have the variant's own `sku`, `price`, `compare_at_price`, `available` and `is_purchasable`; a variant without its own price has the product's. A product without variant edges gets one row with its own `sku`, price and stock.
 - **Generic variant rows:** a `ProductGroup` gets a row per `hasVariant` Product, with the variant's own `sku`, `price`, `currency` and `available`; a variant without a price keeps the product's price and currency. Entries with neither `offers` nor a `sku`, which some stores use to link the product's other colours, get no row. A Product with a list of offers gets a row per offer, with each offer's `sku`, `price`, `currency` (else the product's) and `available`. A single `Offer` or an `AggregateOffer` gives one row.
 - **Squarespace variant rows:** a `format_json` item gets a row per `structuredContent.variants` entry, with the variant's own `sku`, `price`, `compare_at_price` (the regular price while it is on sale), `available` and image. A product with no variants, such as a digital product, gets one row, priced from `structuredContent` when it has a `priceMoney` there (`variant_count` 1, no `variant_id` or `sku`), else unpriced (`variant_count` 0). Squarespace items read from product pages get the generic rows above, with `platform` `squarespace` and `source` `product_page`.
-- **`gtin` and `mpn`** come from BigCommerce's own fields and from schema.org data. Shopify's `products.json` has no barcodes, WooCommerce's Store API and Squarespace's `?format=json` have no GTINs or MPNs, and Magento's storefront GraphQL has them only as custom attributes each store defines and names, which aren't read, so they're blank on those rows (WooCommerce and Squarespace items read from product pages have their JSON-LD's).
-- **Left out:** WooCommerce's `type` (`simple`, `variable`, ...) and descriptive attributes are only in the native schema. So are Magento's `__typename` and option `value_index` codes, BigCommerce's `availabilityV2`, `salePrice` and option `entityId`s, and JSON-LD properties without a column (`color`, `weight`, ...). Without `--images`, the `image_paths` column is left out; with it, the column lists the downloaded files, relative to the images directory.
+- **Wix variant rows:** a `catalog_api` item gets a row per `productItems` entry, with its option values decoded through the product's `options`, and the entry's own `sku`, `price`, `compare_at_price` and `available`; an entry without a price has the product's. A product without `productItems` gets one row with its own `sku`, price and stock. Wix items read from product pages get the generic rows above, with `platform` `wix` and `source` `product_page`.
+- **`gtin` and `mpn`** come from BigCommerce's own fields and from schema.org data. Shopify's `products.json` has no barcodes, WooCommerce's Store API, Squarespace's `?format=json` and Wix's catalog API have no GTINs or MPNs, and Magento's storefront GraphQL has them only as custom attributes each store defines and names, which aren't read, so they're blank on those rows (WooCommerce, Squarespace and Wix items read from product pages have their JSON-LD's).
+- **Left out:** WooCommerce's `type` (`simple`, `variable`, ...) and descriptive attributes are only in the native schema. So are Magento's `__typename` and option `value_index` codes, BigCommerce's `availabilityV2`, `salePrice` and option `entityId`s, Wix's `ribbon`, `isVisible` and variant `weight`, and JSON-LD properties without a column (`color`, `weight`, ...). Without `--images`, the `image_paths` column is left out; with it, the column lists the downloaded files, relative to the images directory.
 - **JSON-LD text:** pages often escape their JSON-LD text, sometimes twice (`&amp;amp;`), so `title`, `vendor`, `categories`, `description` and the variant titles are unescaped until they stop changing; names are put on one line.
 - **Values:** booleans are `true`/`false` in JSON, CSV and unified XML. In CSV and XML, an empty cell means no value.
 - **Old CSV files:** appending to a CSV written by 0.3.0 or earlier, which had a column per item field, is refused; start a new file.
@@ -346,11 +393,14 @@ cat output/data/*.jsonl | jq 'select(.platform == "generic") | {name, html_url, 
 # Squarespace (--ignore-robots): each variant's SKU, price and stock
 cat output/data/*.jsonl | jq 'select(.source == "format_json") | {title, variant: .structuredContent.variants[] | {sku, price: .priceMoney.value, unlimited, qtyInStock}}'
 
+# Wix: each variant's SKU, price and stock
+cat output/data/*.jsonl | jq 'select(.source == "catalog_api") | {name, variant: .productItems[] | {sku, price, inventory}}'
+
 # Unified schema (--schema unified): the same fields on every platform, a line per variant
 cat output/data/*.jsonl | jq -r '[.platform, .title, .variant_title, .price] | @tsv'
 ```
 
-**With DuckDB**, which reads JSONL and CSV directly. Each run writes a new timestamped file, so a glob over `output/data/` queries every run at once, such as each variant's price over time. Point a query at files of one shape: a JSONL query that reads `product` fails if the glob also matches WooCommerce, Magento, BigCommerce, generic, Squarespace or unified files, or `auto` files that hold another platform's items.
+**With DuckDB**, which reads JSONL and CSV directly. Each run writes a new timestamped file, so a glob over `output/data/` queries every run at once, such as each variant's price over time. Point a query at files of one shape: a JSONL query that reads `product` fails if the glob also matches WooCommerce, Magento, BigCommerce, generic, Squarespace, Wix or unified files, or `auto` files that hold another platform's items.
 
 ```bash
 # Native JSONL from --platform shopify runs
@@ -375,7 +425,7 @@ with open("output/data/auto_spider_2024-01-15T10-30-00+00-00.jsonl", encoding="u
         item = json.loads(line)
         if item["platform"] == "shopify":
             print(item["product"]["title"])
-        # print(item["name"])  # WooCommerce, Magento, BigCommerce, generic or Squarespace product pages
+        # print(item["name"])  # WooCommerce, Magento, BigCommerce, Wix, generic or Squarespace product pages
 ```
 
 **With pandas:**

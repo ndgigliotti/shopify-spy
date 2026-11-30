@@ -481,9 +481,9 @@ _SCRAPE_DOC = """
             for its token), and only when the markers are missing or conflict, or the
             homepage refuses, fails or is slow, are the WooCommerce Store API and
             Magento's GraphQL ``storeConfig`` probed. Wix's visitor-token endpoint
-            (``/_api/v1/access-tokens``) is probed only among conflicting markers or
-            behind a homepage that refuses, fails or is slow, since an answering Wix
-            homepage carries its markers. A store with no platform
+            (``/_api/v1/access-tokens``) is probed only when Wix's markers are among
+            several platforms' or behind a homepage that refuses, fails or is slow,
+            since an answering Wix homepage carries its markers. A store with no platform
             detected is read as "generic". ``StoreResult.platform`` is the adapter
             that ran (``"auto"`` when detection failed) and
             ``StoreResult.detection`` is "detected", "not_detected" (read as
