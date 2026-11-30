@@ -153,17 +153,14 @@ def sort_pages(urls: list[str], language: str | None) -> _Pages:
     languages are dropped.
     """
     split = [(url, segments) for url in urls if (segments := _segments(url)) is not None]
-    languages: list[str] = []
-    for _, segments in split:
-        if len(segments) == 2 and _is_category(segments) and segments[0] not in languages:
-            languages.append(segments[0])
+    languages = _category_languages([segments for _, segments in split])
     pages = _Pages()
     if languages:
         pages.language = language if language in languages else languages[0]
+    others = set(languages) - {pages.language}
     for url, segments in split:
-        if languages and segments and segments[0] in languages:
-            if segments[0] != pages.language:
-                continue
+        if segments and segments[0] in others:
+            continue
         if _is_category(segments):
             pages.categories.append(url)
         elif _is_product(segments):
@@ -171,6 +168,12 @@ def sort_pages(urls: list[str], language: str | None) -> _Pages:
         else:
             pages.others.append(url)
     return pages
+
+
+def _category_languages(paths: list[list[str]]) -> list[str]:
+    """The language segments of the two-segment categories, in first-seen order."""
+    languages = [segments[0] for segments in paths if len(segments) == 2 and _is_category(segments)]
+    return list(dict.fromkeys(languages))
 
 
 @dataclass
