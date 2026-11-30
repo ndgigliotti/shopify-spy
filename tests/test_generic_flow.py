@@ -1276,3 +1276,445 @@ def test_generic_pages_without_a_product_do_not_make_the_store_partial():
     assert len(items) == 2
     assert result.stores[0].status == "ok"
     assert result.stores[0].complete
+
+
+# --- Link following ---
+
+
+def links(*hrefs, rel=None, head=""):
+    attr = f' rel="{rel}"' if rel else ""
+    anchors = "".join(f'<a href="{h}"{attr}>x</a>' for h in hrefs)
+    return html(f"<head>{head}</head><body>{anchors}</body>")
+
+
+def slug_node(path, **extra):
+    return node(path, url=f"{STORE}{path}", **extra)
+
+
+def products_at(*paths):
+    return {f"{STORE}{p}": product_page(slug_node(p)) for p in paths}
+
+
+def test_a_link_to_a_product_already_emitted_adds_no_item():
+    routes = {
+        SITEMAP: urlset(url(0), f"{STORE}/cat/all"),
+        url(0): product_page(node(0)),
+        f"{STORE}/cat/all": links("/products/p0-alt"),
+        f"{STORE}/products/p0-alt": product_page(node(0)),
+    }
+    items, result, fetcher = scrape_ld(routes)
+    assert len(items) == 1
+    assert fetcher.count(f"{STORE}/products/p0-alt") == 1
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_robots_disallowed_links_cost_nothing(pages_made):
+    members = [f"/members/m{i}" for i in range(40)]
+    goods = ["/products/a", "/products/b", "/products/c"]
+    routes = {
+        ROBOTS: (200, "User-agent: *\nDisallow: /members/\n"),
+        HOME: links(*members, *goods),
+        **products_at(*goods),
+    }
+    items, result, fetcher = scrape_ld(routes)
+    [pages] = pages_made
+    assert count(fetcher, "/members/") == 0
+    assert len(items) == 3
+    assert pages.found_pages == 1  # the homepage
+    stats = pages.frontier.stats.get(generic.shape(f"{STORE}/members/m0"))
+    assert stats is None or stats.fetched == 0
+    assert pages.found_counts.robots == 40
+
+
+def test_robots_figures_come_from_each_count():
+    routes = {
+        ROBOTS: (200, "User-agent: *\nDisallow: /account/\n"),
+        SITEMAP: urlset(f"{STORE}/a/one", f"{STORE}/a/two"),
+        f"{STORE}/a/one": blank_page(),
+        f"{STORE}/a/two": slow(redirect(f"{STORE}/a/one"), 0.05),
+        HOME: links("/account/login"),
+    }
+    _, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert s.status == "error"
+    assert fetcher.count(HOME) == 1
+    listed, _, linked = s.errors[0].partition("; then followed links from the homepage")
+    assert "1 redirected to a page already fetched" in listed
+    assert "disallowed by robots.txt" not in listed
+    assert "1 disallowed by robots.txt" in linked
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        links("/products/a", rel="nofollow"),
+        links("/products/a", rel="sponsored"),
+        links("/products/a", rel="ugc noopener"),
+        links("/products/a", head='<meta name="robots" content="noindex, nofollow">'),
+        links("/products/a", head='<meta name="robots" content="none">'),
+        (
+            200,
+            '<a href="/products/a">x</a>',
+            {"Content-Type": "text/html", "X-Robots-Tag": "nofollow"},
+        ),
+    ],
+    ids=["rel-nofollow", "sponsored", "ugc", "meta-nofollow", "meta-none", "x-robots-tag"],
+)
+def test_nofollow_links_are_not_followed(page):
+    routes = {HOME: page, **products_at("/products/a")}
+    items, _, fetcher = scrape_ld(routes)
+    assert items == []
+    assert fetcher.count(f"{STORE}/products/a") == 0
+
+
+def test_listed_pages_are_read_whatever_nofollow_says():
+    routes = {
+        SITEMAP: urlset(f"{STORE}/cat/all", url(0)),
+        f"{STORE}/cat/all": links("/products/a", rel="nofollow"),
+        url(0): product_page(node(0)),
+        **products_at("/products/a"),
+    }
+    items, _, fetcher = scrape_ld(routes)
+    assert len(items) == 1
+    assert fetcher.count(url(0)) == 1
+    assert fetcher.count(f"{STORE}/products/a") == 0
+
+
+OFF_SITE = ("https://other.example/products/x", "https://blog.shop.test/products/y")
+
+
+@pytest.mark.parametrize("listed", [False, True], ids=["homepage", "listed-category"])
+def test_off_site_links_are_not_followed(listed):
+    page = links(*OFF_SITE, "/products/a")
+    routes = {**products_at("/products/a")}
+    if listed:
+        routes |= {SITEMAP: urlset(f"{STORE}/cat/all"), f"{STORE}/cat/all": page}
+    else:
+        routes[HOME] = page
+    items, _, fetcher = scrape_ld(routes)
+    assert [i["html_url"] for i in items] == [f"{STORE}/products/a"]
+    assert not [r.url for r in fetcher.requests if "other.example" in r.url or "blog." in r.url]
+
+
+def test_link_depth_is_capped():
+    routes = {
+        HOME: links("/d1/x"),
+        f"{STORE}/d1/x": links("/d2/x"),
+        f"{STORE}/d2/x": links("/products/three", "/d3/x"),
+        f"{STORE}/d3/x": links("/products/four", "/d3/x?page=2"),
+        **products_at("/products/three", "/products/four"),
+    }
+    items, _, fetcher = scrape_ld(routes)
+    assert [i["html_url"] for i in items] == [f"{STORE}/products/three"]
+    assert fetcher.count(f"{STORE}/d3/x") == 1
+    assert fetcher.count(f"{STORE}/products/four") == 0
+    assert fetcher.count(f"{STORE}/d3/x?page=2") == 0
+
+
+def test_a_page_queues_only_its_first_links(pages_made):
+    routes = {HOME: links(*(f"/x/l{i}" for i in range(400)))}
+    scrape_ld(routes)
+    [pages] = pages_made
+    seen = pages.frontier.seen
+    assert f"{STORE}/x/l{generic.LINKS_PER_PAGE - 1}" in seen
+    assert f"{STORE}/x/l{generic.LINKS_PER_PAGE}" not in seen
+
+
+def test_pagination_keeps_the_depth():
+    sub = f"{STORE}/cat/sub"
+
+    def page(n):
+        nxt = [f"/cat/sub?page={n + 1}"] if n < 6 else []
+        return links(f"/products/c{n}", *nxt)
+
+    routes = {
+        HOME: links("/cat"),
+        f"{STORE}/cat": links("/cat/sub"),
+        sub: page(1),
+        **{f"{sub}?page={n}": page(n) for n in range(2, 7)},
+        **products_at(*(f"/products/c{n}" for n in range(1, 7))),
+    }
+    items, _, fetcher = scrape_ld(routes)
+    assert sorted(i["html_url"] for i in items) == [f"{STORE}/products/c{n}" for n in range(1, 7)]
+    assert fetcher.count(f"{sub}?page=6") == 1
+
+
+def test_a_pagination_page_without_new_links_ends_the_chain():
+    sub = f"{STORE}/cat"
+    routes = {
+        HOME: links("/cat", "/products/a"),
+        sub: links("/products/a", "/cat?page=2"),
+        f"{sub}?page=2": links("/products/a", "/cat?page=3"),
+        f"{sub}?page=3": links("/products/a", "/cat?page=4"),
+        **products_at("/products/a"),
+    }
+    _, _, fetcher = scrape_ld(routes)
+    assert fetcher.count(f"{sub}?page=2") == 1
+    assert fetcher.count(f"{sub}?page=3") == 0
+
+
+def test_link_page_limit_stops_following(monkeypatch, caplog):
+    monkeypatch.setattr(generic, "MAX_LINK_PAGES", 60)
+    routes = {HOME: links(*(f"/h{k}/index" for k in range(20)))}
+    for k in range(20):
+        leaves = [f"/h{k}/a/leaf{j}" for j in range(8)]
+        routes[f"{STORE}/h{k}/index"] = links(f"/products/h{k}", *leaves)
+        routes |= products_at(f"/products/h{k}")
+        for j, leaf in enumerate(leaves):
+            routes[f"{STORE}{leaf}"] = links(f"/products/h{k}-{j}")
+            routes |= products_at(f"/products/h{k}-{j}")
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        _, result, fetcher = scrape_ld(routes)
+    non_product = [u for u in requested(fetcher) if "/h" in u and "/products/" not in u]
+    non_product += [u for u in requested(fetcher) if u == HOME]
+    assert 60 <= len(non_product) <= 60 + FETCH_CONCURRENCY
+    assert "Stopped following links at the 60-page limit" in caplog.text
+    assert count(fetcher, "/leaf") < 160
+    assert result.stores[0].status == "partial"
+
+
+def test_link_page_limit_keeps_listed_and_promoted_pages(monkeypatch, caplog):
+    monkeypatch.setattr(generic, "MAX_LINK_PAGES", 60)
+    monkeypatch.setattr(generic, "READ_AHEAD", 10)
+    # Category URLs with an id rank with the products, so their links are queued
+    # while the listing is held back
+    cats = {
+        f"{STORE}/cat/{c}-1000": links(
+            *(f"/f{c}{k}/x{j}" for k in range(10) for j in range(4)), "/products/p25"
+        )
+        for c in "ab"
+    }
+    routes = {
+        SITEMAP: urlset(url(0), *cats, *(url(i) for i in range(1, 31))),
+        **cats,
+        **{url(i): product_page(node(i)) for i in range(31)},
+    }
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert "Stopped following links at the 60-page limit" in caplog.text
+    assert sorted(i["html_url"] for i in items) == sorted(url(i) for i in range(31))
+    assert fetcher.count(url(25)) == 1
+    assert (s.status, s.complete) == ("ok", True)
+
+
+def test_sitemap_category_links_leave_the_sitemap_in_charge():
+    cats = [f"{STORE}/cat/c{k}" for k in range(3)]
+    goods = [f"/products/g{i}" for i in range(5)]
+    routes = {
+        SITEMAP: urlset(*cats),
+        cats[0]: links(*goods[:2]),
+        cats[1]: links(*goods[2:]),
+        cats[2]: links(goods[0], "/products/gone"),
+        **products_at(*goods),
+    }
+    items, result, _ = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == 5
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+
+
+def test_a_drought_among_found_pages_ends_link_following(caplog):
+    # One shape each, so a category isn't held behind the pages another one links to
+    cats = [f"{STORE}/c{k}/all" for k in range(3)]
+    routes = {
+        SITEMAP: urlset(*(url(i) for i in range(20)), *cats),
+        **{url(i): product_page(node(i)) for i in range(20)},
+    }
+    for k, cat in enumerate(cats):
+        found = [f"/n{k}x{seg}/q{j}" for seg in range(15) for j in range(10)]
+        routes[cat] = links(*found)
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert "Stopped following links after" in caplog.text
+    assert len(items) == 20
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+    pages = [u for u in requested(fetcher) if u != SITEMAP]
+    assert len(pages) <= 23 + DRY_PAGES + FETCH_CONCURRENCY
+
+
+def content_store(**extra):
+    locs = [f"{STORE}/{seg}/page{j}" for j in range(20) for seg in ("about", "guides", "stories")]
+    goods = [f"/products/g{i}" for i in range(4)]
+    return locs, {**pages_store(locs, **extra), HOME: links(*goods), **products_at(*goods)}
+
+
+def test_homepage_is_seeded_early_on_a_sitemap_without_products():
+    locs, routes = content_store()
+    items, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    pages = [u for u in requested(fetcher) if u in locs or u == HOME]
+    assert HOME in pages[: HINT_AFTER + 2 * FETCH_CONCURRENCY + 1]
+    assert len(items) == 4
+    assert s.status == "partial"
+    assert "following links from the homepage" in s.stop_note
+
+
+def test_homepage_seed_finds_products_before_bail():
+    _, routes = content_store(page=lambda loc: slow(blank_page(), 0.05))
+    items, _, _ = scrape_ld(routes, bail=2)
+    assert len(items) == 4
+
+
+def test_empty_sitemap_seeds_the_homepage():
+    _, result, fetcher = scrape_ld({SITEMAP: urlset(), HOME: links("/about")})
+    [s] = result.stores
+    assert fetcher.count(HOME) == 1
+    assert (s.status, s.complete) == ("empty", True)
+
+
+def test_empty_sitemap_with_linked_products_is_partial():
+    goods = ["/products/a", "/products/b"]
+    routes = {SITEMAP: urlset(), HOME: links(*goods), **products_at(*goods)}
+    items, result, _ = scrape_ld(routes)
+    assert len(items) == 2
+    assert result.stores[0].status == "partial"
+
+
+def test_short_listing_seeds_the_homepage_once_drained():
+    goods = ["/products/a", "/products/b"]
+    locs = [f"{STORE}/info/i{k}" for k in range(3)]
+    routes = {**pages_store(locs), HOME: links(*goods), **products_at(*goods)}
+    items, result, fetcher = scrape_ld(routes)
+    assert fetcher.count(HOME) == 1
+    assert requested(fetcher).index(HOME) > max(requested(fetcher).index(loc) for loc in locs)
+    assert len(items) == 2
+    assert result.stores[0].status == "partial"
+
+
+@pytest.mark.parametrize("platform", ["generic", "auto"])
+def test_no_sitemap_homepage_without_links_names_the_walk(platform):
+    _, result, fetcher = scrape(
+        {HOME: html("<body></body>"), f"{STORE}/about": blank_page()}, platform=platform
+    )
+    [s] = result.stores
+    # Only the uncounted homepage answered, so the sitemaps' 404 stands
+    assert s.status == "not_found"
+    assert fetcher.count(HOME) == 1
+
+
+@pytest.mark.parametrize("platform", ["generic", "auto"])
+def test_no_sitemap_walk_without_a_product_is_an_error(platform):
+    routes = {HOME: links("/about"), f"{STORE}/about": blank_page()}
+    _, result, fetcher = scrape(routes, platform=platform)
+    [s] = result.stores
+    assert s.status == "error"
+    assert "no sitemap found at" in s.errors[0]
+    assert (
+        "then followed links from the homepage: 2 pages checked, none with a Product" in s.errors[0]
+    )
+    assert fetcher.count(HOME) == 1
+
+
+def test_a_listed_page_found_by_a_link_first_keeps_the_sitemaps_rules(monkeypatch):
+    monkeypatch.setattr(generic, "READ_AHEAD", 10)
+    first, second = f"{STORE}/sitemap-1.xml", f"{STORE}/sitemap-2.xml"
+    blanks = spread(15, segments=5)
+    late = f"{STORE}/products/late"
+    routes = {
+        SITEMAP: sitemapindex(first, second),
+        first: urlset(f"{STORE}/cat/all", *blanks),
+        second: urlset(*(url(i) for i in range(3)), late),
+        f"{STORE}/cat/all": links("/products/late"),
+        **{loc: blank_page() for loc in blanks},
+        **{url(i): product_page(node(i)) for i in range(3)},
+        late: (503, ""),
+    }
+    items, result, fetcher = scrape_ld(routes, retries=0)
+    [s] = result.stores
+    assert len(items) == 3
+    assert (s.status, s.complete) == ("partial", False)
+    assert fetcher.count(late) == 1
+
+
+def test_products_named_by_a_query_parameter_are_found_by_links():
+    paths = [f"/index.php?route=product/product&product_id={i}" for i in range(5)]
+    routes = {
+        HOME: links(*(p.replace("&", "&amp;") for p in paths)),
+        **{f"{STORE}{p}": product_page(node(i, url=None)) for i, p in enumerate(paths)},
+    }
+    items, _, _ = scrape_ld(routes)
+    assert len(items) == 5
+
+
+def test_only_requests_count_as_fetched_pages(pages_made):
+    moved = [f"{STORE}/m{i % 10}/{i}" for i in range(30)]
+    routes = {SITEMAP: urlset(url(0), *moved), url(0): product_page(node(0))}
+    for i, loc in enumerate(moved):
+        routes[loc] = redirect(f"{STORE}/c/{i}")
+        routes[f"{STORE}/c/{i}"] = links(f"/c/{i}", f"/products/q{i}")
+        routes |= products_at(f"/products/q{i}")
+    items, _, fetcher = scrape_ld(routes)
+    [pages] = pages_made
+    assert len(items) == 31
+    for i in range(30):
+        assert fetcher.count(f"{STORE}/c/{i}") == 1
+    chains = [u for u in requested(fetcher) if u != SITEMAP and "/c/" not in u]
+    assert pages.fetched == len(chains)
+
+
+def test_homepage_reached_by_a_listed_redirect_is_not_requested_again():
+    locs = [f"{STORE}/s{k}/old" for k in range(6)]
+    goods = ["/products/a", "/products/b"]
+    routes = {
+        **pages_store(locs),
+        locs[0]: redirect(HOME),
+        HOME: links(*goods),
+        **products_at(*goods),
+    }
+    items, _, fetcher = scrape_ld(routes)
+    assert fetcher.count(HOME) == 1
+    assert len(items) == 2
+
+
+def test_keep_reads_no_link_and_no_homepage(read_pages):
+    read_pages(keep=is_product, product_shape=SHAPE)
+    blanks = [f"{STORE}/products/b{i}" for i in range(30)]
+    goods = [url(i) for i in range(5)]
+    routes = {
+        SITEMAP: urlset(*blanks, *goods),
+        **{loc: links("/products/unlisted") for loc in blanks},
+        **{url(i): product_page(node(i)) for i in range(5)},
+    }
+    items, _, fetcher = scrape_ld(routes)
+    assert len(items) == 5
+    assert pages_requested(fetcher) == [*blanks, *goods]
+    assert fetcher.count(HOME) == 0
+
+
+def keep_routes():
+    gone = [f"{STORE}/products/gone{i}" for i in range(120)]
+    locs = [url(0), *gone, *(url(i) for i in range(1, 6))]
+    routes = {
+        SITEMAP: urlset(*locs),
+        **{loc: (404, "") for loc in gone},
+        **{url(i): product_page(node(i)) for i in range(6)},
+    }
+    return locs, routes
+
+
+def test_keep_has_no_drought(read_pages):
+    read_pages(keep=is_product, product_shape=SHAPE)
+    _, routes = keep_routes()
+    items, result, _ = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == 6
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+
+
+def test_products_only_pages_after_an_item_have_no_drought(monkeypatch):
+    locs, routes = keep_routes()
+    made = []
+
+    async def adapter(ctx, emit):
+        pages = generic._Pages(ctx, emit, generic._Listing(ctx), urls=locs, products_only=True)
+        pages.emitted = True  # as _squarespace._read_missing does
+        made.append(pages)
+        await pages.run()
+        return not pages.failed
+
+    monkeypatch.setitem(runner.ADAPTERS, "generic", adapter)
+    items, _, _ = scrape_ld(routes)
+    assert len(items) == 6
+    assert made[0].failed is False
