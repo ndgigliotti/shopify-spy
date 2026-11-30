@@ -57,8 +57,13 @@ MARKERS: dict[str, tuple[re.Pattern[str], ...]] = {
         re.compile(r"\bdata-mage-init\b"),
         # The static-asset path Luma and Hyvä themes share (Hyvä has none of the
         # others): Vendor/theme/locale, the version segment missing with static signing
-        # off. The locale (en_US, zh_Hans_CN) keeps out other sites' frontend/ folders
-        re.compile(r"/static/(?:version\d+/)?frontend/[\w-]+/[\w-]+/[a-z]{2,3}(?:_[A-Za-z]+)+/"),
+        # off. Requiring the locale (en_US, zh_Hans_CN) or the locale-less "default"
+        # keeps out other sites' frontend/ folders; many Hyvä homepages name only
+        # default/ paths, or the locale without a trailing slash
+        re.compile(
+            r"/static/(?:version\d+/)?frontend/[\w-]+/[\w-]+/"
+            r"(?:default/|[a-z]{2,3}(?:_[A-Za-z]+)+\b)"
+        ),
     ),
     # Stencil themes and Catalyst (headless) storefronts both carry the platform meta
     "bigcommerce": (bigcommerce.platform_meta("stencil|catalyst"),),

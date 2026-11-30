@@ -214,6 +214,18 @@ def test_magento_static_path_marker_needs_a_locale():
     assert _detect.markers('<script src="/static/frontend/dist/js/main.js">') == []
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/static/version1795676138/frontend/Katieloxton/hyva_kl_b2c/default/css/styles.min.css",
+        "/static/version1792591254/frontend/Ndg/hyva/fr_FR",
+        "/static/frontend/Vendor/theme/zh_Hans_CN/js/app.js",
+    ],
+)
+def test_magento_static_path_marker_takes_default_or_a_locale(path):
+    assert _detect.markers(f'<link href="{path}">') == ["magento"]
+
+
 def test_bigcommerce_reuses_the_detection_homepage():
     def routes():
         return {HOME: bc_homepage(TOKEN), ("POST", bigcommerce_api()): GraphQL({None: bc_page(2)})}
