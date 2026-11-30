@@ -46,9 +46,6 @@ EXPIRED = "only expired tokens"
 
 # Three base64url parts; the first two are JSON objects, so they start with "eyJ"
 _JWT = re.compile(r"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
-_STENCIL = re.compile(
-    r"""<meta\s+name=["']platform["']\s+content=["']bigcommerce\.stencil["']""", re.I
-)
 
 
 def platform_meta(theme: str) -> re.Pattern[str]:
@@ -61,6 +58,7 @@ def platform_meta(theme: str) -> re.Pattern[str]:
     )
 
 
+_STENCIL = platform_meta("stencil")
 # Catalyst, BigCommerce's Next.js storefront, queries the API from its server, so its
 # pages carry no token
 _CATALYST = platform_meta("catalyst")

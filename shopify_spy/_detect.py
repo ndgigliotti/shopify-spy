@@ -60,8 +60,7 @@ MARKERS: dict[str, tuple[re.Pattern[str], ...]] = {
         # off. The locale (en_US, zh_Hans_CN) keeps out other sites' frontend/ folders
         re.compile(r"/static/(?:version\d+/)?frontend/[\w-]+/[\w-]+/[a-z]{2,3}(?:_[A-Za-z]+)+/"),
     ),
-    # Stencil themes and Catalyst (headless) storefronts both carry the platform meta;
-    # not the adapter's _STENCIL, which tells the two apart for its no-token error
+    # Stencil themes and Catalyst (headless) storefronts both carry the platform meta
     "bigcommerce": (bigcommerce.platform_meta("stencil|catalyst"),),
     "squarespace": (re.compile(r"static1\.squarespace\.com", re.I),),
 }

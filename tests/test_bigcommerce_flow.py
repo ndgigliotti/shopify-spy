@@ -334,8 +334,9 @@ def test_html_url_without_a_path(path):
         (True, "a Stencil theme"),
         (False, "not a Stencil storefront"),
         (CATALYST, "a Catalyst storefront"),
+        ('<meta data-rh="true" name=platform content=bigcommerce.stencil>', "a Stencil theme"),
     ],
-    ids=["stencil", "not_stencil", "catalyst"],
+    ids=["stencil", "not_stencil", "catalyst", "loose_stencil_meta"],
 )
 def test_no_token_is_an_error(stencil, reason):
     home = homepage(stencil=stencil is True, extra=stencil if isinstance(stencil, str) else "")
