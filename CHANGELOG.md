@@ -75,6 +75,12 @@
   rules in its body) is still treated as allowing everything, but is now reported
   apart from a missing one: a WARNING in the log, `StoreResult.robots_unreachable`,
   the status file and a note in the summary ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+- `--ignore-robots` (`respect_robots_txt=False`) applies no robots.txt
+  `Crawl-delay` or `Request-rate`. Before, the generic platform's read of
+  robots.txt for its `Sitemap:` lines, under `squarespace` and `auto` too, set
+  that host's delay even though the rules were ignored. The default throttle and
+  `Retry-After` still apply. [Ignoring robots.txt](docs/troubleshooting.md#ignoring-robotstxt)
+  says what obeying it tends to avoid.
 
 ### Fixed
 
