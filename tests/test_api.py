@@ -85,10 +85,14 @@ def test_paths_ignored():
     assert fetcher.count(bulk_url(1)) == 1
 
 
-def test_platform_auto_rejected():
-    with pytest.raises(ValueError, match="auto-detection isn't supported yet") as exc:
-        spy.scrape(STORE, platform="auto")
-    assert "'squarespace'" in str(exc.value)
+def test_platform_defaults_to_auto():
+    assert spy.ScrapeOptions().platform == "auto"
+
+
+def test_platform_auto_accepted_and_a_typo_rejected():
+    spy.scrape(STORE, platform="auto")  # nothing runs until iteration
+    with pytest.raises(ValueError, match="platform"):
+        spy.scrape(STORE, platform="aut")
 
 
 def test_platform_squarespace_accepted_and_a_typo_rejected():
@@ -147,7 +151,9 @@ def test_nothing_runs_until_iteration():
 
 
 def test_on_failure_raise_when_all_failed():
-    run = spy.scrape(["a.test", "b.test"], fetcher_factory=fake({}), throttle=False)
+    run = spy.scrape(
+        ["a.test", "b.test"], platform="shopify", fetcher_factory=fake({}), throttle=False
+    )
     with pytest.raises(spy.ScrapeFailed) as exc_info:
         list(run)
     message = str(exc_info.value)
@@ -177,7 +183,7 @@ def test_rate_limited_woocommerce_fallback_fails():
         f"{STORE}/products.json": (404, ""),
     }
     fetcher = FakeFetcher(routes, default_status=429)
-    run = spy.scrape(STORE, platform="woocommerce", fetcher_factory=lambda: fetcher, **FAST)
+    run = spy.scrape(STORE, fetcher_factory=lambda: fetcher, **{**FAST, "platform": "woocommerce"})
     run.collect()
     [store] = run.result.stores
     assert store.status == spy.StoreStatus.rate_limited
@@ -214,13 +220,21 @@ def test_retry_after_waits_are_excused_from_bail_per_request():
 
 
 def test_on_failure_raise_not_when_some_succeed():
-    run = spy.scrape([STORE, OTHER], fetcher_factory=fake(ok_routes()), throttle=False)
+    run = spy.scrape(
+        [STORE, OTHER], platform="shopify", fetcher_factory=fake(ok_routes()), throttle=False
+    )
     assert len(list(run)) == 2
     assert [s.status for s in run.result.stores] == ["ok", "not_found"]
 
 
 def test_strict_raises_when_any_failed_and_yielded_items_stay_yielded():
-    run = spy.scrape([STORE, OTHER], fetcher_factory=fake(ok_routes()), throttle=False, strict=True)
+    run = spy.scrape(
+        [STORE, OTHER],
+        platform="shopify",
+        fetcher_factory=fake(ok_routes()),
+        throttle=False,
+        strict=True,
+    )
     seen = []
     with pytest.raises(spy.ScrapeFailed, match="other.test: not_found"):
         for item in run:
@@ -229,14 +243,22 @@ def test_strict_raises_when_any_failed_and_yielded_items_stay_yielded():
 
 
 def test_on_failure_warn():
-    run = spy.scrape("a.test", fetcher_factory=fake({}), throttle=False, on_failure="warn")
+    run = spy.scrape(
+        "a.test", platform="shopify", fetcher_factory=fake({}), throttle=False, on_failure="warn"
+    )
     with pytest.warns(spy.ScrapeWarning, match="a.test: not_found"):
         assert list(run) == []
     assert run.result.failed[0].status == "not_found"
 
 
 def test_on_failure_ignore():
-    run = spy.scrape("a.test", fetcher_factory=fake({}), throttle=False, on_failure="ignore")
+    run = spy.scrape(
+        "a.test",
+        platform="shopify",
+        fetcher_factory=fake({}),
+        throttle=False,
+        on_failure="ignore",
+    )
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         assert list(run) == []
@@ -434,8 +456,8 @@ def test_run_with_a_user_agent_sends_plain_requests(clean_proxy_env):
     store = f"http://127.0.0.1:{httpd.server_address[1]}"
     code = (
         "import shopify_spy as spy; "
-        f"run = spy.scrape({store!r}, user_agent='test-agent/1.0', on_failure='ignore', "
-        "throttle=False); "
+        f"run = spy.scrape({store!r}, platform='shopify', user_agent='test-agent/1.0', "
+        "on_failure='ignore', throttle=False); "
         "list(run); "
         "print(404 in run.result.stores[0].responses_by_status)"
     )
@@ -547,7 +569,9 @@ async def test_async_first_raises_without_items():
 async def test_async_on_failure_raise():
     async with asyncio.timeout(5):
         with pytest.raises(spy.ScrapeFailed, match="a.test: not_found"):
-            await spy.scrape_async("a.test", fetcher_factory=fake({}), throttle=False)
+            await spy.scrape_async(
+                "a.test", platform="shopify", fetcher_factory=fake({}), throttle=False
+            )
 
 
 async def test_async_break_then_aclose():
@@ -647,7 +671,7 @@ def test_proxy_407_fails_store_without_leaking_credentials(
     proxy = recording_proxy(reject_connect=True)
     url = f"http://u:secret@127.0.0.1:{proxy.port}"
     caplog.set_level("DEBUG", logger="shopify_spy")
-    run = spy.scrape(STORE, proxy=url, retries=0, bail=None, throttle=False)
+    run = spy.scrape(STORE, platform="shopify", proxy=url, retries=0, bail=None, throttle=False)
     with pytest.raises(spy.ScrapeFailed) as info:
         list(run)
     [store] = run.result.stores

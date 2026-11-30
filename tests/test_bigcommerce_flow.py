@@ -14,6 +14,7 @@ TOKEN = bc_token(sid=1)
 FRESH = bc_token(sid=2)
 API = bigcommerce_api()
 STENCIL = "<meta name='platform' content='bigcommerce.stencil' />"
+CATALYST = '<meta name="platform" content="bigcommerce.catalyst"/>'
 
 
 def homepage(*tokens, stencil=True, extra=""):
@@ -329,18 +330,25 @@ def test_html_url_without_a_path(path):
 
 @pytest.mark.parametrize(
     ("stencil", "reason"),
-    [(True, "a Stencil theme"), (False, "not a Stencil storefront")],
-    ids=["stencil", "not_stencil"],
+    [
+        (True, "a Stencil theme"),
+        (False, "not a Stencil storefront"),
+        (CATALYST, "a Catalyst storefront"),
+        ('<meta data-rh="true" name=platform content=bigcommerce.stencil>', "a Stencil theme"),
+    ],
+    ids=["stencil", "not_stencil", "catalyst", "loose_stencil_meta"],
 )
 def test_no_token_is_an_error(stencil, reason):
-    items, result, fetcher, _ = scrape_bc({}, home=homepage(stencil=stencil))
+    home = homepage(stencil=stencil is True, extra=stencil if isinstance(stencil, str) else "")
+    items, result, fetcher, _ = scrape_bc({}, home=home)
     assert items == []
     store = result.stores[0]
     assert store.status == "error"
     assert "no Storefront API token on the homepage" in store.errors[-1]
     assert reason in store.errors[-1]
     assert fetcher.count(API, "POST") == 0
-    assert (fetcher.count(f"{STORE}/products.json") == 0) is stencil
+    # Only a page with no platform meta may be another platform's
+    assert (fetcher.count(f"{STORE}/products.json") == 0) is bool(stencil)
 
 
 def test_decoy_jwts_only_is_an_error():

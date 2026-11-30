@@ -50,7 +50,13 @@ from shopify_spy._fetch import (
     validate_proxy,
 )
 from shopify_spy._flatten import default_columns
-from shopify_spy._results import _PLATFORM_NAMES, RunResult, StoreResult, StoreStatus
+from shopify_spy._results import (
+    _PLATFORM_NAMES,
+    RunResult,
+    StoreResult,
+    StoreStatus,
+    detection_hint,
+)
 from shopify_spy._utils import (
     blank_to_none,
     is_valid_url,
@@ -271,14 +277,18 @@ def scrape(
             "--platform",
             "-p",
             help="The store's platform "
-            f"(default: {_DEFAULTS.scrape.platform.value}). shopify, woocommerce, magento and "
+            f"(default: {_DEFAULTS.scrape.platform.value}). auto detects each store's platform "
+            "before scraping it: a /products.json products list means Shopify, else the "
+            "homepage's markers name the platform, else the WooCommerce Store API and Magento's "
+            "GraphQL are probed; a store with none detected is read as generic, and one whose "
+            "homepage request fails keeps its status. shopify, woocommerce, magento and "
             "bigcommerce read the platform's own API. squarespace reads a Squarespace store's "
             "product pages, or with --ignore-robots its collections' ?format=json data. "
             "generic is for any other store (Wix, custom sites): it reads schema.org product "
             "data (JSON-LD or microdata) from each product page the sitemaps list, one request "
             "per product, so it's slow; use --limit for a sample. A store that fails because it "
             "looks like Shopify, WooCommerce or Magento gets a hint naming that platform, in the "
-            "end-of-run summary and the status file.",
+            "end-of-run summary and the status file (not with auto, which already chose).",
             rich_help_panel=SCRAPE_PANEL,
         ),
     ] = None,
@@ -484,7 +494,8 @@ def scrape(
             "--bail",
             help=(
                 "Abort a store with no items within N seconds, not counting Retry-After "
-                "waits, so a rate-limited store can take minutes "
+                "waits, so a rate-limited store can take minutes. Under auto, detection "
+                "gets its own N seconds first, so a slow store can take up to twice as long "
                 f"(default: {_DEFAULTS.scrape.bail}; 0 = off)."
             ),
             rich_help_panel=RUN_PANEL,
@@ -600,8 +611,9 @@ def _validated(data: Any, cli_locs: dict[tuple[str, str], str]) -> Config:
 
 
 def _warn_shopify_only(config: Config, *, products: bool | None, collections: bool | None) -> None:
-    """Warn about Shopify-only flags used with another platform."""
-    if config.scrape.platform == Platform.shopify:
+    """Warn about Shopify-only flags used with another platform; auto warns per store,
+    in the log, when it detects one."""
+    if config.scrape.platform in (Platform.shopify, Platform.auto):
         return
     name = _PLATFORM_NAMES[config.scrape.platform.value]
     if collections is True:
@@ -830,7 +842,7 @@ def get_urls(urls: list[str] | None, url_file: Path | None) -> list[str]:
         # On stderr, so --peek's stdout holds only JSONL (typer.prompt(err=True)
         # still writes a space to stdout)
         try:
-            url = err_console.input("Enter Shopify store URL: ").strip()
+            url = err_console.input("Enter store URL: ").strip()
         except (EOFError, KeyboardInterrupt):
             raise typer.Abort() from None
         if url:
@@ -986,7 +998,7 @@ def _prepare_files(config: Config, output_dir: Path) -> tuple[ItemWriter, Path, 
 def _print_settings(stores: int, config: Config, output_dir: Path) -> None:
     console.print(f"[bold]Scraping {stores} store(s)...[/bold]")
     console.print(f"  Platform: {config.scrape.platform.value}")
-    if config.scrape.platform == Platform.shopify:
+    if config.scrape.platform in (Platform.shopify, Platform.auto):
         console.print(f"  Products: {config.scrape.products}")
         console.print(f"  Collections: {config.scrape.collections}")
     console.print(f"  Images: {config.scrape.images}")
@@ -1201,8 +1213,13 @@ def _print_done(
         console.print("[green]Done![/green]")
     else:
         console.print(f"[green]Done! Scraped {total} item(s).[/green]")
-    if not multi and stores and stores[0].products_from:
-        console.print(f"  Products came from {escape(stores[0].products_from)}.")
+    if not multi and stores:
+        if stores[0].detection == "detected":
+            console.print(f"  Platform: {stores[0].platform} (detected)")
+        elif stores[0].detection == "not_detected":
+            console.print("  No platform detected; read as generic.")
+        if stores[0].products_from:
+            console.print(f"  Products came from {escape(stores[0].products_from)}.")
     for line in paths:
         console.print(f"  {line}", soft_wrap=True)
     if multi:
@@ -1225,13 +1242,20 @@ def _print_store_warnings(out: Console, stores: list[StoreResult]) -> None:
 
 
 def _display_status(store: StoreResult) -> str:
-    """Per-store summary text: the item count, or why there were none."""
+    """Per-store summary text: the item count, or why there were none, then the
+    platform when it was detected."""
     if store.status == StoreStatus.error:
-        return "failed"
-    if store.items > 0:
+        text = "failed"
+    elif store.items > 0:
         source = f" (from {store.products_from})" if store.products_from else ""
-        return f"{store.items} items{escape(source)}"
-    return store.status.label
+        text = f"{store.items} items{escape(source)}"
+    else:
+        text = store.status.label
+    if store.detection == "detected":
+        return f"{text} ({store.platform})"
+    if store.detection == "not_detected":
+        return f"{text} (generic: no platform detected)"
+    return text
 
 
 def _store_hints(stores: list[StoreResult]) -> list[str]:
@@ -1247,77 +1271,89 @@ def _store_hints(stores: list[StoreResult]) -> list[str]:
     ]
 
 
+def _responses(stores: list[StoreResult], status: StoreStatus, codes: Container[int]) -> int:
+    """Responses with one of ``codes`` received by the stores that ended ``status``."""
+    return sum(
+        n
+        for s in stores
+        if s.status == status
+        for code, n in s.responses_by_status.items()
+        if code in codes
+    )
+
+
+def _rate_limited_hint(stores: list[StoreResult]) -> str:
+    # Requests, not responses: robots.txt's 429 isn't in responses_by_status
+    n = sum(s.rate_limited_requests for s in stores if s.status == StoreStatus.rate_limited)
+    return (
+        f"{n} request(s) ended on HTTP 429 (Too Many Requests). "
+        "The store is rate limiting requests; retry later, with a lower "
+        "[bold]--concurrent[/bold] and AutoThrottle on."
+    )
+
+
+def _timed_out_hint(config: Config) -> str:
+    bail = config.scrape.bail
+    if config.scrape.platform == Platform.auto:
+        waits = f"waits; detection and scraping get {bail}s each"
+    else:
+        waits = "waits"
+    return (
+        f"Timed out after {bail}s with no items (not counting Retry-After {waits}). "
+        "Use [bold]--bail 0[/bold] to disable."
+    )
+
+
+# The zero-item status hints, in the order the summary lists them, from the stores that share them
+_STATUS_HINTS: dict[StoreStatus, Callable[[list[StoreResult], Config], str]] = {
+    StoreStatus.error: lambda stores, _: (
+        f"{sum(s.status == StoreStatus.error for s in stores)} store(s) failed with an error."
+    ),
+    StoreStatus.forbidden: lambda stores, _: (
+        f"Received {_responses(stores, StoreStatus.forbidden, {403})} HTTP 403 (Forbidden) "
+        "response(s). The server is actively blocking scrapers."
+    ),
+    StoreStatus.not_found: lambda stores, _: (
+        f"Received {_responses(stores, StoreStatus.not_found, {404})} HTTP 404 (Not Found) "
+        "response(s). Check the URL and --platform flag."
+    ),
+    StoreStatus.robots_blocked: lambda stores, _: (
+        "Likely blocked by robots.txt. "
+        "Retry with [bold]--ignore-robots[/bold] (-i) to ignore it, at your own risk."
+    ),
+    StoreStatus.rate_limited: lambda stores, _: _rate_limited_hint(stores),
+    StoreStatus.unavailable: lambda stores, _: (
+        f"Received {_responses(stores, StoreStatus.unavailable, range(500, 600))} HTTP 5xx "
+        "(server error) response(s). The store may be down or under maintenance; retry later."
+    ),
+    StoreStatus.timed_out: lambda _, config: _timed_out_hint(config),
+    StoreStatus.tls_error: lambda stores, _: (
+        "TLS certificate verification failed. "
+        "Retry with [bold]--insecure[/bold] to skip verification, or behind a "
+        "company proxy point SSL_CERT_FILE or SSL_CERT_DIR at its CA."
+    ),
+    StoreStatus.no_response: lambda stores, _: (
+        "No responses received. Check the URL and your network connection."
+    ),
+    StoreStatus.empty: lambda stores, _: (
+        "The store may be empty or the endpoint returned no products."
+    ),
+    StoreStatus.stopped: lambda stores, _: "Stopped before every store finished.",
+}
+
+
 def summary_hints(stores: list[StoreResult], config: Config) -> list[str]:
-    """Return one hint per distinct zero-item status, in diagnosis order, then each
+    """Return one hint per distinct zero-item status, in ``_STATUS_HINTS`` order, then each
     store's own hint.
 
     A store with its own hint is left out of the status hints, so that a proxy that
-    failed, for one, isn't also blamed on the network or a certificate.
+    failed, for one, isn't also blamed on the network or a certificate. A detection
+    hint names no fix for the cause, so its store keeps the status's advice.
     """
     store_hints = _store_hints(stores)
-    stores = [s for s in stores if s.hint is None]
-
-    def total(status: StoreStatus, codes: Container[int]) -> int:
-        return sum(
-            n
-            for s in stores
-            if s.status == status
-            for code, n in s.responses_by_status.items()
-            if code in codes
-        )
-
+    stores = [s for s in stores if s.hint in (None, detection_hint(s))]
     present = {s.status for s in stores}
-    hints = []
-    if StoreStatus.error in present:
-        n = sum(s.status == StoreStatus.error for s in stores)
-        hints.append(f"{n} store(s) failed with an error.")
-    if StoreStatus.forbidden in present:
-        hints.append(
-            f"Received {total(StoreStatus.forbidden, {403})} HTTP 403 (Forbidden) response(s). "
-            "The server is actively blocking scrapers."
-        )
-    if StoreStatus.not_found in present:
-        hints.append(
-            f"Received {total(StoreStatus.not_found, {404})} HTTP 404 (Not Found) response(s). "
-            "Check the URL and --platform flag."
-        )
-    if StoreStatus.robots_blocked in present:
-        hints.append(
-            "Likely blocked by robots.txt. "
-            "Retry with [bold]--ignore-robots[/bold] (-i) to ignore it, at your own risk."
-        )
-    if StoreStatus.rate_limited in present:
-        # Requests, not responses: robots.txt's 429 isn't in responses_by_status
-        n = sum(s.rate_limited_requests for s in stores if s.status == StoreStatus.rate_limited)
-        hints.append(
-            f"{n} request(s) ended on HTTP 429 (Too Many Requests). "
-            "The store is rate limiting requests; retry later, with a lower "
-            "[bold]--concurrent[/bold] and AutoThrottle on."
-        )
-    if StoreStatus.unavailable in present:
-        n = total(StoreStatus.unavailable, range(500, 600))
-        hints.append(
-            f"Received {n} HTTP 5xx (server error) response(s). "
-            "The store may be down or under maintenance; retry later."
-        )
-    if StoreStatus.timed_out in present:
-        hints.append(
-            f"Timed out after {config.scrape.bail}s with no items "
-            "(not counting Retry-After waits). "
-            "Use [bold]--bail 0[/bold] to disable."
-        )
-    if StoreStatus.tls_error in present:
-        hints.append(
-            "TLS certificate verification failed. "
-            "Retry with [bold]--insecure[/bold] to skip verification, or behind a "
-            "company proxy point SSL_CERT_FILE or SSL_CERT_DIR at its CA."
-        )
-    if StoreStatus.no_response in present:
-        hints.append("No responses received. Check the URL and your network connection.")
-    if StoreStatus.empty in present:
-        hints.append("The store may be empty or the endpoint returned no products.")
-    if StoreStatus.stopped in present:
-        hints.append("Stopped before every store finished.")
+    hints = [hint(stores, config) for status, hint in _STATUS_HINTS.items() if status in present]
     return hints + store_hints
 
 

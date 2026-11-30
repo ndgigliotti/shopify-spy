@@ -11,8 +11,11 @@ spy scrape [URL...] [OPTIONS]
 Give one or more store URLs, a file of them with `--url-file`, or both: URL arguments are scraped first, then the file's. A malformed URL argument, such as `https://[bad`, is an error (exit status 2) and nothing is scraped, while a malformed line in a `--url-file` is skipped with a warning and recorded in the [status file](troubleshooting.md#the-status-file), so one bad line doesn't stop a long list. Blank arguments, such as an empty shell variable, are dropped. Results go to `./output` as JSONL unless you say otherwise; [Output](output.md) describes the files.
 
 ```bash
-# Scrape a Shopify store (the default platform)
+# Scrape a store, detecting its platform (the default)
 spy scrape https://www.example.com
+
+# Skip detection for a store you know runs on Shopify
+spy scrape --platform shopify https://www.example.com
 
 # Scrape a WooCommerce store
 spy scrape --platform woocommerce https://www.example.com
@@ -47,9 +50,9 @@ spy scrape --peek https://www.example.com 2>/dev/null | jq '.product.title'
 
 - `URL...`: one or more store URLs (optional with `--url-file`).
 - `--url-file, -f FILE`: a file of URLs, one per line; lines starting with `#` are comments. The file must be UTF-8 text; one that isn't, or can't be read, is an error (exit status 2).
-- `--platform, -p PLATFORM`: `shopify` (the default), `woocommerce`, `magento`, `bigcommerce`, `generic` or `squarespace`. `shopify`, `woocommerce`, `magento` and `bigcommerce` read the platform's own API. `squarespace` reads a Squarespace store's product pages, one request per product, since its robots.txt disallows the `?format=json` collection data; with `--ignore-robots` it reads that data instead, with every variant and its stock. See [Squarespace stores](troubleshooting.md#squarespace-stores). `generic` is for any other store (Wix, a custom site): it reads the schema.org Product data (JSON-LD or microdata) on each product page a store's sitemaps list. It is a best-effort fallback at one request per product, so it's slow; use `--limit` for a sample, and see [Generic stores](troubleshooting.md#generic-stores). A store that fails because it looks like Shopify, WooCommerce or Magento gets a hint naming that platform, in the end-of-run summary, the [status file](troubleshooting.md#the-status-file) and the library's `StoreResult.hint`.
-- `--products / --no-products`: scrape products (default: yes; Shopify only).
-- `--collections / --no-collections`: scrape collections (default: no; Shopify only).
+- `--platform, -p PLATFORM`: `auto` (the default), `shopify`, `woocommerce`, `magento`, `bigcommerce`, `generic` or `squarespace`. `auto` detects each store's platform before scraping it, so one run can mix platforms. It looks for a `/products.json` products list (Shopify), then the homepage's markers, then the WooCommerce Store API and Magento's GraphQL. A store with no platform detected is read as `generic`, and one whose homepage request is blocked, refused or unanswered keeps that status. See [Auto](platforms.md#auto) and [Platform detection](troubleshooting.md#platform-detection). `shopify`, `woocommerce`, `magento` and `bigcommerce` read the platform's own API. `squarespace` reads a Squarespace store's product pages, one request per product, since its robots.txt disallows the `?format=json` collection data; with `--ignore-robots` it reads that data instead, with every variant and its stock. See [Squarespace stores](troubleshooting.md#squarespace-stores). `generic` is for any other store (Wix, a custom site): it reads the schema.org Product data (JSON-LD or microdata) on each product page a store's sitemaps list. It is a best-effort fallback at one request per product, so it's slow; use `--limit` for a sample, and see [Generic stores](troubleshooting.md#generic-stores). A store that fails because it looks like Shopify, WooCommerce or Magento gets a hint naming that platform, in the end-of-run summary, the [status file](troubleshooting.md#the-status-file) and the library's `StoreResult.hint` (not with `auto`, which already chose).
+- `--products / --no-products`: scrape products (default: yes; Shopify only). With `auto`, it applies to the stores detected as Shopify, and a store detected as another platform is scraped for its products with a warning in the log.
+- `--collections / --no-collections`: scrape collections (default: no; Shopify only, likewise with `auto`).
 - `--images / --no-images`: download product images into `<output>/images/full/` (default: no). Downloads from one host are at least `--image-delay` apart while throttling. See [Images](output.md#images).
 - `--limit, -n INT`: stop each store after N items. The limit is per store, which is useful for sampling or testing.
 
@@ -76,7 +79,7 @@ spy scrape --peek https://www.example.com 2>/dev/null | jq '.product.title'
 
 ### Run control
 
-- `--bail INT`: abort a store if it scrapes no items within N seconds (default: 30; 0 turns it off). Time spent waiting out a server's `Retry-After` doesn't count, so a rate-limited store can take much longer to fail; see [Rate limiting](troubleshooting.md#rate-limiting).
+- `--bail INT`: abort a store if it scrapes no items within N seconds (default: 30; 0 turns it off). Time spent waiting out a server's `Retry-After` doesn't count, so a rate-limited store can take much longer to fail; see [Rate limiting](troubleshooting.md#rate-limiting). Under `--platform auto`, [platform detection](troubleshooting.md#platform-detection) has its own limit of N seconds before scraping starts, not counting the waits robots.txt `Crawl-delay` or `Request-rate` puts between its requests, and scraping then gets the full N, so a slow store can take up to twice as long to give up.
 - `--config, -c FILE`: a YAML config file; see [Configuration](#configuration).
 - `--verbose, -v`: show debug output, logging to both the log file and the terminal.
 - `--quiet, -q`: show only warnings and errors: a run that succeeds prints nothing, with no banner, settings, item counter, summary or file paths. Warnings such as a store that failed or produced no items (with its status and hints), a run with no items (with its hints and log path) or a [robots.txt that couldn't be fetched](troubleshooting.md#robotstxt-that-couldnt-be-fetched) still print. The log file still gets the details.
@@ -103,7 +106,7 @@ A config file looks like this, and `spy init` writes one to start from:
 ```yaml
 # shopify-spy.yaml
 scrape:
-  platform: shopify   # Platform: shopify, woocommerce, magento, bigcommerce, generic, squarespace
+  platform: auto  # Platform: auto, shopify, woocommerce, magento, bigcommerce, generic, squarespace
   products: true      # Scrape product data (Shopify only)
   collections: false  # Scrape collection data (Shopify only)
   images: false       # Download product images

@@ -860,7 +860,9 @@ def test_no_hint_probe_when_items_come_first():
 async def test_request_shutdown_during_pages():
     fetcher = FakeFetcher(store(200, page=lambda i: slow(product_page(node(i)), 0.01)))
     async with asyncio.timeout(6):
-        run = spy.scrape_async(STORE, platform="generic", fetcher_factory=lambda: fetcher, **FAST)
+        run = spy.scrape_async(
+            STORE, fetcher_factory=lambda: fetcher, **{**FAST, "platform": "generic"}
+        )
         start = time.monotonic()
         count = 0
         async for _ in run:

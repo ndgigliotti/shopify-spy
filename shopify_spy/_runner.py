@@ -21,6 +21,7 @@ from typing import Any
 
 from shopify_spy import _address
 from shopify_spy import _bigcommerce as bigcommerce
+from shopify_spy import _detect as detect
 from shopify_spy import _generic as generic
 from shopify_spy import _magento as magento
 from shopify_spy import _shopify as shopify
@@ -36,8 +37,8 @@ from shopify_spy._fetch import (
 )
 from shopify_spy._images import RESULT_FIELD as IMAGES_FIELD
 from shopify_spy._images import ImageDownloader
-from shopify_spy._policy import IdentityPool, ThrottleSettings, retry_policy_for
-from shopify_spy._results import StoreResult, diagnose
+from shopify_spy._policy import IdentityPool, ThrottleSettings, now, retry_policy_for
+from shopify_spy._results import _PLATFORM_NAMES, StoreResult, diagnose
 from shopify_spy._session import (
     Emit,
     HostRegistry,
@@ -62,6 +63,43 @@ ADAPTERS: dict[str, Callable[[StoreContext, Emit], Awaitable[bool]]] = {
     "generic": generic.run,
     "squarespace": squarespace.run,
 }
+
+
+# The adapters that take a detection response (StoreContext.take_prefetched)
+_REUSES_PREFETCHED = frozenset({"shopify", "bigcommerce"})
+
+
+async def _auto(ctx: StoreContext, emit: Emit) -> bool:
+    """Detect the store's platform, then run its adapter (as its own adapter task, so
+    under --bail, shutdown and the store's error handling)."""
+    # Kept if detect() is cancelled or raises: None would mean the platform was given
+    ctx.detection = "failed"
+    started = now()
+    try:
+        platform = await detect.detect(ctx)
+        ctx.detection_seconds = now() - started
+        if platform is None:
+            return False  # diagnose() reports the detection requests' counts
+        ctx.platform = platform
+        # Detection had its own bail-length limit; the adapter gets the full bail, as in
+        # a run pinned to its platform
+        ctx.session.restart_bail_clock()
+        if platform != "shopify" and (ctx.collections or not ctx.products):
+            logger.warning(
+                "%s was detected as %s, where products=False and collections=True have no "
+                "effect; scraping its products",
+                ctx.url,
+                _PLATFORM_NAMES[platform],
+            )
+        if platform not in _REUSES_PREFETCHED:
+            ctx.drop_prefetched()
+        return await ADAPTERS[platform](ctx, emit)
+    finally:
+        # Runner.states keeps every finished store's context for the whole run
+        ctx.drop_prefetched()
+
+
+ADAPTERS["auto"] = _auto
 
 
 @dataclass
@@ -111,7 +149,13 @@ class StoreState:
         return self.ctx.items if self.ctx else 0
 
     def result(self, platform: str, via_proxy: bool = False) -> StoreResult:
+        """``platform`` is the run's; the store's own (the adapter that ran) wins."""
         stats = self.ctx.session.stats if self.ctx else StoreStats()
+        if self.ctx is not None:
+            detection = self.ctx.detection
+            platform = self.ctx.platform or platform
+        else:  # never started
+            detection = "failed" if platform == "auto" else None
         reason = self.finish_reason or "closed"
         duration = 0.0
         if self.started is not None:
@@ -128,6 +172,9 @@ class StoreState:
             url=self.url,
             store=urllib.parse.urlsplit(self.url).netloc,
             platform=platform,
+            detection=detection,
+            detection_note=self.ctx.detection_note if self.ctx else None,
+            detection_seconds=self.ctx.detection_seconds if self.ctx else None,
             items=self.items,
             status=status,
             # A store that failed, even one whose adapter said nothing was missed,
@@ -322,6 +369,7 @@ class Runner:
             collections=config.collections,
             images=config.images,
             item_limit=config.max_items_per_store,
+            platform=None if config.platform == "auto" else config.platform,
         )
         downloader = (
             ImageDownloader(session, config.images_dir)
@@ -417,10 +465,11 @@ class Runner:
     ) -> bool:
         """Wait until the store's first item (or its end); False if bail ran out first.
 
-        The session moves its deadline past Retry-After waits, so the wait re-reads it.
+        The session moves its deadline past Retry-After waits, and platform detection
+        restarts it for the adapter it chose, so the wait re-reads it.
         On a bail the adapter task is cancelled and awaited.
         """
-        session.bail_deadline = asyncio.get_running_loop().time() + bail
+        session.start_bail_clock(bail)
         waiter = asyncio.ensure_future(first_item.wait())
         try:
             while not (adapter_task.done() or first_item.is_set()):

@@ -16,6 +16,7 @@ def _consume_slowly(routes, **options):
     fetcher = FakeFetcher(routes)
     run = spy.scrape(
         [STORE, SLOW],
+        platform="shopify",
         fetcher_factory=lambda: fetcher,
         throttle=False,
         _backoff=False,

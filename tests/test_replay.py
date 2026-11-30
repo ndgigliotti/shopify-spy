@@ -32,13 +32,21 @@ MULTI = [
 ]
 
 CASES: dict[str, tuple[str, list[str], dict[str, Any]]] = {
-    "multi_store": ("multi_store.json.gz", MULTI, {}),
-    "multi_store_limit": ("multi_store.json.gz", MULTI, {"max_items_per_store": 5}),
-    "collections": ("collections.json.gz", ["https://www.snowdevil.ca"], {"collections": True}),
+    "multi_store": ("multi_store.json.gz", MULTI, {"platform": "shopify"}),
+    "multi_store_limit": (
+        "multi_store.json.gz",
+        MULTI,
+        {"platform": "shopify", "max_items_per_store": 5},
+    ),
+    "collections": (
+        "collections.json.gz",
+        ["https://www.snowdevil.ca"],
+        {"platform": "shopify", "collections": True},
+    ),
     "images": (
         "images.json.gz",
         ["https://www.snowdevil.ca"],
-        {"images": True, "max_items_per_store": 3},
+        {"platform": "shopify", "images": True, "max_items_per_store": 3},
     ),
     "woocommerce": (
         "woocommerce.json.gz",

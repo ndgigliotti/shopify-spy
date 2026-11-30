@@ -333,7 +333,16 @@ def stores():
         server.shutdown()
 
 
+SHOPIFY = ("--platform", "shopify")
+
+
 def _run(tmp_path, urls, *args, throttle_floors=False):
+    entries = _run_entries(tmp_path, urls, *args, throttle_floors=throttle_floors)
+    return {url: entry["status"] for url, entry in entries.items()}
+
+
+def _run_entries(tmp_path, urls, *args, throttle_floors=False):
+    """Run the CLI; return each URL's status file entry."""
     result = subprocess.run(
         [
             sys.executable,
@@ -358,7 +367,7 @@ def _run(tmp_path, urls, *args, throttle_floors=False):
     status_files = list(tmp_path.glob("status/*_status.json"))
     assert status_files, result.stdout + result.stderr
     data = json.loads(status_files[0].read_text())
-    return {entry["url"]: entry["status"] for entry in data["urls"]}
+    return {entry["url"]: entry for entry in data["urls"]}
 
 
 EXPECTED_SHOPIFY = {
@@ -383,17 +392,42 @@ EXPECTED_SHOPIFY = {
 
 def test_shopify_diagnosis(tmp_path, stores):
     urls = {scenario: stores(scenario) for scenario in EXPECTED_SHOPIFY}
-    statuses = _run(tmp_path, list(urls.values()))
+    statuses = _run(tmp_path, list(urls.values()), *SHOPIFY)
     actual = {scenario: statuses[url] for scenario, url in urls.items()}
     assert actual == EXPECTED_SHOPIFY
     # The 120 s Retry-After isn't retried after 60 s, nor waited out past --bail
     assert stores.servers["long_retry_after"].RequestHandlerClass.hits["/products.json"] == 1
 
 
+EXPECTED_AUTO = {
+    # scenario: (status, platform, detection)
+    "robots_disallow": ("blocked by robots.txt", "auto", "failed"),
+    "store_403": ("403 Forbidden", "auto", "failed"),
+    "rate_limited": ("rate limited (429)", "auto", "failed"),
+    "unavailable": ("unavailable (5xx)", "auto", "failed"),
+    "robots_403_hang": ("timed out", "auto", "failed"),
+    # The /products.json probe switches profile on a 429, as a pinned run's page 1 does
+    "user_agent_rate_limited": ("ok", "shopify", "detected"),
+}
+
+
+def test_auto_diagnosis(tmp_path, stores):
+    """A store whose detection fails ends with the status a pinned run would give it."""
+    urls = {scenario: stores(scenario) for scenario in EXPECTED_AUTO}
+    entries = _run_entries(tmp_path, list(urls.values()), "--platform", "auto")
+    actual = {
+        scenario: tuple(entries[url][k] for k in ("status", "platform", "detection"))
+        for scenario, url in urls.items()
+    }
+    assert actual == EXPECTED_AUTO
+    # Detection goes through robots.txt: neither /products.json nor / is requested
+    assert stores.servers["robots_disallow"].RequestHandlerClass.hits == {"/robots.txt": 1}
+
+
 def test_crawl_delay_spaces_requests_without_throttle(tmp_path, stores):
     """robots.txt Crawl-delay still applies with --no-throttle."""
     url = stores("crawl_delay")
-    statuses = _run(tmp_path, [url], "--no-throttle", throttle_floors=True)
+    statuses = _run(tmp_path, [url], *SHOPIFY, "--no-throttle", throttle_floors=True)
     assert statuses[url] == "ok"
     arrivals = stores.servers["crawl_delay"].RequestHandlerClass.arrivals
     pages = [t for path, t in arrivals if path.startswith("/products.json")]
@@ -404,7 +438,7 @@ def test_crawl_delay_spaces_requests_without_throttle(tmp_path, stores):
 def test_min_delay_spaces_requests(tmp_path, stores):
     """Default throttling keeps requests to one host --min-delay apart."""
     url = stores("spaced")
-    statuses = _run(tmp_path, [url], "--min-delay", "1.5", throttle_floors=True)
+    statuses = _run(tmp_path, [url], *SHOPIFY, "--min-delay", "1.5", throttle_floors=True)
     assert statuses[url] == "ok"
     arrivals = [t for _, t in stores.servers["spaced"].RequestHandlerClass.arrivals]
     assert len(arrivals) == 3  # robots.txt and two pages
@@ -423,19 +457,19 @@ def agent(request):
 
 def test_site_owner_block_all(tmp_path, stores, agent):
     url = stores("owner_block_all")
-    assert _run(tmp_path, [url], *agent)[url] == "blocked by robots.txt"
+    assert _run(tmp_path, [url], *SHOPIFY, *agent)[url] == "blocked by robots.txt"
     hits = stores.servers["owner_block_all"].RequestHandlerClass.hits
     assert set(hits) == {"/robots.txt"}
     # Crossing the opt-out takes --ignore-robots. A fresh output directory, since _run
     # reads whichever status file it globs first
     ignored = tmp_path / "ignored"
     ignored.mkdir()
-    assert _run(ignored, [url], "--ignore-robots", *agent)[url] == "ok"
+    assert _run(ignored, [url], *SHOPIFY, "--ignore-robots", *agent)[url] == "ok"
 
 
 def test_site_owner_block_path(tmp_path, stores, agent):
     url = stores("owner_block_path")
-    assert _run(tmp_path, [url], *agent)[url] == "ok"
+    assert _run(tmp_path, [url], *SHOPIFY, *agent)[url] == "ok"
     hits = stores.servers["owner_block_path"].RequestHandlerClass.hits
     assert "/products.json" not in hits
     # The rest of the store is still read: the sitemap, one product per request
@@ -445,7 +479,7 @@ def test_site_owner_block_path(tmp_path, stores, agent):
 
 def test_site_owner_crawl_delay(tmp_path, stores, agent):
     url = stores("owner_crawl_delay")
-    assert _run(tmp_path, [url], "--no-throttle", *agent)[url] == "ok"
+    assert _run(tmp_path, [url], *SHOPIFY, "--no-throttle", *agent)[url] == "ok"
     arrivals = stores.servers["owner_crawl_delay"].RequestHandlerClass.arrivals
     pages = [t for path, t in arrivals if path.startswith("/products.json")]
     assert len(pages) == 2
@@ -639,13 +673,15 @@ def test_headless_store_products_come_from_its_myshopify_domain(tmp_path, stores
     # Without --no-throttle the shared slot's first delay (~1 s) can outlast the half
     # of the short e2e --bail the attempt gets
     proxy = f"http://127.0.0.1:{port}"
-    _, status = _run_verbose(tmp_path, [url], "--proxy", proxy, "--no-throttle")
+    _, status = _run_verbose(tmp_path, [url], *SHOPIFY, "--proxy", proxy, "--no-throttle")
     assert status["urls"] == [
         {
             "url": url,
             "items": 3,
             "status": "ok",
             "code": "ok",
+            "platform": "shopify",
+            "detection": None,
             "products_from": "acme.myshopify.com",
             "identity_changes": 0,
             "hint": (
@@ -675,7 +711,7 @@ def test_non_public_redirect_refused(tmp_path, stores, forwarding_proxy):
     stores.servers["redirect_to_loopback"].RequestHandlerClass.redirect_to = target
     url = f"http://store.test:{port}"
     proxy = f"http://127.0.0.1:{proxy_port}"
-    _, status = _run_verbose(tmp_path, [url], "--proxy", proxy)
+    _, status = _run_verbose(tmp_path, [url], *SHOPIFY, "--proxy", proxy)
     assert {e["url"]: e["status"] for e in status["urls"]} == {url: "0 items"}
     assert stores.servers["loopback_target"].RequestHandlerClass.hits == {}
     assert stores.servers["redirect_to_loopback"].RequestHandlerClass.hits

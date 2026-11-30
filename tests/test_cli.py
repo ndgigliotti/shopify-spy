@@ -25,6 +25,7 @@ from shopify_spy import cli as cli_module
 from shopify_spy._config import Config, Platform, load_config, validate_config
 from shopify_spy._fetch import FakeFetcher, FetchConnectionError, FetchTLSError, Seq
 from shopify_spy._flatten import COLUMNS
+from shopify_spy._generic import SITEMAP_PATHS
 from shopify_spy._results import StoreResult, StoreStatus, run_finish_reason
 from shopify_spy._utils import is_valid_url
 from shopify_spy.cli import app, apply_cli_overrides, get_urls, summary_hints
@@ -164,6 +165,9 @@ def _isolate(monkeypatch):
     )
 
 
+_PLATFORM_ARGS = {"--platform", "-p", "--config", "-c"}
+
+
 @pytest.fixture
 def cli(tmp_path, monkeypatch):
     log_dir = tmp_path / "logs"
@@ -181,6 +185,9 @@ def cli(tmp_path, monkeypatch):
 
         monkeypatch.setattr(cli_module, "FETCHER_FACTORY", factory)
         argv = ["scrape", *([] if throttle else ["--no-throttle"]), *args]
+        # A config file's platform must still apply, and CLI args beat the config
+        if not _PLATFORM_ARGS & {str(a).split("=", 1)[0] for a in args}:
+            argv += ["--platform", "shopify"]
         if output:
             argv += ["-o", str(out)]
         result = runner.invoke(app, argv)
@@ -332,7 +339,7 @@ def test_cli_scrape_warns_shopify_only_flags_squarespace(flag, warning):
 def test_cli_init_lists_platforms(tmp_path):
     config_file = tmp_path / "test-config.yaml"
     runner.invoke(app, ["init", str(config_file)])
-    platforms = "# Platform: shopify, woocommerce, magento, bigcommerce, generic, squarespace"
+    platforms = "# Platform: auto, shopify, woocommerce, magento, bigcommerce, generic, squarespace"
     assert platforms in config_file.read_text()
 
 
@@ -428,7 +435,7 @@ def test_apply_cli_overrides():
 
 def test_apply_cli_overrides_none_values():
     overridden = _overrides()
-    assert overridden.scrape.platform == "shopify"  # default
+    assert overridden.scrape.platform == "auto"  # default
     assert overridden.scrape.products is True
     assert overridden.scrape.collections is False
     assert overridden.scrape.limit is None
@@ -798,6 +805,8 @@ def test_status_file_lists_skipped_urls(cli, tmp_path):
         "items": 0,
         "status": "invalid URL",
         "code": "invalid_url",
+        "platform": None,
+        "detection": None,
         "products_from": None,
         "identity_changes": 0,
         "hint": None,
@@ -1034,6 +1043,8 @@ def test_multi_url_store_that_failed(cli):
         "items": 0,
         "status": "failed",
         "code": "error",
+        "platform": "shopify",
+        "detection": None,
         "products_from": None,
         "identity_changes": 0,
         "hint": None,
@@ -1074,6 +1085,8 @@ def test_store_that_failed_after_scraping_items(cli):
         "items": 250,
         "status": "failed",
         "code": "error",
+        "platform": "shopify",
+        "detection": None,
         "products_from": None,
         "identity_changes": 0,
         "hint": None,
@@ -1158,6 +1171,8 @@ def test_diagnose_items(cli):
         "items": 5,
         "status": "ok",
         "code": "ok",
+        "platform": "shopify",
+        "detection": None,
         "products_from": None,
         "identity_changes": 0,
         "hint": None,
@@ -1633,6 +1648,124 @@ def test_wrong_platform_hint_woocommerce_run(cli):
     assert "store.com: looks like Shopify; use the shopify platform" in run.stdout
 
 
+# --- Platform detection (--platform auto) ---
+
+
+def generic_store(host: str, n: int) -> dict:
+    """An unmarked store read as generic: n schema.org product pages in its sitemap."""
+    pages = {
+        f"https://{host}/p/{i}": product_page({"@type": "Product", "name": f"Product {i}"})
+        for i in range(n)
+    }
+    return {sitemap_url(host): urlset(*pages), **pages}
+
+
+def test_auto_run_names_the_detected_platform(cli):
+    run = cli(shop("store.com", 3), "--platform", "auto", "store.com")
+
+    assert run.exit_code == 0
+    assert "Platform: shopify (detected)" in run.stdout
+    [entry] = run.status()["urls"]
+    assert (entry["platform"], entry["detection"], entry["hint"]) == ("shopify", "detected", None)
+
+
+def test_auto_run_says_no_platform_was_detected(cli):
+    run = cli(generic_store("store.com", 2), "--platform", "auto", "store.com")
+
+    assert run.exit_code == 0
+    assert "No platform detected; read as generic." in run.stdout
+    [entry] = run.status()["urls"]
+    assert (entry["platform"], entry["detection"], entry["hint"]) == (
+        "generic",
+        "not_detected",
+        None,
+    )
+
+
+def test_explicit_platform_prints_no_detection_line(cli):
+    run = cli(shop("store.com", 3), "--platform", "shopify", "store.com")
+
+    assert "detected" not in run.stdout
+    assert run.status()["urls"][0]["detection"] is None
+
+
+def test_auto_multi_store_summary_names_each_platform(cli):
+    routes = merge(shop("shop.com", 2), generic_store("plain.com", 1))
+    run = cli(routes, "--platform", "auto", "https://shop.com", "https://plain.com")
+
+    assert run.exit_code == 0
+    assert "shop.com: 2 items (shopify)" in run.stdout
+    assert "plain.com: 1 items (generic: no platform detected)" in run.stdout
+
+
+def test_auto_unmarked_store_blocked_by_robots_keeps_the_status_hint(cli):
+    disallow = "".join(f"Disallow: {path}\n" for path in SITEMAP_PATHS)
+    routes = {
+        "https://store.com/robots.txt": (200, f"User-agent: *\n{disallow}"),
+        "https://store.com/": (200, "<html></html>"),
+    }
+    run = cli(routes, "--platform", "auto", "store.com")
+
+    assert run.exit_code == 1
+    assert "--ignore-robots" in run.stdout
+    assert "store.com: no platform detected; read as a generic store" in run.stdout
+    [entry] = run.status()["urls"]
+    assert (entry["code"], entry["platform"], entry["detection"]) == (
+        "robots_blocked",
+        "generic",
+        "not_detected",
+    )
+    assert entry["hint"] == "no platform detected; read as a generic store"
+
+
+def test_auto_unmarked_store_not_found_keeps_the_platform_hint(cli):
+    run = cli({}, "--platform", "auto", "store.com")
+
+    assert run.exit_code == 1
+    assert "Check the URL and --platform flag." in run.stdout
+    assert "store.com: no platform detected; read as a generic store" in run.stdout
+    assert run.status()["urls"][0]["code"] == "not_found"
+
+
+def test_auto_failed_detection_gets_the_detection_hint(cli):
+    routes = merge(forbidden("store.com"), {"https://store.com/": (403, "")})
+    run = cli(routes, "--platform", "auto", "store.com")
+
+    assert run.exit_code == 1
+    assert "no platform detected" not in run.stdout
+    # The status's own advice stays beside the detection hint
+    assert "actively blocking" in run.stdout
+    assert "store.com: platform detection reached no verdict (" in run.stdout
+    [entry] = run.status()["urls"]
+    assert (entry["platform"], entry["detection"]) == ("auto", "failed")
+    assert entry["hint"].startswith("platform detection reached no verdict (")
+
+
+@pytest.mark.parametrize("flag", ["--collections", "--no-products"])
+def test_auto_gives_no_upfront_shopify_only_warning(flag):
+    result = runner.invoke(app, ["scrape", "--platform", "auto", flag])
+    assert "has no effect" not in strip_ansi(result.stderr)
+
+
+def test_auto_banner_shows_products_and_collections(cli):
+    run = cli(shop("store.com", 1), "--platform", "auto", "store.com")
+
+    assert "Platform: auto" in run.stdout
+    assert "Products: True" in run.stdout
+    assert "Collections: False" in run.stdout
+
+
+def test_summary_hints_keep_status_hint_for_not_detected_store():
+    store = dataclasses.replace(
+        _failed_store("a.com", StoreStatus.robots_blocked),
+        platform="generic",
+        detection="not_detected",
+    )
+    hints = summary_hints([store], Config())
+    assert hints[0].startswith("Likely blocked by robots.txt")
+    assert hints[1] == "a.com: no platform detected; read as a generic store"
+
+
 # --- Status file tests ---
 
 
@@ -1650,6 +1783,8 @@ def test_status_file_written_on_success(cli):
             "items": 12,
             "status": "ok",
             "code": "ok",
+            "platform": "shopify",
+            "detection": None,
             "products_from": None,
             "identity_changes": 0,
             "hint": None,

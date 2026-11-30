@@ -16,7 +16,7 @@ STORE = "https://shop.test"
 WOO_API = "/wp-json/wc/store/v1/products"
 
 # Fast defaults: no throttle, no retry backoff, failures left to run.result
-FAST = {"throttle": False, "_backoff": False, "on_failure": "ignore"}
+FAST = {"throttle": False, "_backoff": False, "on_failure": "ignore", "platform": "shopify"}
 
 
 def bulk_url(page: int, store: str = STORE) -> str:

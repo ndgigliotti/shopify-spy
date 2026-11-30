@@ -77,7 +77,7 @@ def _scrape(out_dir, url, *args):
     # so the word the hint check looks for
     result = subprocess.run(
         [sys.executable, "-m", "shopify_spy.cli", "scrape", url, "-o", str(out_dir)]
-        + ["--bail", "4", "--no-throttle", *args],
+        + ["--bail", "4", "--no-throttle", "--platform", "shopify", *args],
         capture_output=True,
         text=True,
         timeout=120,

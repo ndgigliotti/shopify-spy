@@ -7,15 +7,15 @@ Each run writes its items to a new timestamped file in the output directory (`./
 ```
 output/
   data/
-    shopify_spider_2024-01-15T10-30-00+00-00.jsonl
+    auto_spider_2024-01-15T10-30-00+00-00.jsonl
   status/
-    shopify_spider_2024-01-15T10-30-00+00-00_status.json
+    auto_spider_2024-01-15T10-30-00+00-00_status.json
   images/
     full/
       <image files>
 ```
 
-File names start with the platform and a UTC timestamp. When another run started in the same second already took that name, in this output directory or in the log directory, the name gets `-2` (then `-3`, and so on) after the timestamp. The name is reserved in the log directory, which the runs of one user share, so two runs that share an output directory but not a log directory (another user, or another `XDG_STATE_HOME`) can still pick the same name if they start together. `data/` holds the items, `status/` holds a [status file](troubleshooting.md#the-status-file) for each run, and `images/` holds the downloads from `--images`; it is only created with `--images`, so with images off a file of that name doesn't stop a run. `--peek` writes none of these.
+File names start with the run's platform (`auto_spider_…` by default, whatever platforms it detected, or `shopify_spider_…` for a `--platform shopify` run) and a UTC timestamp. An `auto` run's items keep the platform of the adapter that read them in their `platform` field, so one file can hold several platforms' items. When another run started in the same second already took that name, in this output directory or in the log directory, the name gets `-2` (then `-3`, and so on) after the timestamp. The name is reserved in the log directory, which the runs of one user share, so two runs that share an output directory but not a log directory (another user, or another `XDG_STATE_HOME`) can still pick the same name if they start together. `data/` holds the items, `status/` holds a [status file](troubleshooting.md#the-status-file) for each run, and `images/` holds the downloads from `--images`; it is only created with `--images`, so with images off a file of that name doesn't stop a run. `--peek` writes none of these.
 
 At the end of a run, the summary prints the exact paths of the data file (when one was written), the status file and the log file, as `Data: ...`, `Status: ...` and `Log: ...`. `--quiet` leaves them out of a successful run; the status file's `data_file` and `log_file` hold the same paths.
 
@@ -350,10 +350,10 @@ cat output/data/*.jsonl | jq 'select(.source == "format_json") | {title, variant
 cat output/data/*.jsonl | jq -r '[.platform, .title, .variant_title, .price] | @tsv'
 ```
 
-**With DuckDB**, which reads JSONL and CSV directly. Each run writes a new timestamped file, so a glob over `output/data/` queries every run at once, such as each variant's price over time. Point a query at files of one shape: a JSONL query that reads `product` fails if the glob also matches WooCommerce, Magento, BigCommerce, generic, Squarespace or unified files.
+**With DuckDB**, which reads JSONL and CSV directly. Each run writes a new timestamped file, so a glob over `output/data/` queries every run at once, such as each variant's price over time. Point a query at files of one shape: a JSONL query that reads `product` fails if the glob also matches WooCommerce, Magento, BigCommerce, generic, Squarespace or unified files, or `auto` files that hold another platform's items.
 
 ```bash
-# Native JSONL from Shopify runs
+# Native JSONL from --platform shopify runs
 duckdb -c "select regexp_extract(filename, '\d{4}-\d\d-\d\dT[\d-]+', 0) as run, v.id, v.price
            from (select filename, unnest(product.variants) as v
                  from read_json('output/data/shopify_spider_*.jsonl', filename=true))
@@ -370,11 +370,12 @@ duckdb -c "select platform, store, count(*) as variants, min(price), max(price)
 ```python
 import json
 
-with open("output/data/shopify_spider_2024-01-15T10-30-00+00-00.jsonl", encoding="utf-8") as f:
+with open("output/data/auto_spider_2024-01-15T10-30-00+00-00.jsonl", encoding="utf-8") as f:
     for line in f:
         item = json.loads(line)
-        print(item["product"]["title"])  # Shopify
-        # print(item["name"])            # WooCommerce, Magento, BigCommerce, generic or Squarespace product pages
+        if item["platform"] == "shopify":
+            print(item["product"]["title"])
+        # print(item["name"])  # WooCommerce, Magento, BigCommerce, generic or Squarespace product pages
 ```
 
 **With pandas:**
@@ -384,8 +385,8 @@ import glob
 import pandas as pd
 
 # Native JSONL: one item per row
-df = pd.read_json("output/data/shopify_spider_2024-01-15T10-30-00+00-00.jsonl", lines=True)
-products = pd.json_normalize(df["product"])  # Shopify
+df = pd.read_json("output/data/auto_spider_2024-01-15T10-30-00+00-00.jsonl", lines=True)
+products = pd.json_normalize(df.loc[df["platform"] == "shopify", "product"])  # Shopify
 
 # Unified CSV: a row per variant, every run in one frame
 runs = sorted(glob.glob("output/data/*.csv"))
@@ -398,8 +399,8 @@ df.groupby(["platform", "store"])["price"].agg(["count", "min", "max"])
 ```python
 import polars as pl
 
-df = pl.read_ndjson("output/data/shopify_spider_2024-01-15T10-30-00+00-00.jsonl")  # native Shopify
-rows = pl.read_csv("output/data/shopify_spider_2024-01-15T10-30-00+00-00.csv")  # unified
+df = pl.read_ndjson("output/data/auto_spider_2024-01-15T10-30-00+00-00.jsonl")  # native
+rows = pl.read_csv("output/data/auto_spider_2024-01-15T10-30-00+00-00.csv")  # unified
 ```
 
 To filter or reshape items while they're scraped, rather than after, write a script against the [library](library.md).

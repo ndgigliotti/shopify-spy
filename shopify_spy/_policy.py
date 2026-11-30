@@ -8,7 +8,7 @@ import math
 import random
 import re
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 
 from protego import Protego
@@ -114,8 +114,14 @@ class HostSlot:
         if self.throttle.enabled:
             self.delay = max(self.delay, self.crawl_delay)
 
-    async def wait_turn(self, image: bool = False) -> float:
-        """Wait until the throttle allows the next request to leave; return its send time."""
+    async def wait_turn(
+        self, image: bool = False, excuse: Callable[[float], Callable[[], None]] | None = None
+    ) -> float:
+        """Wait until the throttle allows the next request to leave; return its send time.
+
+        ``excuse`` is called with the part of each wait the robots.txt delay imposes,
+        before it starts, and returns what to call if the wait is cut short.
+        """
         async with self._gate:
             spacing: float | None = None
             # A rate limit can pause the host while we sleep out either wait, so check
@@ -129,10 +135,19 @@ class HostSlot:
                     break
                 if spacing is None:
                     spacing = self._draw_spacing(image)
-                wait = spacing - (now() - self.last_seen)
+                elapsed = now() - self.last_seen
+                wait = spacing - elapsed
                 if wait <= 0:
                     break
-                await asyncio.sleep(wait)
+                undo = None
+                if excuse is not None and (imposed := min(wait, self.crawl_delay - elapsed)) > 0:
+                    undo = excuse(imposed)
+                try:
+                    await asyncio.sleep(wait)
+                except asyncio.CancelledError:
+                    if undo is not None:
+                        undo()
+                    raise
             self.last_seen = now()
             return self.last_seen
 

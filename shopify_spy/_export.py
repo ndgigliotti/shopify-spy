@@ -467,10 +467,13 @@ def write_status(
     ``items_scraped`` when a write failed. ``products_from`` names the host a store's
     products came from when its own /products.json was a 404 (None otherwise), and
     ``identity_changes`` how often the store switched browser profile after a refusal.
-    ``hint`` is ``StoreResult.hint`` (None when there is none). ``complete``,
-    ``finish_reason``, ``suggested_platform`` and ``robots_unreachable`` are the
-    store's ``StoreResult`` fields. ``data_file`` is the data file's absolute path, or
-    None when none was written.
+    ``hint`` is ``StoreResult.hint`` (None when there is none). ``platform`` is the
+    adapter that ran (``"auto"`` when detection reached no verdict) and ``detection``
+    is ``StoreResult.detection``: "detected", "not_detected" (read as generic),
+    "failed", or None when the platform was given; both are None for an invalid URL.
+    ``complete``, ``finish_reason``, ``suggested_platform`` and ``robots_unreachable``
+    are the store's ``StoreResult`` fields. ``data_file`` is the data file's absolute
+    path, or None when none was written.
     """
     entries = [
         {
@@ -478,6 +481,8 @@ def write_status(
             "items": s.items,
             "status": s.status.label,
             "code": s.status.value,
+            "platform": s.platform,
+            "detection": s.detection,
             "products_from": s.products_from,
             "identity_changes": s.identity_changes,
             "hint": s.hint,
@@ -494,6 +499,8 @@ def write_status(
             "items": 0,
             "status": "invalid URL",
             "code": "invalid_url",
+            "platform": None,
+            "detection": None,
             "products_from": None,
             "identity_changes": 0,
             "hint": None,
