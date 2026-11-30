@@ -101,14 +101,7 @@ async def read_pages(
         return listing.complete and not pages.failed and not pages.link_walk
     if not listing.roots:
         await pages.probe_others()
-        # A 2xx from the walk is a counted success, which diagnose() would report as
-        # empty. The homepage alone isn't counted, so a robots.txt block on the
-        # sitemaps stands; a sitemap 404 doesn't, as the store answered
-        home_only = pages.found_counts.no_product and not ctx.session.stats.robots_disallowed
-        if listing.answered or pages.linked_ok or home_only:
-            reason = f"no sitemap found at {', '.join(listing.tried)}"
-            if pages.home_seeded:
-                reason = f"{reason}; {pages.link_reason()}"
+        if (reason := _no_sitemap_reason(ctx, listing, pages)) is not None:
             raise GenericError(reason)
         return False  # diagnose() reports the sitemaps' 404, 403 or robots.txt
     if pages.counts.checked == 0:
@@ -121,6 +114,21 @@ async def read_pages(
     if pages.home_seeded:
         reason = f"{reason}; {pages.link_reason()}"
     raise GenericError(reason)
+
+
+def _no_sitemap_reason(ctx: StoreContext, listing: _Listing, pages: _Pages) -> str | None:
+    """The error for a store with no sitemap read and no item, or None to let
+    diagnose() report the sitemaps' statuses.
+
+    A 2xx from the walk is a counted success, which diagnose() would report as
+    empty. The homepage alone isn't counted, so a robots.txt block on the sitemaps
+    stands; a sitemap 404 doesn't, as the store answered.
+    """
+    home_only = pages.found_counts.no_product and not ctx.session.stats.robots_disallowed
+    if not (listing.answered or pages.linked_ok or home_only):
+        return None
+    reason = f"no sitemap found at {', '.join(listing.tried)}"
+    return f"{reason}; {pages.link_reason()}" if pages.home_seeded else reason
 
 
 def _is_product_sitemap(url: str) -> bool:
