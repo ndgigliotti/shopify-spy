@@ -3,6 +3,7 @@
 import os
 import shutil
 import stat
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -271,6 +272,18 @@ def test_bundled_skill_dir_prefers_the_wheel_copy(tmp_path):
 
 def test_bundled_skill_dir_falls_back_to_the_checkout():
     assert _skill.bundled_skill_dir() == SOURCE
+
+
+def test_wheel_carries_the_skill_where_bundled_skill_dir_looks():
+    # The other tests resolve the checkout fallback, so a broken mapping would pass
+    # them all and ship a wheel without the skill; the destination is the first
+    # candidate test_bundled_skill_dir_prefers_the_wheel_copy checks
+    build = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["hatch"]["build"]
+    force_include = build["targets"]["wheel"]["force-include"]
+    package = ROOT / "shopify_spy"
+    assert {(ROOT / src).resolve(): ROOT / dest for src, dest in force_include.items()} == {
+        SOURCE: package / "_skill" / "shopify-spy"
+    }
 
 
 def test_bundled_skill_dir_missing(tmp_path):
