@@ -225,6 +225,24 @@ def test_agents_link_to_claude_is_reported_as_the_alias(base):
 
 
 @needs_symlinks
+def test_agents_link_is_the_alias_when_home_is_a_link(tmp_path, monkeypatch):
+    real_home = tmp_path.resolve() / "data-home"
+    home = tmp_path.resolve() / "home"
+    real_home.mkdir()
+    home.symlink_to(real_home, target_is_directory=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    agents, claude = _targets(home)
+    claude.parent.mkdir(parents=True)
+    agents.parent.parent.mkdir()
+    agents.parent.symlink_to(Path("..") / ".claude" / "skills", target_is_directory=True)
+    result = _install("--global")
+    assert result.exit_code == 0, result.output
+    stdout = " ".join(result.stdout.split())
+    assert f"{agents} is the same directory as" in stdout
+    assert _tree(claude) == _tree(SOURCE)
+
+
+@needs_symlinks
 def test_per_skill_link_is_refreshed_and_kept(base):
     agents, claude = _targets(base)
     _older_install(base)
