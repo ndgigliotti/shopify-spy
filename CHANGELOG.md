@@ -39,6 +39,21 @@
   or detection didn't end on its own (`--bail`, a shutdown or an error cut it
   short), so a script needn't read it from the hint
   ([#153](https://github.com/ndgigliotti/shopify-spy/issues/153)).
+- Proxy lists: `--proxy-file FILE` (`network.proxy_file` or `network.proxies` in
+  the config file, `proxies=[...]` in the library) spreads a run's stores over
+  several proxies, one per store for its run, assigned round-robin. Lines may be
+  URLs, `user:pass@host:port`, `host:port` or `host:port:user:pass`, with `#`
+  comments and Proxy-Seller's trailing `;`; a `{session}` in a line's credentials
+  gives each store its own session id on a rotating gateway. A 403, 429 or
+  challenge page moves the store to the next proxy or a fresh session before a
+  browser profile switch is tried, one switch per refusal; `--no-rotate` turns
+  both off. A proxy that refuses its credentials (407), can't be reached or times
+  out for two stores is benched for the run. Pacing, robots.txt and concurrency
+  stay per store host, so a list never raises the request rate to a store.
+  `StoreResult` and the status file gain `proxy` (`scheme://host:port`, no
+  credentials), `proxy_line` and `proxy_changes`; credentials and session ids
+  never appear in logs, errors or output
+  ([Proxy lists](docs/cli.md#proxy-lists), [#156](https://github.com/ndgigliotti/shopify-spy/issues/156)).
 
 ### Changed
 

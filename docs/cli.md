@@ -71,9 +71,10 @@ spy scrape --peek https://www.example.com 2>/dev/null | jq '.product.title'
 - `--min-delay SECONDS`: the minimum gap between page and API requests to one host while throttling (default: 1, at most 1 request per second per host). It's a strict gap, not an average: requests go out 1 to 1.5 times the minimum apart (more if the store is slow) and never bunch up to catch up.
 - `--image-delay SECONDS`: the minimum gap between image downloads from one host while throttling, the store's own host included (default: 0.25, at most 4 images per second per host).
 - `--impersonate, -I BROWSER`: the browser profile each store starts with (default: `chrome`). See [Browser profiles](#browser-profiles).
-- `--rotate / --no-rotate`: after a 403 or 429, retry once as another browser profile (default: yes). `--no-rotate` keeps one identity for the whole run. See [Retries and identities](troubleshooting.md#retries-and-identities).
+- `--rotate / --no-rotate`: after a 403 or 429, retry once as another browser profile (default: yes); with `--proxy-file`, a refusal first moves the store to another proxy. `--no-rotate` keeps one identity and proxy for the whole run. See [Retries and identities](troubleshooting.md#retries-and-identities).
 - `--user-agent, -A TEXT`: send plain requests (through curl_cffi with no browser profile) with exactly this User-Agent, never switched. Can't be combined with `--impersonate`. A blank value counts as unset.
 - `--proxy URL`: send every request through this proxy; see [Proxies](#proxies).
+- `--proxy-file FILE`: spread the stores over the proxies in this file, one per line; see [Proxy lists](#proxy-lists). Can't be combined with `--proxy`.
 - `--insecure`: don't verify TLS certificates. Otherwise they're checked against certifi's CA bundle, or against a CA of your own, such as a company proxy's: the file named by `SSL_CERT_FILE`, else `REQUESTS_CA_BUNDLE`, else `CURL_CA_BUNDLE`, and the directory named by `SSL_CERT_DIR` (hashed, as `openssl rehash` lays it out). Either one, or both together, replaces certifi's bundle rather than adding to it, so a file that should also trust public sites has to include their CAs. A file that can't be read, or a directory with no hashed certificate, stops the run before it starts, naming the variable. They are read the same way during the run, with or without a browser profile, for the store and for an `https://` proxy alike, so setting them after importing the library works.
 - `--ignore-robots, -i`: ignore robots.txt restrictions. Otherwise robots.txt is matched against the `shopify-spy` token's group (else `*`), whatever User-Agent is sent; with a custom `--user-agent`, that User-Agent's group applies too, and the more restrictive of the two wins: a URL disallowed by either is skipped, and the longer `Crawl-delay` or `Request-rate` gap is used. See [For site owners](site-owners.md).
 
@@ -146,15 +147,44 @@ throttle:
 
 ## Proxies
 
-Requests honor the `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` environment variables. To set one fixed proxy instead, use `--proxy URL`, `network.proxy` in the config file, or `proxy=` in the library. A fixed proxy overrides those variables, `NO_PROXY` included. `http://`, `https://` and `socks5://` proxies all work out of the box.
+Requests honor the `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` environment variables. To set one fixed proxy instead, use `--proxy URL`, `network.proxy` in the config file, or `proxy=` in the library; to spread the stores over several, use a [proxy list](#proxy-lists). Either one overrides those variables, `NO_PROXY` included. `http://`, `https://` and `socks5://` proxies all work out of the box.
 
 - Credentials in the URL are masked in logs and errors (`http://USER:***@gateway:PORT`).
 - `--proxy` takes credentials as typed. In the environment variables, a `/`, `?` or `#` in them must be percent-encoded (`%2F`, `%3F`, `%23`).
-- To keep a password out of shell history and process lists, or out of a coding agent's transcript, set it in the environment before starting the shell or agent rather than passing it to `--proxy`.
+- To keep a password out of shell history and process lists, or out of a coding agent's transcript, set it in the environment before starting the shell or agent, or put it in a [proxy file](#proxy-lists), rather than passing it to `--proxy`.
 - Through a proxy, only literal IP addresses and `localhost` names are checked against the [non-public address rule](troubleshooting.md#refused-requests-to-non-public-addresses), since the proxy resolves hostnames itself.
 - A proxy changes the address stores see, not the pace: the throttle, `Crawl-delay`, `Request-rate` and `Retry-After` apply the same way through it.
 
 A proxy's 407 (refused credentials) counts as [`no_response`](troubleshooting.md#store-statuses). A store that never answers while a proxy is in use gets a hint saying to check the proxy, or its credentials after a 407, in the CLI's end-of-run summary, the status file and `StoreResult.hint`.
+
+### Proxy lists
+
+`--proxy-file FILE` (`network.proxy_file` in the config file, or `network.proxies` as a YAML list) spreads a run's stores over a list of proxies. Library code passes `proxies=[...]`, or `proxies=Path("proxies.txt").read_text().splitlines()` to read the same file. It's off by default, can't be combined with a fixed proxy, and replaces the environment variables. On the command line, `--proxy` replaces the config file's list for that run, and `--proxy-file` replaces its `proxy` or `proxies`; a config file that sets more than one of the three is an error. A `~` in `network.proxy_file` is your home directory.
+
+The file has one proxy per line. Blank lines and lines starting with `#` are skipped (a `#` later in a line is part of it, since passwords may hold one), Windows line endings are fine, and one trailing `;` is dropped from each line, as in Proxy-Seller's export. Each line takes one of these forms:
+
+| Line | Read as |
+|---|---|
+| `http://user:pass@host:port`, `https://…`, `socks5://…`, `socks5h://…` | as given, credentials as `--proxy` takes them |
+| `user:pass@host:port` | `http://user:pass@host:port` |
+| `host:port` | `http://host:port` |
+| `host:port:user:pass` | `http://user:pass@host:port`, the form of list downloads such as Webshare's |
+
+A line counts as `host:port:user:pass` when it has no `://` and no `@` and its second field is a port, and a password holding `:` stays whole. An IPv6 host needs the URL form with brackets (`http://[2001:db8::1]:8080`). A `user:pass:host:port` line is rejected as ambiguous, and so is a file that starts with `{`, which is a provider's error response rather than a list. An error names the file and line number, never the line itself, and the run doesn't start.
+
+Lines without a scheme are read as HTTP proxies, so a SOCKS5 port listed as `host:port` fails. From Proxy-Seller, export with `proto=https`, or keep the `socks5://` prefix its residential export writes. JSON and CSV exports aren't read; convert them to lines first, adjusting the field names or columns to your provider's:
+
+```bash
+jq -r '.[] | "\(.host):\(.port):\(.username):\(.password)"' proxies.json > proxies.txt
+tail -n +2 proxies.csv | cut -d, -f1-4 | tr , : > proxies.txt  # host,port,user,pass columns
+```
+
+- **One proxy per store.** Each store keeps one proxy for its run, so its cookies, robots.txt and pacing go with one address. Stores are assigned round-robin in input order: the first store gets the first line, the second the next, wrapping around the list.
+- **Gateway sessions.** Rotating gateways pin an address to a session id in the username, such as `-session-<id>` (Bright Data, Smartproxy) or `-sessid-<id>` (Oxylabs). Write `{session}` where the id goes, as in `http://user-session-{session}:pass@gate.example.com:7000`, and each store gets a random id of 8 lowercase letters and digits, so one gateway line gives every store its own address. `{session}` is allowed only in the username or password.
+- **Refusals.** A 403, a 429 or a challenge page on a page or API request moves the store to the next proxy, or to a fresh session id on a `{session}` line, and the request is retried after its usual backoff. If the new proxy is refused too before it answers, the store stops switching proxies and the next refusal tries another [browser profile](#browser-profiles), as without a list. Each refusal makes at most one switch, and image downloads and `*.myshopify.com` requests never switch. `--no-rotate` turns off both switches; see [Retries and identities](troubleshooting.md#retries-and-identities).
+- **Benching.** A proxy that refuses its credentials (407) or can't be reached is benched for the rest of the run, and so is one whose requests time out, fail with a SOCKS proxy error, or fail TLS through an `https://` proxy for two different stores with no answer through it in between. A request that has waited on a proxy for at least half of `--bail` when the bail gives up on its store counts as a timeout. One store's failures never bench a proxy on their own, since the store itself may be at fault. The stores on a benched proxy move to the next one without using a retry. The log has a warning naming the proxy's line and `scheme://host:port`. When every proxy is benched, the remaining stores end [`no_response`](troubleshooting.md#store-statuses) with the proxy hint.
+- **Reporting.** The [status file](troubleshooting.md#the-status-file) and `StoreResult` give each store's `proxy` (the last one it used, as `scheme://host:port`), `proxy_line` (its line number in the file, counting blank and comment lines, or its 1-based place in `network.proxies`) and `proxy_changes` (how many times it switched). Switches are logged at INFO as `Switching proxy for HOST: line 1 -> line 2 (http://host:port)` or `Switching proxy session for HOST on line 1`. Credentials and session ids never appear in logs, errors or output.
+- **Same pace.** A list gives stores other addresses, never a faster pace. The throttle, `Crawl-delay`, `Request-rate`, `Retry-After`, robots.txt and `--concurrent` apply per store host, whichever proxy a request takes, and `*.myshopify.com` keeps one request at a time across the run. As with `--proxy`, only literal IP addresses and `localhost` names are checked against the [non-public address rule](troubleshooting.md#refused-requests-to-non-public-addresses).
 
 ## Browser profiles
 
