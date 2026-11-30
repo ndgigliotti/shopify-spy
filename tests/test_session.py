@@ -2046,6 +2046,18 @@ async def test_every_line_benched_fails_the_next_request_without_a_send(
     assert len(warnings_of(caplog, "Every proxy in the list is benched")) == 1
 
 
+async def test_every_line_benched_fails_without_waiting_a_turn():
+    pool = proxy_pool(P0)
+    pool.bench(pool.lines[0], "x")
+    session, fetcher = proxied({f"{STORE}/p": (200, "ok")}, pool=pool)
+    slot = session.registry.slot(f"{STORE}/p", None)
+    slot.wait_turn = None  # calling it fails the test
+    with pytest.raises(RequestFailed):
+        await get(session, f"{STORE}/p")
+    assert fetcher.requests == []
+    assert session.stats.transport_errors == {"FetchProxyUnreachable": 1}
+
+
 async def test_one_hanging_store_never_benches_its_line():
     pool = proxy_pool(P0)
     url = f"{STORE}/p"

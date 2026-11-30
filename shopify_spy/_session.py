@@ -956,6 +956,9 @@ class StoreSession:
         headers: Mapping[str, str] | None,
     ) -> _Sent:
         """Send the request once, when the origin's slot allows."""
+        # A request no proxy is left for fails without waiting a turn of the slot,
+        # which would hold back the slot's other users as a send does
+        self._route(url, kind, stats)
         async with self._store_slots, slot.semaphore:
             sent_at = await slot.wait_turn(
                 kind.image,
