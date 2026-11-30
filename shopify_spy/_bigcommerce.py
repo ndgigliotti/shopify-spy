@@ -49,6 +49,21 @@ _JWT = re.compile(r"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 _STENCIL = re.compile(
     r"""<meta\s+name=["']platform["']\s+content=["']bigcommerce\.stencil["']""", re.I
 )
+
+
+def platform_meta(theme: str) -> re.Pattern[str]:
+    """The ``<meta name="platform" content="bigcommerce.<theme>">`` tag, ``theme`` a
+    regex such as "stencil|catalyst", with any quoting, spacing and attributes between."""
+    return re.compile(
+        r"""<meta\s(?:[^>]*\s)?name\s*=\s*["']?platform["']?\s(?:[^>]*\s)?"""
+        rf"""content\s*=\s*["']?bigcommerce\.(?:{theme})(?![\w.-])""",
+        re.I,
+    )
+
+
+# Catalyst, BigCommerce's Next.js storefront, queries the API from its server, so its
+# pages carry no token
+_CATALYST = platform_meta("catalyst")
 # The documented wording is "The query is too complex as it has a complexity score
 # of N out of 10000", but it wasn't seen live, so the match is broad
 _COMPLEXITY_ERROR = re.compile(r"complex", re.I)
@@ -216,6 +231,12 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
             reason = " (only expired ones)"
         elif stencil:
             reason = " (a Stencil theme that doesn't expose one)"
+        elif _CATALYST.search(response.text):
+            # No probes: the meta says BigCommerce
+            reason = (
+                " (a Catalyst storefront, which keeps its token on its server; try the "
+                "generic platform, which reads product pages)"
+            )
         else:
             reason = (
                 " (not a Stencil storefront: a headless one such as Catalyst, or not BigCommerce)"

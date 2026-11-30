@@ -220,6 +220,51 @@ def test_bigcommerce_reuses_the_detection_homepage():
     assert store_of(detected).status == "ok"
 
 
+@pytest.mark.parametrize(
+    "meta",
+    [
+        '<meta name="platform" content="bigcommerce.catalyst"/>',
+        "<meta name='platform' content='bigcommerce.stencil' />",
+        "<META NAME=platform  CONTENT=BigCommerce.Stencil>",
+        '<meta data-x="1" name = "platform" id="p" content = "bigcommerce.catalyst">',
+    ],
+    ids=["catalyst", "stencil", "unquoted", "spaced"],
+)
+def test_bigcommerce_platform_meta_marker(meta):
+    assert _detect.markers(html("<body></body>", meta)[1]) == ["bigcommerce"]
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        '<meta name="platform" content="bigcommerce.catalystic">',
+        '<meta name="generator" content="bigcommerce.stencil">',
+        '<meta property="platform" content="bigcommerce.stencil">',
+    ],
+)
+def test_bigcommerce_platform_meta_marker_needs_the_meta(meta):
+    assert _detect.markers(meta) == []
+
+
+def test_catalyst_storefront_is_detected_and_says_why_it_has_no_token():
+    # upliftdesk.com's head, as the ground-truth study saw it: no token, no endpoint
+    head = (
+        '<meta name="platform" content="bigcommerce.catalyst"/>'
+        '<meta name="build_sha" content="9601418"/><meta name="store_hash" content="l85bzww3lo"/>'
+    )
+
+    def routes():
+        return {HOME: html("<body></body>", head)}
+
+    detected, pinned = both(routes, "bigcommerce")
+    assert_parity(detected, pinned, "bigcommerce")
+    s = store_of(detected)
+    assert s.status == "error"
+    assert "a Catalyst storefront" in s.errors[-1]
+    assert "generic platform" in s.errors[-1]
+    assert requested(detected[2]) == [bulk_url(1), HOME]
+
+
 def test_bigcommerce_401_still_refetches_the_homepage():
     def routes():
         graphql = GraphQL({None: bc_page(2, 0, "c1"), "c1": Seq([REJECTED, bc_page(2, 2)])})

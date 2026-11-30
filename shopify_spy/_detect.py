@@ -59,7 +59,9 @@ MARKERS: dict[str, tuple[re.Pattern[str], ...]] = {
         # others); the version segment is missing with static signing off
         re.compile(r"/static/(?:version\d+/)?frontend/[\w-]+/[\w-]+/"),
     ),
-    "bigcommerce": (bigcommerce._STENCIL,),
+    # Stencil themes and Catalyst (headless) storefronts both carry the platform meta;
+    # not the adapter's _STENCIL, which tells the two apart for its no-token error
+    "bigcommerce": (bigcommerce.platform_meta("stencil|catalyst"),),
     "squarespace": (re.compile(r"static1\.squarespace\.com", re.I),),
 }
 # Any page embedding a Shopify-hosted file carries it, so it counts only when no other
