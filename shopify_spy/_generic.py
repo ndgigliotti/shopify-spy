@@ -196,8 +196,12 @@ class _Listing:
             )
         return None
 
+    def contains(self, url: str) -> bool:
+        """Whether ``url`` is on the store's site, counting nothing."""
+        return _site(hostname(url)) in self.sites
+
     def _on_site(self, url: str) -> bool:
-        if _site(hostname(url)) in self.sites:
+        if self.contains(url):
             return True
         self._dropped += 1
         return False
@@ -349,7 +353,7 @@ def _fails(outcome: str | int) -> bool:
 
 
 def _is_html(response: Response) -> bool:
-    content_type = next((v for k, v in response.headers.items() if k.lower() == "content-type"), "")
+    content_type = response.headers.get("content-type", "")
     return "html" in content_type.lower() or response.body.lstrip()[:1] == b"<"
 
 
@@ -472,7 +476,9 @@ class _Pages:
         It runs in the dispatch loop, so no task is held across the listing's yield.
         """
         assert self._locs_iter is not None
-        while not self.listing_done and len(self.frontier) < READ_AHEAD:
+        # Unranked, listing order is kept, so reading one URL ahead is enough
+        ahead = READ_AHEAD if self.frontier.ranked else 1
+        while not self.listing_done and len(self.frontier) < ahead:
             url = await anext(self._locs_iter, None)
             if url is None:
                 self.listing_done = True
@@ -718,7 +724,7 @@ class _Pages:
         if not self.following or entry.depth >= MAX_LINK_DEPTH or not _is_html(response):
             return
         links = extract_links(response.text, response.url, response.headers, LINKS_PER_PAGE)
-        on_site = [(u, paged) for u, paged in links.urls if self._on_site(u)]
+        on_site = [(u, paged) for u, paged in links if self.listing.contains(u)]
         added = 0
         for link, paged in on_site:
             if not paged:
@@ -732,9 +738,6 @@ class _Pages:
                 self.frontier.push(
                     Entry(link, depth=entry.depth, from_sitemap=entry.from_sitemap, pagination=True)
                 )
-
-    def _on_site(self, url: str) -> bool:
-        return _site(hostname(url)) in self.listing.sites
 
     def _record(self, url: str, *, product: bool) -> None:
         """Count a fetched page against its URL's shape, and drop the shape once
@@ -791,8 +794,11 @@ class _Pages:
             with contextlib.suppress(ValueError):
                 resolved = urllib.parse.urljoin(response.url, value)
                 parts = urllib.parse.urlsplit(resolved)
-                on_site = self._on_site(resolved)
-                if parts.scheme in ("http", "https") and on_site and parts.path not in ("", "/"):
+                if (
+                    parts.scheme in ("http", "https")
+                    and parts.path not in ("", "/")
+                    and self.listing.contains(resolved)
+                ):
                     return trim_query(resolved)
         try:
             return trim_query(response.url)

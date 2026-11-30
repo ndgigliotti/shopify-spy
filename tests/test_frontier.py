@@ -134,7 +134,7 @@ def test_close_drops_the_queue_and_refuses_the_shape():
     assert (frontier.queued_listed, frontier.queued_found, len(frontier)) == (4, 1, 5)
     sale = shape(f"{STORE}/sale/x/s0")
     assert frontier.close(sale) == 4
-    assert (frontier.dropped_listed, frontier.dropped_found) == (3, 1)
+    assert frontier.dropped_listed == 3
     assert (frontier.queued_listed, frontier.queued_found) == (1, 0)
     assert frontier.stats[sale].closed
     assert not frontier.push(listed("/sale/z/new"))
@@ -218,57 +218,53 @@ def test_links_resolve_and_keep_document_order():
       <a href="//other.example/x">off-site</a> <a href="mailto:x@shop.example">mail</a>
       <a href="javascript:void(0)">js</a> <a href="#top">top</a> <a>none</a>
     </body></html>"""
-    assert links(page) == (
-        [
-            (f"{STORE}/products/a", False),
-            (f"{STORE}/c/b", False),
-            ("https://other.example/x", False),
-        ],
-        False,
-    )
+    assert links(page) == [
+        (f"{STORE}/products/a", False),
+        (f"{STORE}/c/b", False),
+        ("https://other.example/x", False),
+    ]
 
 
 def test_base_href():
     page = '<base href="https://shop.example/en/"><a href="products/a">A</a>'
-    assert links(page).urls == [(f"{STORE}/en/products/a", False)]
+    assert links(page) == [(f"{STORE}/en/products/a", False)]
 
 
 @pytest.mark.parametrize("rel", ["nofollow", "sponsored", "ugc", "noopener NoFollow"])
 def test_rel_nofollow_is_skipped(rel):
     page = f'<a href="/products/a" rel="{rel}">A</a><a href="/products/b">B</a>'
-    assert links(page).urls == [(f"{STORE}/products/b", False)]
+    assert links(page) == [(f"{STORE}/products/b", False)]
 
 
 @pytest.mark.parametrize("content", ["nofollow", "noindex, nofollow", "none", "NOFOLLOW"])
 def test_meta_robots_nofollow(content):
     page = f'<a href="/products/a">A</a><meta name="robots" content="{content}">'
-    assert links(page) == ([], True)
+    assert links(page) == []
 
 
 def test_meta_robots_index_follow_is_followed():
     page = '<meta name="robots" content="noindex"><a href="/products/a">A</a>'
-    assert links(page) == ([(f"{STORE}/products/a", False)], False)
+    assert links(page) == [(f"{STORE}/products/a", False)]
 
 
 @pytest.mark.parametrize("value", ["nofollow", "noindex, nofollow", "googlebot: nofollow"])
 def test_x_robots_tag_nofollow(value):
-    assert links('<a href="/products/a">A</a>', headers={"x-robots-tag": value}) == ([], True)
-    assert links('<a href="/products/a">A</a>', headers={"X-Robots-Tag": value}).nofollow_page
+    assert links('<a href="/products/a">A</a>', headers={"x-robots-tag": value}) == []
 
 
 def test_link_cap_keeps_the_first_distinct_links():
     page = "".join(f'<a href="/p/{i % 400}">x</a>' for i in range(800))
-    urls = links(page).urls
+    urls = links(page)
     assert len(urls) == LINKS_PER_PAGE
     assert urls[0] == (f"{STORE}/p/0", False)
     assert urls[-1] == (f"{STORE}/p/{LINKS_PER_PAGE - 1}", False)
-    assert len(extract_links(page, STORE, {}, limit=3).urls) == 3
+    assert len(extract_links(page, STORE, {}, limit=3)) == 3
 
 
 def test_facet_queries_collapse():
     page = "".join(f'<a href="/shop?color=c{i}&size=s">x</a>' for i in range(30))
     page += '<a href="/shop?product_id=3&utm_source=x">p</a>'
-    assert links(page, url=f"{STORE}/c").urls == [
+    assert links(page, url=f"{STORE}/c") == [
         (f"{STORE}/shop", False),
         (f"{STORE}/shop?product_id=3", False),
     ]
@@ -276,7 +272,7 @@ def test_facet_queries_collapse():
 
 def test_self_link_is_dropped():
     page = '<a href="?color=red">me</a><a href="/c/tops">me</a><a href="/c/tops?page=2">2</a>'
-    assert links(page, url=f"{STORE}/c/tops").urls == [(f"{STORE}/c/tops?page=2", True)]
+    assert links(page, url=f"{STORE}/c/tops") == [(f"{STORE}/c/tops?page=2", True)]
 
 
 @pytest.mark.parametrize(
@@ -294,7 +290,7 @@ def test_self_link_is_dropped():
     ],
 )
 def test_pagination(page_url, href, paged):
-    assert links(f'<a href="{href}">x</a>', url=page_url).urls[0][1] is paged
+    assert links(f'<a href="{href}">x</a>', url=page_url)[0][1] is paged
 
 
 def test_rel_next_and_prev_are_pagination():
@@ -302,7 +298,7 @@ def test_rel_next_and_prev_are_pagination():
         '<link rel="next" href="/c/tops-more"><link rel="canonical" href="/c/x">'
         '<a rel="prev" href="/c/tops-less">p</a>'
     )
-    assert links(page).urls == [(f"{STORE}/c/tops-more", True), (f"{STORE}/c/tops-less", True)]
+    assert links(page) == [(f"{STORE}/c/tops-more", True), (f"{STORE}/c/tops-less", True)]
 
 
 @pytest.mark.parametrize(
@@ -313,12 +309,12 @@ def test_rel_next_and_prev_are_pagination():
     ],
 )  # fmt: skip
 def test_unfollowable_links_are_dropped(href):
-    assert links(f'<a href="{href}">x</a>').urls == []
+    assert links(f'<a href="{href}">x</a>') == []
 
 
 def test_kept_link_limits():
     page = '<a href="/a/b/c/d/e/f/g/h">8</a><a href="/c/a/c/b">twice</a><a href="/p/x.html">h</a>'
-    assert [u for u, _ in links(page).urls] == [
+    assert [u for u, _ in links(page)] == [
         f"{STORE}/a/b/c/d/e/f/g/h",
         f"{STORE}/c/a/c/b",
         f"{STORE}/p/x.html",

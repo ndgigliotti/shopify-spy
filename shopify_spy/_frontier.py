@@ -21,7 +21,7 @@ from ._utils import canonicalize_url
 PRODUCT_SEGMENTS = frozenset(
     {"product", "products", "p", "item", "items", "dp", "produkt", "produit", "producto"}
 )
-# Zyte's deny list plus the research note's additions
+# Zyte's URL-classifier deny list, plus a few more
 UNLIKELY_SEGMENTS = frozenset(
     {"account", "cart", "checkout", "login", "register", "wishlist", "blog", "news", "about",
      "contact", "help", "faq", "terms", "privacy", "policies", "pages", "search", "tag",
@@ -150,7 +150,6 @@ class Frontier:
         self.queued_listed = 0
         self.queued_found = 0
         self.dropped_listed = 0  # by close()
-        self.dropped_found = 0
         self._queues: dict[Shape | None, deque[Entry]] = {}
         self._seq = 0
 
@@ -215,19 +214,16 @@ class Frontier:
     def close(self, s: Shape) -> int:
         """Stop reading a shape: drop its queue and refuse it from now on.
 
-        Returns how many queued URLs were dropped; ``dropped_listed`` and
-        ``dropped_found`` keep the totals by source.
+        Returns how many queued URLs were dropped; ``dropped_listed`` keeps the
+        total of listed ones.
         """
         self._stats(s).closed = True
         queue = self._queues.pop(s, deque())
         for entry in queue:
             entry.queued = False
             entry.dropped = True
-        listed = sum(e.listed for e in queue)
-        self.queued_listed -= listed
-        self.queued_found -= len(queue) - listed
-        self.dropped_listed += listed
-        self.dropped_found += len(queue) - listed
+            self._count(entry, -1)
+            self.dropped_listed += entry.listed
         return len(queue)
 
     def promote(self, entry: Entry) -> None:
@@ -249,13 +245,13 @@ class Frontier:
             for entry in queue:
                 if not entry.listed:
                     entry.queued = False
+                    self._count(entry, -1)
                     del self.seen[canonicalize_url(entry.url)]
                     dropped += 1
             if kept:
                 self._queues[group] = kept
             else:
                 del self._queues[group]
-        self.queued_found -= dropped
         return dropped
 
 
@@ -276,11 +272,6 @@ def _unpaged(url: str) -> str:
     trimmed = _keep_params(url, lambda k: k not in PAGINATION_PARAMS)
     parts = urllib.parse.urlsplit(trimmed)
     return parts._replace(path=_PAGE_SUFFIX.sub("", parts.path) or "/").geturl()
-
-
-class Links(NamedTuple):
-    urls: list[tuple[str, bool]]  # (trimmed URL, is pagination), in document order
-    nofollow_page: bool
 
 
 class _Done(Exception):
@@ -363,8 +354,9 @@ def _followable(url: str) -> bool:
 
 def extract_links(
     page: str, base: str, headers: Mapping[str, str], limit: int = LINKS_PER_PAGE
-) -> Links:
-    """The followable links on an HTML page, resolved against ``base`` (the response URL).
+) -> list[tuple[str, bool]]:
+    """The followable links on an HTML page, resolved against ``base`` (the response
+    URL), as (trimmed URL, is pagination) pairs in document order.
 
     Reads ``<a href>`` and ``<link rel="next">`` and honors ``<base href>``. A page with
     ``<meta name="robots">`` or an ``X-Robots-Tag`` header saying ``nofollow`` (or
@@ -372,15 +364,13 @@ def extract_links(
     skipped. Queries are cut to :data:`KEPT_PARAMS`, and only the first ``limit``
     distinct links are kept. Site filtering is left to the caller.
     """
-    for name, value in headers.items():
-        if name.lower() == "x-robots-tag" and re.search(r"\b(?:nofollow|none)\b", value, re.I):
-            return Links([], True)
+    # Fetchers lowercase header names
+    if re.search(r"\b(?:nofollow|none)\b", headers.get("x-robots-tag", ""), re.I):
+        return []
     reader = _LinkReader(base, limit)
     try:
         reader.feed(page)
         reader.close()
     except _Done:
         pass
-    if reader.nofollow:
-        return Links([], True)
-    return Links(list(reader.found.items()), False)
+    return [] if reader.nofollow else list(reader.found.items())

@@ -1657,7 +1657,7 @@ def test_only_requests_count_as_fetched_pages(pages_made):
     assert pages.fetched == len(chains)
 
 
-def test_homepage_reached_by_a_listed_redirect_is_not_requested_again():
+def test_homepage_reached_by_a_listed_redirect_is_not_requested_again(pages_made):
     locs = [f"{STORE}/s{k}/old" for k in range(6)]
     goods = ["/products/a", "/products/b"]
     routes = {
@@ -1667,8 +1667,25 @@ def test_homepage_reached_by_a_listed_redirect_is_not_requested_again():
         **products_at(*goods),
     }
     items, _, fetcher = scrape_ld(routes)
+    [pages] = pages_made
     assert fetcher.count(HOME) == 1
     assert len(items) == 2
+    # Read as the listed page's redirect target, not counted again as a skipped homepage
+    assert pages.home_seeded
+    assert pages.found_counts == generic._Counts()
+
+
+def test_keep_reads_the_listing_lazily(read_pages):
+    read_pages(keep=is_product, product_shape=SHAPE)
+    children = [f"{STORE}/sitemap-products-{n}.xml" for n in range(60)]
+    routes = {SITEMAP: sitemapindex(*children)}
+    for n, child in enumerate(children):
+        routes[child] = urlset(url(n))
+        routes[url(n)] = product_page(node(n))
+    items, _, fetcher = scrape_ld(routes, max_items_per_store=2)
+    assert len(items) == 2
+    # Listing order is kept, so no child sitemap is read ahead to rank the pages
+    assert sum(fetcher.count(child) for child in children) < 20
 
 
 def test_keep_reads_no_link_and_no_homepage(read_pages):
