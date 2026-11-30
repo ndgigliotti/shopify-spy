@@ -121,6 +121,10 @@ class StoreResult:
     # homepage had no platform markers; the WooCommerce probe was refused (403)"; with
     # "not_detected", what it couldn't check (a refused or unanswered request), else None
     detection_note: str | None = None
+    # With platform "auto", the seconds detection took when it ended on its own (with a
+    # verdict or a failure), else None. It doesn't count against the chosen adapter's
+    # bail, which starts over when detection ends
+    detection_seconds: float | None = None
 
     @property
     def failed(self) -> bool:
@@ -152,18 +156,37 @@ class StoreResult:
 
 def detection_hint(store: StoreResult) -> str | None:
     """The hint about the store's platform detection: none once a generic store has
-    items, or after a shutdown, which isn't the store's doing."""
+    items or a detected one didn't fail, or after a shutdown, which isn't the store's
+    doing."""
+    stopped = store.finish_reason in ("shutdown", "closed")
     note = f" ({store.detection_note})" if store.detection_note else ""
-    if store.detection == "failed" and store.finish_reason not in ("shutdown", "closed"):
-        if store.finish_reason == "bail":
+    bail = store.finish_reason == "bail"
+    took = "" if store.detection_seconds is None else f" in {store.detection_seconds:.1f}s"
+    if store.detection == "failed" and not stopped:
+        if bail:
             lead = "platform detection didn't finish within bail"
         else:
             lead = "platform detection reached no verdict"
         return f"{lead}{note}; name the store's platform to skip detection"
     if store.detection == "not_detected" and (store.failed or store.items == 0):
+        if bail:
+            return (
+                f"no platform detected{took}; read as a generic store{note}, then "
+                "scraping found no item within bail; raise bail, or name its platform "
+                "if you know it"
+            )
         if note:
             return f"{NOT_DETECTED_HINT}{note}; name its platform if you know it"
         return NOT_DETECTED_HINT
+    if store.detection == "detected" and store.failed and not stopped:
+        name = _PLATFORM_NAMES.get(store.platform, store.platform)
+        lead = f"platform detection chose {name}{took}"
+        if bail:
+            return (
+                f"{lead}, then scraping found no item within bail; raise bail, or name "
+                "the store's platform to skip detection"
+            )
+        return f"{lead}; name the store's platform if that's wrong"
     return None
 
 

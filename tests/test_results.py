@@ -85,12 +85,11 @@ def _auto_result(status, items=0, detection="not_detected", **kwargs):
         input_url="a.com",
         url="https://a.com",
         store="a.com",
-        platform="generic",
         items=items,
         status=status,
         complete=True,
         detection=detection,
-        **{"finish_reason": "finished", **kwargs},
+        **{"platform": "generic", "finish_reason": "finished", **kwargs},
     )
 
 
@@ -106,9 +105,57 @@ def test_no_not_detected_hint_once_a_generic_store_has_items():
     assert _auto_result(StoreStatus.ok, items=3).hint is None
 
 
-@pytest.mark.parametrize("detection", [None, "detected"])
-def test_no_detection_hint_without_a_doubtful_or_missing_verdict(detection):
-    assert _auto_result(StoreStatus.not_found, detection=detection).hint is None
+def test_no_detection_hint_with_the_platform_given():
+    assert _auto_result(StoreStatus.not_found, detection=None).hint is None
+
+
+@pytest.mark.parametrize(
+    ("status", "items", "finish_reason"),
+    [
+        (StoreStatus.ok, 3, "finished"),
+        (StoreStatus.empty, 0, "finished"),
+        (StoreStatus.timed_out, 0, "shutdown"),
+    ],
+)
+def test_no_hint_for_a_detected_store_that_didnt_fail(status, items, finish_reason):
+    result = _auto_result(
+        status, items, detection="detected", platform="magento", finish_reason=finish_reason
+    )
+    assert result.hint is None
+
+
+def test_detected_store_timed_out_after_detection_names_its_time_and_platform():
+    result = _auto_result(
+        StoreStatus.timed_out,
+        detection="detected",
+        platform="magento",
+        finish_reason="bail",
+        detection_seconds=24.06,
+    )
+    assert result.hint == (
+        "platform detection chose Magento in 24.1s, then scraping found no item within "
+        "bail; raise bail, or name the store's platform to skip detection"
+    )
+
+
+def test_detected_store_that_failed_otherwise_names_the_platform():
+    result = _auto_result(
+        StoreStatus.not_found, detection="detected", platform="woocommerce", detection_seconds=1.2
+    )
+    assert result.hint == (
+        "platform detection chose WooCommerce in 1.2s; name the store's platform if that's wrong"
+    )
+
+
+def test_generic_store_timed_out_after_detection_names_its_time():
+    note = "the homepage didn't answer within 6.0s (half the bail time)"
+    result = _auto_result(
+        StoreStatus.timed_out, finish_reason="bail", detection_seconds=12.0, detection_note=note
+    )
+    assert result.hint == (
+        f"no platform detected in 12.0s; read as a generic store ({note}), then scraping "
+        "found no item within bail; raise bail, or name its platform if you know it"
+    )
 
 
 def test_not_detected_hint_names_what_detection_couldnt_check():

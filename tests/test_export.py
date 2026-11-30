@@ -421,7 +421,11 @@ def test_status_file(tmp_path):
 @pytest.mark.parametrize(
     ("platform", "detection", "hint"),
     [
-        ("woocommerce", "detected", None),
+        (
+            "woocommerce",
+            "detected",
+            "platform detection chose WooCommerce; name the store's platform if that's wrong",
+        ),
         ("generic", "not_detected", "no platform detected; read as a generic store"),
         (
             "auto",

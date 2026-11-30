@@ -381,6 +381,7 @@ class StoreContext:
     detection: str | None = None
     # What left detection without a verdict, or made its generic one doubtful
     detection_note: str | None = None
+    detection_seconds: float | None = None  # how long a detection that ended took
     platform: str | None = None  # the adapter that ran, set by the runner
     # Detection responses an adapter can reuse, with their request's counts
     _prefetched: dict[str, tuple[Response, StoreStats]] = field(
@@ -454,6 +455,7 @@ class StoreSession:
         self.request_timeout = request_timeout
         self.stats = StoreStats()
         self.bail_deadline: float | None = None  # set by the runner until the first item
+        self._bail: float | None = None  # --bail's length, for restart_bail_clock
         self._excused_ends: list[float] = []  # ends of Retry-After waits excused from bail
         self._seen: set[str] = set()
         self._store_slots = asyncio.Semaphore(STORE_CONCURRENCY)
@@ -568,6 +570,19 @@ class StoreSession:
         if self.bail_deadline is None:
             return None
         return max(0.0, self.bail_deadline - now())
+
+    def start_bail_clock(self, bail: float) -> None:
+        """Give the store ``bail`` seconds from now to yield its first item."""
+        self._bail = bail
+        self.bail_deadline = now() + bail
+        self._excused_ends.clear()
+
+    def restart_bail_clock(self) -> None:
+        """Start --bail over with its full length, for the adapter platform detection
+        chose: detection had its own bail-length limit. A no-op without a running
+        clock (no --bail, or the store already has an item)."""
+        if self._bail is not None and self.bail_deadline is not None:
+            self.start_bail_clock(self._bail)
 
     def _excuse_from_bail(self, seconds: float) -> float | None:
         """Move the bail deadline past a wait the server asked for with Retry-After;

@@ -37,7 +37,7 @@ from shopify_spy._fetch import (
 )
 from shopify_spy._images import RESULT_FIELD as IMAGES_FIELD
 from shopify_spy._images import ImageDownloader
-from shopify_spy._policy import IdentityPool, ThrottleSettings, retry_policy_for
+from shopify_spy._policy import IdentityPool, ThrottleSettings, now, retry_policy_for
 from shopify_spy._results import _PLATFORM_NAMES, StoreResult, diagnose
 from shopify_spy._session import (
     Emit,
@@ -74,11 +74,16 @@ async def _auto(ctx: StoreContext, emit: Emit) -> bool:
     under --bail, shutdown and the store's error handling)."""
     # Kept if detect() is cancelled or raises: None would mean the platform was given
     ctx.detection = "failed"
+    started = now()
     try:
         platform = await detect.detect(ctx)
+        ctx.detection_seconds = now() - started
         if platform is None:
             return False  # diagnose() reports the detection requests' counts
         ctx.platform = platform
+        # Detection had its own bail-length limit; the adapter gets the full bail, as in
+        # a run pinned to its platform
+        ctx.session.restart_bail_clock()
         if platform != "shopify" and (ctx.collections or not ctx.products):
             logger.warning(
                 "%s was detected as %s, where products=False and collections=True have no "
@@ -169,6 +174,7 @@ class StoreState:
             platform=platform,
             detection=detection,
             detection_note=self.ctx.detection_note if self.ctx else None,
+            detection_seconds=self.ctx.detection_seconds if self.ctx else None,
             items=self.items,
             status=status,
             # A store that failed, even one whose adapter said nothing was missed,
@@ -459,10 +465,11 @@ class Runner:
     ) -> bool:
         """Wait until the store's first item (or its end); False if bail ran out first.
 
-        The session moves its deadline past Retry-After waits, so the wait re-reads it.
+        The session moves its deadline past Retry-After waits, and platform detection
+        restarts it for the adapter it chose, so the wait re-reads it.
         On a bail the adapter task is cancelled and awaited.
         """
-        session.bail_deadline = asyncio.get_running_loop().time() + bail
+        session.start_bail_clock(bail)
         waiter = asyncio.ensure_future(first_item.wait())
         try:
             while not (adapter_task.done() or first_item.is_set()):

@@ -780,6 +780,104 @@ def test_crawl_delay_excusal_ends_with_detection():
     assert (s.platform, s.detection, s.status) == ("magento", "detected", "timed_out")
 
 
+# --- Detection's own bail-length limit, then the adapter's full bail ---
+#
+# Each shape lands the pinned run's first item just under the bail, or past it, and
+# the detected run must end the same way whatever detection spent first
+
+
+def slow(response, seconds):
+    async def route(request):
+        await asyncio.sleep(seconds)
+        return response
+
+    return route
+
+
+PASSES_PINNED = pytest.mark.parametrize("passes", [True, False], ids=["under bail", "past bail"])
+
+
+@PASSES_PINNED
+def test_crawl_delay_store_scrapes_as_pinned_after_a_slow_detection(passes):
+    # katieloxton.com: four detection requests a Crawl-delay apart, a slow homepage,
+    # then GraphQL pages that take most of the bail pinned
+    def routes():
+        store = katieloxton(0.25)
+        store[HOME] = slow(store[HOME], 0.3)
+        store[magento_url(1)] = slow(mg_page(2), 0.6 if passes else 1.2)
+        return store
+
+    detected, pinned = both(routes, "magento", bail=1.0)
+    assert (store_of(pinned).status == "ok") is passes
+    assert_parity(detected, pinned, "magento")
+
+
+@PASSES_PINNED
+def test_woocommerce_store_scrapes_as_pinned_after_a_slow_detection(passes):
+    # dauntbooks.co.uk: a slow /products.json 404 and homepage (inside its half-bail
+    # cap), then a Store API page
+    # that takes most of the bail pinned
+    def routes():
+        return woo_store(
+            slow(WOO_HOME, 0.1),
+            **{
+                bulk_url(1): slow((404, ""), 0.2),
+                WOO_FIRST: slow(woo_page(2), 0.45 if passes else 0.8),
+            },
+        )
+
+    detected, pinned = both(routes, "woocommerce", bail=0.6)
+    assert (store_of(pinned).status == "ok") is passes
+    assert_parity(detected, pinned, "woocommerce")
+    a = store_of(detected)
+    assert 0.25 < a.detection_seconds < 0.5
+    if not passes:
+        assert a.hint == (
+            f"platform detection chose WooCommerce in {a.detection_seconds:.1f}s, then "
+            "scraping found no item within bail; raise bail, or name the store's platform "
+            "to skip detection"
+        )
+
+
+@PASSES_PINNED
+def test_generic_store_scrapes_as_pinned_after_a_slow_detection(passes):
+    # surf.inc (PrestaShop): a slow homepage with no markers and probes that confirm
+    # nothing, then product pages that take most of the bail pinned
+    def routes():
+        return {
+            HOME: slow(html("<body></body>"), 0.3),
+            SITEMAP: urlset(f"{STORE}/products/p1"),
+            f"{STORE}/products/p1": slow(generic_page(1), 0.4 if passes else 0.8),
+        }
+
+    detected, pinned = both(routes, "generic", bail=0.6)
+    a, p = store_of(detected), store_of(pinned)
+    assert (p.status == "ok") is passes
+    assert (a.platform, a.detection) == ("generic", "not_detected")
+    assert (a.status, a.items) == (p.status, p.items)
+    if not passes:
+        assert a.hint.startswith(f"no platform detected in {a.detection_seconds:.1f}s; ")
+
+
+def test_dead_store_gives_up_within_twice_the_bail():
+    # Detection uses most of its limit, then the chosen adapter gets the full bail
+    routes = woo_store(**{bulk_url(1): slow((404, ""), 0.5), WOO_FIRST: hang()})
+    _, result, _ = auto(routes, bail=0.6)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status) == ("woocommerce", "detected", "timed_out")
+    assert 1.0 < s.duration < 1.2
+
+
+def test_no_bail_limits_neither_detection_nor_the_adapter():
+    routes = woo_store(
+        slow(WOO_HOME, 0.4),
+        **{bulk_url(1): slow((404, ""), 0.4), WOO_FIRST: slow(woo_page(2), 0.4)},
+    )
+    _, result, _ = auto(routes, bail=0)
+    [s] = result.stores
+    assert (s.platform, s.status, s.items) == ("woocommerce", "ok", 2)
+
+
 def test_everything_hanging_after_a_404_times_out():
     routes = {HOME: hang(), STORE_API_PROBE: hang(), STORE_CONFIG: hang(), SITEMAP: hang()}
     _, result, _ = auto(routes, bail=0.6)

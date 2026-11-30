@@ -1203,6 +1203,25 @@ async def test_cut_short_crawl_delay_wait_gives_back_its_unspent_excusal():
     assert 0.05 < session.bail_deadline - deadline < 0.2
 
 
+async def test_restarted_bail_clock_has_the_full_bail():
+    session, _ = crawl_delay_session()
+    session.start_bail_clock(1.0)
+    await get(session, f"{STORE}/a", kind=DETECT_PRODUCTS)
+    await get(session, f"{STORE}/b", kind=DETECT_PRODUCTS)  # excused, past the bail
+    session.restart_bail_clock()
+    assert 0.99 < session.bail_time_left() <= 1.0
+
+
+@pytest.mark.parametrize("first_item", [False, True], ids=["no bail", "after the first item"])
+async def test_restart_bail_clock_without_a_running_clock_is_a_noop(first_item):
+    session, _ = crawl_delay_session()
+    if first_item:
+        session.start_bail_clock(1.0)
+        session.bail_deadline = None  # as the runner does on the first item
+    session.restart_bail_clock()
+    assert session.bail_deadline is None
+
+
 async def test_crawl_delay_capped_at_max_delay(caplog):
     caplog.set_level("INFO", logger="shopify_spy")
     registry = HostRegistry(

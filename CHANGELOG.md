@@ -14,9 +14,11 @@
   when the markers are missing or conflict. Every detection request obeys
   robots.txt, retries and the throttle. A homepage request that is blocked,
   refused, rate limited or unanswered gives the store its usual status (a
-  `/products.json` refusal alone moves on to the homepage). The waits robots.txt
-  `Crawl-delay` or `Request-rate` puts between detection's requests don't count
-  against `--bail`
+  `/products.json` refusal alone moves on to the homepage). Detection has its own
+  `--bail`-length limit (not counting the waits robots.txt `Crawl-delay` or
+  `Request-rate` puts between its requests), and the chosen platform's scrape then
+  gets the full `--bail`, as with `--platform`, so a slow store can take up to twice
+  as long to give up
   ([Auto](docs/platforms.md#auto), [#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
 - `StoreResult.detection`: `"detected"`, `"not_detected"` (read as generic),
   `"failed"` (no verdict; the status says why) or `None` when the platform was
@@ -27,6 +29,10 @@
   was cut short by `bail` (say, a homepage without markers and a probe that never
   answered), or when it read a store as generic after a refused or unanswered
   request. The store's hint carries it and suggests naming the platform
+  ([#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
+- `StoreResult.detection_seconds`: how long detection took when it ended on its
+  own. A store that fails after detection gets a hint naming the platform chosen
+  and that time, and after a `bail` suggests raising it or naming the platform
   ([#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
 
 ### Changed

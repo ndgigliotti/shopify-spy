@@ -79,7 +79,7 @@ spy scrape --peek https://www.example.com 2>/dev/null | jq '.product.title'
 
 ### Run control
 
-- `--bail INT`: abort a store if it scrapes no items within N seconds (default: 30; 0 turns it off). Time spent waiting out a server's `Retry-After` doesn't count, so a rate-limited store can take much longer to fail; see [Rate limiting](troubleshooting.md#rate-limiting). Nor do the waits that robots.txt `Crawl-delay` or `Request-rate` puts between [platform detection](troubleshooting.md#platform-detection)'s requests, which a run with `--platform` doesn't send.
+- `--bail INT`: abort a store if it scrapes no items within N seconds (default: 30; 0 turns it off). Time spent waiting out a server's `Retry-After` doesn't count, so a rate-limited store can take much longer to fail; see [Rate limiting](troubleshooting.md#rate-limiting). Under `--platform auto`, [platform detection](troubleshooting.md#platform-detection) has its own limit of N seconds before scraping starts, not counting the waits robots.txt `Crawl-delay` or `Request-rate` puts between its requests, and scraping then gets the full N, so a slow store can take up to twice as long to give up.
 - `--config, -c FILE`: a YAML config file; see [Configuration](#configuration).
 - `--verbose, -v`: show debug output, logging to both the log file and the terminal.
 - `--quiet, -q`: show only warnings and errors: a run that succeeds prints nothing, with no banner, settings, item counter, summary or file paths. Warnings such as a store that failed or produced no items (with its status and hints), a run with no items (with its hints and log path) or a [robots.txt that couldn't be fetched](troubleshooting.md#robotstxt-that-couldnt-be-fetched) still print. The log file still gets the details.
