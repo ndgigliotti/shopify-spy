@@ -13,6 +13,9 @@ no products on its first page, the product pages that ``/store-products-sitemap.
 lists are read with the ``generic`` platform's reader instead, each item the page's
 Product node with ``platform="wix"`` and ``source="product_page"``.
 
+With ``collections``, ``catalog.categories`` is paged first, and each catalog item
+gains ``categories``, the names of its ``categoryIds``.
+
 No language or currency is chosen, so the site's default is scraped.
 """
 
@@ -76,6 +79,15 @@ query Products($offset: Int, $limit: Int) { catalog {
 )
 
 
+_CATEGORIES_QUERY = " ".join(
+    """
+query Categories($offset: Int, $limit: Int) { catalog {
+  categories(offset: $offset, limit: $limit) { totalCount list { id name } }
+} }
+""".split()
+)
+
+
 class WixError(Exception):
     """The site has no Wix Stores app, or its catalog API answered in a way the
     adapter can't read."""
@@ -111,7 +123,8 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
         site, instance = await _token(ctx, ctx.url)
     except _Failure as failure:
         return await _first_failure(ctx, emit, failure)
-    return await _Pager(ctx, emit, site, instance).run()
+    categories = await _categories(ctx, site, instance) if ctx.collections else None
+    return await _Pager(ctx, emit, site, instance, categories).run()
 
 
 async def _token(ctx: StoreContext, site: str) -> tuple[str, str]:
@@ -243,15 +256,80 @@ def _sitemap_outcome(
     return f"no sitemap answered 2xx{named}"
 
 
+async def _categories(ctx: StoreContext, site: str, instance: str) -> dict[str, str] | None:
+    """Every category's name by id, or None after logging why they couldn't be read:
+    the names are extras, so their failure doesn't fail the store."""
+    api = f"{site}{API_PATH}"
+    names: dict[str, str] = {}
+    offset = 0
+    while True:
+        where = f"{api} categories offset {offset}"
+        try:
+            batch, total = await _category_page(ctx, api, instance, offset)
+        except _Failure as failure:
+            logger.warning("Wix %s: no category names: %s", where, failure.message)
+            return None
+        for category in batch:
+            id_, name = category.get("id"), category.get("name")
+            if isinstance(id_, str) and isinstance(name, str):
+                names[id_] = name
+        offset += PAGE_SIZE
+        # The offset only grows, so a server repeating pages stops at totalCount
+        if not batch or not isinstance(total, int) or offset >= total:
+            return names
+
+
+async def _category_page(
+    ctx: StoreContext, api: str, instance: str, offset: int
+) -> tuple[list[dict[str, Any]], Any]:
+    """One ``catalog.categories`` page's list and ``totalCount``, or raise _Failure."""
+    body = {
+        "query": _CATEGORIES_QUERY,
+        "variables": {"offset": offset, "limit": PAGE_SIZE},
+        "source": "WixStoresWebClient",
+    }
+    try:
+        response = await ctx.session.post(
+            api, json.dumps(body).encode(), headers=_headers(instance), kind=CATALOG
+        )
+    except RequestFailed as exc:
+        raise _Failure(_FAILED, f"request failed: {exc.cause}") from exc
+    if response is None:
+        raise _Failure(_FAILED, "disallowed by robots.txt")
+    if not response.ok or is_challenge(response):
+        raise _Failure(_FAILED, _status(response))
+    data = response.json_or_none()
+    page = _dig(data, "data", "catalog", "categories")
+    if not isinstance(page, dict) or not isinstance(page.get("list"), list):
+        raise _Failure(_FAILED, _first_error(data) or "no categories in the answer")
+    return dicts(page["list"]), page.get("totalCount")
+
+
+def _headers(instance: str) -> dict[str, str]:
+    return {
+        "Authorization": instance,
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+
 class _Pager:
     """One store's walk through ``catalog.products``."""
 
-    def __init__(self, ctx: StoreContext, emit: Emit, site: str, instance: str) -> None:
+    def __init__(
+        self,
+        ctx: StoreContext,
+        emit: Emit,
+        site: str,
+        instance: str,
+        categories: dict[str, str] | None = None,
+    ) -> None:
         self.ctx = ctx
         self.emit = emit
         self.site = site
         self.api = f"{site}{API_PATH}"
         self.instance = instance
+        self.categories = categories  # names by id, with collections
         self.offset = 0
         self.page = 1
         self.refreshed = False  # the token was refreshed since the last good page
@@ -280,7 +358,7 @@ class _Pager:
         the next request. Raises _Failure for a page that gave no products."""
         try:
             response = await self.ctx.session.post(
-                self.api, self._body(), headers=self._headers(), kind=CATALOG
+                self.api, self._body(), headers=_headers(self.instance), kind=CATALOG
             )
         except RequestFailed as exc:
             raise _Failure(_FAILED, f"{self.where}: request failed: {exc.cause}") from exc
@@ -296,13 +374,6 @@ class _Pager:
         variables = {"offset": self.offset, "limit": PAGE_SIZE}
         body = {"query": _QUERY, "variables": variables, "source": "WixStoresWebClient"}
         return json.dumps(body).encode()
-
-    def _headers(self) -> dict[str, str]:
-        return {
-            "Authorization": self.instance,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        }
 
     def _rejected(self, response: Response) -> bool:
         """Whether the answer rejects the token: a 401, or after the first page a 403
@@ -379,7 +450,10 @@ class _Pager:
         self.refreshed = False
         for product in fresh:
             self.seen.add(product.get("id"))
-            await self.emit(_item(product, self.site, self.ctx.images))
+            item = _item(product, self.site, self.ctx.images)
+            if self.categories is not None:
+                item["categories"] = _category_names(product, self.categories)
+            await self.emit(item)
         self.offset += PAGE_SIZE
         self.page += 1
         if not isinstance(total, int) or self.offset >= total:
@@ -394,6 +468,13 @@ def _item(product: dict[str, Any], site: str, images: bool) -> dict[str, Any]:
     product["image_urls"] = image_urls(product) if images else []
     product["source"] = "catalog_api"
     return product
+
+
+def _category_names(product: dict[str, Any], names: dict[str, str]) -> list[str]:
+    ids = product.get("categoryIds")
+    if not isinstance(ids, list):
+        return []
+    return [names[i] for i in ids if isinstance(i, str) and i in names]
 
 
 def _html_url(product: dict[str, Any], site: str) -> str | None:

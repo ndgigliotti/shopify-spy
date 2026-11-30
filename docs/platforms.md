@@ -4,13 +4,13 @@ Each store is read by the adapter for its platform, chosen with `--platform` (`p
 
 | Platform | Reads | Products per request | Variants | Stock | GTIN/MPN | Ratings | Collections |
 |---|---|---|---|---|---|---|---|
-| `auto` | `/products.json`, then the homepage, then the detected platform's adapter | the detected platform's | the detected platform's | the detected platform's | the detected platform's | the detected platform's | Shopify only |
+| `auto` | `/products.json`, then the homepage, then the detected platform's adapter | the detected platform's | the detected platform's | the detected platform's | the detected platform's | the detected platform's | Shopify; category names on Wix |
 | `shopify` | `/products.json`, then the sitemap | 250 | yes | yes | no | no | yes |
 | `woocommerce` | the Store API, then product pages | 100 | yes | yes | product pages only | yes | no |
 | `magento` | storefront GraphQL | 100 | yes | yes | no | no | no |
 | `bigcommerce` | Storefront GraphQL, with the homepage's token | 50 | yes | yes | yes | yes | no |
 | `squarespace` | product pages; `?format=json` with `--ignore-robots` | 1; about 200 with `--ignore-robots` | with `--ignore-robots` | yes | product pages only | product pages only | no |
-| `wix` | the storefront catalog API, with the site's visitor token | 100 | yes | yes | no | no | no |
+| `wix` | the storefront catalog API, with the site's visitor token | 100 | yes | yes | no | no | category names |
 | `generic` | product pages from the sitemaps | 1 | when the page lists them | when the page says | when the page says | when the page says | no |
 
 "Products per request" is the most a page of results holds. The adapters that read product pages make one request per product, so a large catalog takes many requests and, at the default one-second minimum gap per host, a long time; use `--limit` for a sample.
@@ -35,7 +35,7 @@ A store that produced items ends `ok`, or `partial` when part of its catalog was
 
 A store with no platform detected is read as `generic`, at one request per product page, so `--limit` (`max_items_per_store`) or an explicit platform bounds it. A homepage request that robots.txt blocks, or that the store answers with a 403, 429 or 5xx, or never answers, ends the store with its usual [status](troubleshooting.md#store-statuses) rather than a guess (a `/products.json` refusal alone moves detection on to the homepage), and a store that refuses or challenges its homepage while its endpoints confirm nothing needs an explicit `--platform` (see [Platform detection](troubleshooting.md#platform-detection)). The [status file](troubleshooting.md#the-status-file)'s `platform`, `detection` and `detection_seconds` keys (`StoreResult.platform`, `StoreResult.detection` and `StoreResult.detection_seconds`) say which adapter ran, how it was chosen and how long detection took, and each item's `platform` is that adapter's, never `auto`.
 
-- **Shopify-only options:** `--collections` and `--no-products` apply to stores detected as Shopify; a store detected as another platform is scraped for its products, with a warning in the log.
+- **Shopify-only options:** `--no-products` applies to stores detected as Shopify, and `--collections` to stores detected as Shopify or Wix (category names); a store detected as another platform is scraped for its products, with a warning in the log.
 - **No platform hints:** the wrong-platform hints of [Choosing a platform](#choosing-a-platform) aren't given, since detection already chose.
 - **An explicit platform** skips detection and sends the same requests as before `auto` existed.
 
@@ -45,7 +45,7 @@ Shopify stores are read from `/products.json`, 250 products a page, the endpoint
 
 - **Large catalogs:** `/products.json` stops at 25,000 products. Past that, the adapter pages `/collections/all` and the store's collections, largest first, then fetches what's still missing from the sitemap, one product per request (see [Large Shopify catalogs](troubleshooting.md#large-shopify-catalogs)).
 - **Headless stores:** when the store's own domain answers 404, the products come from its `myshopify.com` domain if the homepage names one, else from the sitemap (see [Headless Shopify stores](troubleshooting.md#headless-shopify-stores)).
-- **Collections:** `--collections` adds the store's collections from `/collections.json`, as items of their own (`kind` `collection`). Shopify is the only platform with collections.
+- **Collections:** `--collections` adds the store's collections from `/collections.json`, as items of their own (`kind` `collection`). Shopify is the only platform with collection items; on Wix, `--collections` adds category names to each product.
 - **What you get:** the full product JSON, with every variant's price, `compare_at_price`, `available` and weight. `products.json` has no barcodes, ratings or stock counts.
 - **Partial:** a bulk page that fails or repeats partway sends the adapter to the sitemap, and the store is `partial` if the sitemap can't fill the gap: a child sitemap that can't be read, or a listed product that fails or answers without a product. A collection list cut short makes a `--collections` store partial. A store whose sitemap lists products, none of which can be read, ends `failed`.
 
@@ -89,6 +89,7 @@ Wix Stores sites are read from the storefront catalog API that the site's own st
 
 - **Token:** a site without the Wix Stores app ends `error`; try `generic`. A token that expires partway is fetched again once.
 - **What you get:** each product as the API gives it, with its options and `productItems` (variants with their own SKU, price and stock).
+- **Collections:** `--collections` pages the catalog's categories first and adds `categories` to each product, the names of its `categoryIds`. A category request that fails is logged as a warning, and the products come without `categories`.
 - **Partial:** a page of results that fails after the first, or a token rejected again after a refresh.
 
 ## Generic

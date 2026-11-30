@@ -58,7 +58,7 @@ spy scrape --platform squarespace https://www.example.com --limit 100
 # Any other store, from its product pages' schema.org data (one request per product)
 spy scrape --platform generic https://www.example.com --limit 100
 
-# Several stores of any platforms, with collections (Shopify only) and images
+# Several stores of any platforms, with collections (Shopify collections, Wix category names) and images
 spy scrape https://store1.com https://store2.com --collections --images
 
 # Sample 10 items

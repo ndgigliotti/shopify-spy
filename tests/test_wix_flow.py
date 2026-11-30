@@ -7,11 +7,19 @@ from pathlib import Path
 import pytest
 
 import shopify_spy as spy
-from shopify_spy import _wix
+from shopify_spy import _detect, _wix
 from shopify_spy._config import Platform
 from shopify_spy._fetch import FetchConnectionError, Seq
 from shopify_spy._runner import ADAPTERS
-from shopify_spy._wix import _QUERY, API_PATH, CATALOG, PAGE_SIZE, TOKEN, TOKENS_PATH
+from shopify_spy._wix import (
+    _CATEGORIES_QUERY,
+    _QUERY,
+    API_PATH,
+    CATALOG,
+    PAGE_SIZE,
+    TOKEN,
+    TOKENS_PATH,
+)
 from tests.flow_support import (
     STORE,
     product_page,
@@ -74,13 +82,16 @@ def pages(slugs=SLUGS, page=None):
 class Catalog:
     """The catalog route: answers by the ``offset`` variable, each a spec or a Seq.
 
-    An ``expired`` instance gets ``REJECTED`` whatever the offset.
+    An ``expired`` instance gets ``REJECTED`` whatever the offset. A categories query
+    is answered from ``categories`` by offset, and kept apart in ``category_offsets``.
     """
 
-    def __init__(self, pages, expired=()):
+    def __init__(self, pages, expired=(), categories=None):
         self.pages = pages
         self.expired = set(expired)
-        self.sent = []  # (instance, variables) per request
+        self.categories = categories or {}
+        self.category_offsets = []
+        self.sent = []  # (instance, variables) per products request
         self.bodies = []
         self.served: dict = {}
 
@@ -88,6 +99,9 @@ class Catalog:
         body = json.loads(request.body)
         instance = request.headers.get("Authorization")
         offset = body["variables"]["offset"]
+        if body["query"] == _CATEGORIES_QUERY:
+            self.category_offsets.append(offset)
+            return self.categories[offset]
         self.bodies.append(body)
         self.sent.append((instance, body["variables"]))
         if instance in self.expired:
@@ -115,7 +129,7 @@ def scrape_wix(pages, tokens=None, routes=None, **options):
         ("POST", API): catalog,
         **(routes or {}),
     }
-    items, result, fetcher = scrape(all_routes, platform="wix", **options)
+    items, result, fetcher = scrape(all_routes, **{"platform": "wix", **options})
     return items, result, fetcher, catalog
 
 
@@ -596,3 +610,89 @@ def test_item_limit_sends_one_post():
 )
 def test_is_product_url(url, expected):
     assert _wix.is_product_url(url) is expected
+
+
+def categories(names, start=0, total=None):
+    """A ``catalog.categories`` answer naming ``cat-<i>`` from ``start``."""
+    listed = [{"id": f"cat-{i}", "name": n} for i, n in enumerate(names, start)]
+    total = len(listed) + start if total is None else total
+    return {"data": {"catalog": {"categories": {"totalCount": total, "list": listed}}}}
+
+
+def test_collections_add_category_names():
+    catalog = Catalog(
+        {0: wix_page([wix_product(0, categoryIds=["cat-1", "cat-0", "cat-gone"])], 1)},
+        categories={0: categories(["All Products", "Shirts"])},
+    )
+    items, result, fetcher, _ = scrape_wix(catalog, collections=True)
+    assert catalog.category_offsets == [0]
+    assert items[0]["categories"] == ["Shirts", "All Products"]
+    assert result.stores[0].status == "ok"
+    # Categories first, sent like a products request
+    first = posts(fetcher)[0]
+    assert json.loads(first.body) == {
+        "query": _CATEGORIES_QUERY,
+        "variables": {"offset": 0, "limit": PAGE_SIZE},
+        "source": "WixStoresWebClient",
+    }
+    assert first.headers["Authorization"] == "test-instance-1"
+
+
+def test_categories_are_paged():
+    names = [f"Category {i}" for i in range(PAGE_SIZE)]
+    catalog = Catalog(
+        {0: wix_page([wix_product(0, categoryIds=["cat-100"])], 1)},
+        categories={0: categories(names, 0, 101), 100: categories(["Last"], 100, 101)},
+    )
+    items, _, _, _ = scrape_wix(catalog, collections=True)
+    assert catalog.category_offsets == [0, 100]
+    assert items[0]["categories"] == ["Last"]
+
+
+def test_without_collections_no_categories_are_read():
+    catalog = Catalog({0: wix_page([wix_product(0, categoryIds=["cat-0"])], 1)})
+    items, _, fetcher, _ = scrape_wix(catalog)
+    assert catalog.category_offsets == []
+    assert len(posts(fetcher)) == 1
+    assert "categories" not in items[0]
+
+
+@pytest.mark.parametrize(
+    "answer", [(500, ""), errors("Cannot query field"), (403, ""), {"data": {"catalog": None}}]
+)
+def test_failed_categories_leave_the_products_without_them(answer, caplog):
+    catalog = Catalog({0: page(2)}, categories={0: answer})
+    with caplog.at_level(logging.WARNING, logger="shopify_spy"):
+        items, result, _, _ = scrape_wix(catalog, collections=True)
+    assert len(items) == 2
+    assert all("categories" not in i for i in items)
+    assert result.stores[0].status == "ok"
+    assert "no category names" in caplog.text
+
+
+def _detected_as_wix(monkeypatch):
+    async def detect(ctx):
+        ctx.detection = "detected"
+        return "wix"
+
+    monkeypatch.setattr(_detect, "detect", detect)
+
+
+def test_auto_reads_collections_on_wix_without_a_warning(monkeypatch, caplog):
+    _detected_as_wix(monkeypatch)
+    catalog = Catalog(
+        {0: wix_page([wix_product(0, categoryIds=["cat-0"])], 1)},
+        categories={0: categories(["Shirts"])},
+    )
+    with caplog.at_level(logging.WARNING, logger="shopify_spy"):
+        items, _, _, _ = scrape_wix(catalog, platform="auto", collections=True)
+    assert items[0]["categories"] == ["Shirts"]
+    assert "no effect" not in caplog.text
+
+
+def test_auto_still_warns_about_no_products_on_wix(monkeypatch, caplog):
+    _detected_as_wix(monkeypatch)
+    with caplog.at_level(logging.WARNING, logger="shopify_spy"):
+        items, _, _, _ = scrape_wix({0: page(1)}, platform="auto", products=False)
+    assert len(items) == 1
+    assert "detected as Wix, where products=False has no effect" in caplog.text

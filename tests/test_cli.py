@@ -355,6 +355,16 @@ def test_cli_scrape_warns_shopify_only_flags_bigcommerce(flag, warning):
     assert warning in strip_ansi(result.stderr)
 
 
+def test_cli_scrape_no_warn_wix_collections():
+    result = runner.invoke(app, ["scrape", "--platform", "wix", "--collections"])
+    assert "--collections has no effect" not in strip_ansi(result.stderr)
+
+
+def test_cli_scrape_warns_no_products_wix():
+    result = runner.invoke(app, ["scrape", "--platform", "wix", "--no-products"])
+    assert "--no-products has no effect with Wix (Wix always" in strip_ansi(result.stderr)
+
+
 def test_cli_scrape_no_warn_shopify_collections():
     result = runner.invoke(app, ["scrape", "--collections"])
     assert "--collections has no effect" not in strip_ansi(result.stderr)

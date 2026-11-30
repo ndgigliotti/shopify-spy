@@ -52,7 +52,7 @@ spy scrape --peek https://www.example.com 2>/dev/null | jq '.product.title'
 - `--url-file, -f FILE`: a file of URLs, one per line; lines starting with `#` are comments. The file must be UTF-8 text; one that isn't, or can't be read, is an error (exit status 2).
 - `--platform, -p PLATFORM`: `auto` (the default), `shopify`, `woocommerce`, `magento`, `bigcommerce`, `generic` or `squarespace`. `auto` detects each store's platform before scraping it, so one run can mix platforms. It looks for a `/products.json` products list (Shopify), then the homepage's markers, then the WooCommerce Store API and Magento's GraphQL. A store with no platform detected is read as `generic`, and one whose homepage request is blocked, refused or unanswered keeps that status. See [Auto](platforms.md#auto) and [Platform detection](troubleshooting.md#platform-detection). `shopify`, `woocommerce`, `magento` and `bigcommerce` read the platform's own API. `squarespace` reads a Squarespace store's product pages, one request per product, since its robots.txt disallows the `?format=json` collection data; with `--ignore-robots` it reads that data instead, with every variant and its stock. See [Squarespace stores](troubleshooting.md#squarespace-stores). `generic` is for any other store (Wix, a custom site): it reads the schema.org Product data (JSON-LD or microdata) on each product page a store's sitemaps list. It is a best-effort fallback at one request per product, so it's slow; use `--limit` for a sample, and see [Generic stores](troubleshooting.md#generic-stores). A store that fails because it looks like Shopify, WooCommerce or Magento gets a hint naming that platform, in the end-of-run summary, the [status file](troubleshooting.md#the-status-file) and the library's `StoreResult.hint` (not with `auto`, which already chose).
 - `--products / --no-products`: scrape products (default: yes; Shopify only). With `auto`, it applies to the stores detected as Shopify, and a store detected as another platform is scraped for its products with a warning in the log.
-- `--collections / --no-collections`: scrape collections (default: no; Shopify only, likewise with `auto`).
+- `--collections / --no-collections`: scrape collections (default: no): Shopify collections, as items of their own, or on a Wix store each product's category names (`categories`). Other platforms ignore it, likewise with `auto`.
 - `--images / --no-images`: download product images into `<output>/images/full/` (default: no). Downloads from one host are at least `--image-delay` apart while throttling. See [Images](output.md#images).
 - `--limit, -n INT`: stop each store after N items. The limit is per store, which is useful for sampling or testing.
 
@@ -108,7 +108,7 @@ A config file looks like this, and `spy init` writes one to start from:
 scrape:
   platform: auto  # auto, shopify, woocommerce, magento, bigcommerce, generic, squarespace, wix
   products: true      # Scrape product data (Shopify only)
-  collections: false  # Scrape collection data (Shopify only)
+  collections: false  # Shopify collections, or Wix category names on products
   images: false       # Download product images
   # limit: 100        # Stop each store after N items
   bail: 30            # Abort if no items scraped within N seconds (0 = off)

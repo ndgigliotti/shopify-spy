@@ -493,8 +493,9 @@ _SCRAPE_DOC = """
             the same way; a ``/products.json`` refusal alone only moves detection
             on to the homepage. A store that challenges or refuses its
             homepage and whose endpoints confirm no platform needs an explicit
-            platform. ``products`` and ``collections`` are ignored, with a warning,
-            on a store detected as another platform than Shopify. An explicit
+            platform. ``products`` is ignored, with a warning, on a store detected as
+            another platform than Shopify, and so is ``collections`` unless the
+            store is Shopify or Wix. An explicit
             platform skips detection. When a WooCommerce store's Store
             API is unavailable, its product pages are read instead: partial items
             in the Store API's shape with ``source="product_page"``. Magento
@@ -520,7 +521,9 @@ _SCRAPE_DOC = """
             product). The log says which source was read.
         products: Scrape products (default {products}). Shopify only; WooCommerce,
             Magento, BigCommerce, generic and Squarespace always scrape products.
-        collections: Also scrape collections (default {collections}). Shopify only.
+        collections: Also scrape collections (default {collections}): Shopify
+            collections, as items of their own, or on a Wix store each product's
+            category names (``categories``). Other platforms ignore it.
         images: Download product images into ``images_dir/full/`` (default {images}).
             Requires ``images_dir``. Each item gains ``scraped_images`` records
             whose ``path`` is relative to ``images_dir``.

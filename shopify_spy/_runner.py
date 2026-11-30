@@ -86,12 +86,14 @@ async def _auto(ctx: StoreContext, emit: Emit) -> bool:
         # Detection had its own bail-length limit; the adapter gets the full bail, as in
         # a run pinned to its platform
         ctx.session.restart_bail_clock()
-        if platform != "shopify" and (ctx.collections or not ctx.products):
+        # Wix reads collections=True as category names
+        ignored = ctx.collections and platform not in ("shopify", "wix")
+        if ignored or (platform != "shopify" and not ctx.products):
             logger.warning(
-                "%s was detected as %s, where products=False and collections=True have no "
-                "effect; scraping its products",
+                "%s was detected as %s, where %s no effect; scraping its products",
                 ctx.url,
                 _PLATFORM_NAMES[platform],
+                "products=False and collections=True have" if ignored else "products=False has",
             )
         if platform not in _REUSES_PREFETCHED:
             ctx.drop_prefetched()

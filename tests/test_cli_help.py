@@ -62,7 +62,7 @@ def test_piped_scrape_help_content():
     out = _piped("scrape", "--help").stdout
     assert "shopify-spy[excel]" in out
     assert f"default: {Config().network.concurrent_requests}" in out
-    assert out.count("Shopify only") == 2
+    assert out.count("Shopify only") == 1
     for text in (
         "spy scrape --peek",
         "spy scrape --limit 10",

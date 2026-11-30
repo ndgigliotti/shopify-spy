@@ -306,8 +306,8 @@ def scrape(
         bool | None,
         typer.Option(
             "--collections/--no-collections",
-            help="Scrape collections. Shopify only "
-            f"(default: {_on_off(_DEFAULTS.scrape.collections)}).",
+            help="Scrape collections: Shopify collections, or Wix category names on each "
+            f"product (default: {_on_off(_DEFAULTS.scrape.collections)}).",
             rich_help_panel=SCRAPE_PANEL,
         ),
     ] = None,
@@ -618,7 +618,8 @@ def _warn_shopify_only(config: Config, *, products: bool | None, collections: bo
     if config.scrape.platform in (Platform.shopify, Platform.auto):
         return
     name = _PLATFORM_NAMES[config.scrape.platform.value]
-    if collections is True:
+    # Wix reads --collections as category names
+    if collections is True and config.scrape.platform != Platform.wix:
         err_console.print(
             f"[yellow]Warning: --collections has no effect with {name} "
             "(collections are not supported).[/yellow]"
