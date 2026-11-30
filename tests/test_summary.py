@@ -461,8 +461,98 @@ def test_squarespace_item_types_are_exported():
     assert get_args(hints["platform"]) == ("squarespace",)
     assert get_args(hints["source"]) == ("format_json",)
     generic_hints = spy.GenericProductItem.__annotations__
-    assert get_args(generic_hints["platform"]) == ("generic", "squarespace")
+    assert get_args(generic_hints["platform"]) == ("generic", "squarespace", "prestashop")
     assert get_args(generic_hints["source"]) == ("product_page",)
+
+
+PRESTASHOP_PRODUCT = {
+    "id_product": 21,
+    "name": "Hummingbird T-shirt",
+    "link_rewrite": "hummingbird-t-shirt",
+    "price_amount": 19.12,
+    "regular_price_amount": 23.9,
+    "has_discount": True,
+    "cover": {
+        "bySize": {
+            "small_default": {"url": "https://ps.test/21-small.jpg", "width": 98},
+            "large_default": {"url": "https://ps.test/21-large.jpg", "width": 800},
+        }
+    },
+    "main_variants": [{"id_product_attribute": 7, "name": "White"}],
+    "store": "ps.test",
+    "platform": "prestashop",
+    "html_url": "https://ps.test/en/men/21-hummingbird-t-shirt.html",
+    "image_urls": [],
+    "currency": "EUR",
+    "source": "category_listing",
+}
+
+
+def test_prestashop_listing_product():
+    s = spy.summarize(PRESTASHOP_PRODUCT)
+    assert (s.kind, s.platform, s.id, s.title) == (
+        "product",
+        "prestashop",
+        21,
+        "Hummingbird T-shirt",
+    )
+    # The listing price, not the regular one it is discounted from
+    assert (s.min_price, s.max_price, s.currency) == (Decimal("19.12"), Decimal("19.12"), "EUR")
+    assert (s.html_url, s.store) == (
+        "https://ps.test/en/men/21-hummingbird-t-shirt.html",
+        "ps.test",
+    )
+    # image_urls is empty without --images; the cover's largest size stands in
+    assert s.image_urls == ["https://ps.test/21-large.jpg"]
+
+
+def test_prestashop_product_without_an_id_is_still_prestashop():
+    item = {k: v for k, v in PRESTASHOP_PRODUCT.items() if k != "id_product"}
+    s = spy.summarize(item)
+    assert (s.platform, s.id, s.min_price) == ("prestashop", None, Decimal("19.12"))
+
+
+def test_prestashop_product_page_item_is_a_generic_product():
+    page_item = GENERIC_PRODUCT | {"platform": "prestashop", "source": "product_page"}
+    s = spy.summarize(page_item)
+    assert (s.kind, s.platform, s.id) == ("product", "prestashop", "HAT-1")
+    assert (s.min_price, s.max_price, s.currency) == (Decimal("12.50"), Decimal("20"), "USD")
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [
+        {"price_amount": None},
+        {"price_amount": "abc"},
+        {"price_amount": [1]},
+        {"price_amount": True},
+        {"cover": "cover.jpg", "main_variants": "many"},
+        {"cover": {"bySize": [1], "large": None}},
+        {"name": None, "currency": 5, "image_urls": None},
+    ],
+)
+def test_prestashop_odd_entries_never_raise(odd):
+    s = spy.summarize(PRESTASHOP_PRODUCT | odd)
+    assert s.platform == "prestashop"
+    if "price_amount" in odd:
+        assert (s.min_price, s.max_price) == (None, None)
+
+
+def test_prestashop_summary_dict_is_not_a_prestashop_item():
+    from shopify_spy._flatten import flatten, item_platform
+
+    summary = spy.summarize(PRESTASHOP_PRODUCT).asdict()
+    assert flatten(summary) is None
+    assert item_platform(summary) is None
+
+
+def test_prestashop_item_type_is_exported():
+    from typing import get_args
+
+    assert "PrestaShopProductItem" in spy.__all__
+    hints = spy.PrestaShopProductItem.__annotations__
+    assert get_args(hints["platform"]) == ("prestashop",)
+    assert get_args(hints["source"]) == ("category_listing",)
 
 
 USD, JPY = {"price": "10", "priceCurrency": "USD"}, {"price": "1200", "priceCurrency": "JPY"}

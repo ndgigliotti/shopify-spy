@@ -6,7 +6,8 @@ Magento is flat, with prices in ``price_range``; BigCommerce is a GraphQL node, 
 prices in ``prices``; a generic item is the page's schema.org node, with prices in
 ``offers``; Squarespace is a ``?format=json`` record, with prices in
 ``structuredContent.variants``, or on ``structuredContent`` for a product without
-variants, or a schema.org node); this reads any of them.
+variants, or a schema.org node; PrestaShop is a category listing entry, with its
+price in ``price_amount``, or a schema.org node); this reads any of them.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from typing import Any
 from shopify_spy import _jsonld as jsonld
 from shopify_spy._bigcommerce import image_list
 from shopify_spy._magento import _dig, gallery_urls
+from shopify_spy._prestashop import image_urls as prestashop_images
 from shopify_spy._squarespace import image_urls as squarespace_images
 from shopify_spy._utils import dicts
 
@@ -32,7 +34,9 @@ logger = logging.getLogger("shopify_spy")
 @dataclass(frozen=True)
 class ItemSummary:
     kind: str  # "product" or "collection"
-    platform: str  # "shopify", "woocommerce", "magento", "bigcommerce", "generic" or "squarespace"
+    # "shopify", "woocommerce", "magento", "bigcommerce", "generic", "squarespace" or
+    # "prestashop"
+    platform: str
     id: Any
     title: str | None
     min_price: Decimal | None
@@ -115,9 +119,16 @@ def is_bigcommerce(item: dict[str, Any]) -> bool:
 
 def is_generic(item: dict[str, Any]) -> bool:
     """Whether ``item`` is a scraped schema.org product, from the ``generic`` platform or
-    a Squarespace product page (``summarize().asdict()`` has a ``platform`` but no
-    ``@type``)."""
-    return item.get("platform") in ("generic", "squarespace") and "@type" in item
+    a Squarespace or PrestaShop product page (``summarize().asdict()`` has a
+    ``platform`` but no ``@type``)."""
+    return item.get("platform") in ("generic", "squarespace", "prestashop") and "@type" in item
+
+
+def is_prestashop(item: dict[str, Any]) -> bool:
+    """Whether ``item`` is a scraped PrestaShop category listing entry
+    (``summarize().asdict()`` has a ``platform`` but no ``source``). It keys on
+    ``source``, not ``id_product``, so an entry without one never reads as WooCommerce."""
+    return item.get("platform") == "prestashop" and item.get("source") == "category_listing"
 
 
 def is_squarespace(item: dict[str, Any]) -> bool:
@@ -127,8 +138,8 @@ def is_squarespace(item: dict[str, Any]) -> bool:
 
 
 def summarize(item: dict[str, Any]) -> ItemSummary:
-    """Summarize a Shopify, WooCommerce, Magento, BigCommerce, generic or Squarespace
-    item from ``scrape()``."""
+    """Summarize a Shopify, WooCommerce, Magento, BigCommerce, generic, Squarespace or
+    PrestaShop item from ``scrape()``."""
     if isinstance(item.get("product"), dict) or isinstance(item.get("collection"), dict):
         return _shopify(item)
     if is_magento(item):
@@ -137,6 +148,8 @@ def summarize(item: dict[str, Any]) -> ItemSummary:
         return _bigcommerce(item)
     if is_squarespace(item):
         return _squarespace(item)
+    if is_prestashop(item):
+        return _prestashop(item)
     if is_generic(item):
         return _generic(item)
     return _woocommerce(item)
@@ -340,6 +353,25 @@ def _squarespace(item: dict[str, Any]) -> ItemSummary:
         min_price=low,
         max_price=high,
         currency=next((c for v in variants if (c := squarespace_price(v)[2])), None),
+        html_url=item.get("html_url"),
+        store=item.get("store"),
+        image_urls=[u for u in urls if isinstance(u, str)],
+    )
+
+
+def _prestashop(item: dict[str, Any]) -> ItemSummary:
+    # A listing entry has one price; its variants carry none of their own
+    price = _decimal(item.get("price_amount"))
+    title, currency = item.get("name"), item.get("currency")
+    urls = item.get("image_urls") or prestashop_images(item)
+    return ItemSummary(
+        kind="product",
+        platform="prestashop",
+        id=item.get("id_product"),
+        title=title if isinstance(title, str) else None,
+        min_price=price,
+        max_price=price,
+        currency=currency if isinstance(currency, str) else None,
         html_url=item.get("html_url"),
         store=item.get("store"),
         image_urls=[u for u in urls if isinstance(u, str)],
