@@ -464,8 +464,10 @@ def write_status(
     Per-URL ``status`` strings are the CLI's labels; ``code`` is the StoreStatus.
     ``output_error`` says why the data file couldn't be written (None when it was), and
     ``items_written`` how many items the data file holds; it falls short of
-    ``items_scraped`` when a write failed. ``products_from`` names the host a store's
-    products came from when its own /products.json was a 404 (None otherwise), and
+    ``items_scraped`` when a write failed. ``products_from`` names the host a Shopify
+    store's products came from when its own /products.json was a 404, or is
+    "product pages" for a PrestaShop store read from its product pages rather than
+    its category listings (None otherwise), and
     ``identity_changes`` how often the store switched browser profile after a refusal.
     ``hint`` is ``StoreResult.hint`` (None when there is none). ``platform`` is the
     adapter that ran (``"auto"`` when detection reached no verdict) and ``detection``

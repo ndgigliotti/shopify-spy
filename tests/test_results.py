@@ -1,5 +1,6 @@
 """Diagnosis edge cases that are awkward to reach through a real scrape."""
 
+import dataclasses
 from collections import Counter
 
 import pytest
@@ -78,6 +79,13 @@ def test_products_from_hint_names_the_host():
     assert result.hint == (
         "products came from acme.myshopify.com; the store's own /products.json was not found"
     )
+
+
+def test_prestashop_products_from_hint_names_the_product_pages():
+    result = dataclasses.replace(
+        _result(StoreStatus.ok, False, products_from="product pages"), platform="prestashop"
+    )
+    assert result.hint == "products came from product pages, not the category listings"
 
 
 def _auto_result(status, items=0, detection="not_detected", **kwargs):
