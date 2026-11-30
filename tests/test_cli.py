@@ -10,6 +10,7 @@ import csv
 import dataclasses
 import io
 import json
+import os
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -571,6 +572,22 @@ def test_bad_proxy_file_is_a_one_line_error(cli, tmp_path, content, message):
     assert message in err
     assert "Invalid config file" not in err
     assert "Traceback" not in err
+    _no_credentials(run)
+    assert not run.requests
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads files regardless of mode")
+def test_unreadable_proxy_file_is_a_one_line_error(cli, tmp_path):
+    path = _proxy_file(tmp_path, f"gw:1:{USER}:{PASSWORD}")
+    path.chmod(0)
+    try:
+        run = cli(shop("shop.test", 1), "--proxy-file", str(path), "shop.test")
+    finally:
+        path.chmod(0o600)
+    assert run.exit_code == 1
+    assert " ".join(run.stderr.split()) == (
+        f"Error: can't read the proxy file {path}: Permission denied"
+    )
     _no_credentials(run)
     assert not run.requests
 

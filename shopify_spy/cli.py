@@ -484,6 +484,8 @@ def scrape(
             "Overrides HTTPS_PROXY/HTTP_PROXY; can't be combined with --proxy.",
             exists=True,
             dir_okay=False,
+            # Exit 1 like network.proxy_file: read_proxy_file reports it without credentials.
+            readable=False,
             rich_help_panel=NETWORK_PANEL,
         ),
     ] = None,
