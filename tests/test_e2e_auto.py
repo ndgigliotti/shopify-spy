@@ -10,6 +10,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 
 import pytest
@@ -219,3 +220,55 @@ def test_auto_csv_writes_unified_rows(tmp_path, stores):
     assert {r["html_url"] for r in rows if _store_of(r["store"], stores) == "shopify"} == {
         f"{stores['shopify']}/products/p{i}" for i in range(2)
     }
+
+
+HANG_BAIL = 2
+
+
+class _WooHang(http.server.BaseHTTPRequestHandler):
+    """A WooCommerce homepage, a 404 for robots.txt and /products.json, and no answer to
+    anything else, so the Store API scrape that detection picks finds nothing."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):  # noqa: N802
+        path = urllib.parse.urlsplit(self.path).path
+        if path == "/":
+            body = b'<html><body class="home woocommerce"></body></html>'
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+        elif path in ("/robots.txt", "/products.json"):
+            body = b""
+            self.send_response(404)
+        else:
+            time.sleep(HANG_BAIL * 4)
+            return
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def test_timed_out_auto_store_has_detection_and_its_hint(tmp_path):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), _WooHang)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        result, status = _scrape(tmp_path, [url], "--bail", str(HANG_BAIL), "--no-throttle")
+    finally:
+        server.shutdown()
+    [entry] = status["urls"]
+    assert (entry["status"], entry["platform"], entry["detection"], entry["finish_reason"]) == (
+        "timed out",
+        "woocommerce",
+        "detected",
+        "bail",
+    ), result.stderr
+    seconds = entry["detection_seconds"]
+    assert isinstance(seconds, float)
+    assert 0 <= seconds < HANG_BAIL
+    assert entry["hint"] == (
+        f"platform detection chose WooCommerce in {seconds:.1f}s, then scraping found no "
+        "item within bail; raise bail, or name the store's platform to skip detection"
+    )
