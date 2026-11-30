@@ -1196,6 +1196,23 @@ async def test_crawl_delay_applied_to_each_slot_that_reaches_the_origin(caplog):
     assert len([r for r in caplog.records if "robots.txt delay" in r.getMessage()]) == 1
 
 
+@pytest.mark.parametrize(
+    "robots", [crawl_delay_robots(5), (200, "User-agent: *\nRequest-rate: 1/5\n")]
+)
+async def test_crawl_delay_not_applied_when_robots_ignored(robots, caplog):
+    caplog.set_level("INFO", logger="shopify_spy")
+    shop = "https://a.myshopify.com"
+    session, fetcher = make_session({f"{shop}/robots.txt": robots}, robots=False)
+    registry = session.registry
+    async with asyncio.timeout(2):
+        await registry.robots(f"{shop}/p", session)
+        await registry.robots(f"{shop}/q", session, MYSHOPIFY)
+    assert registry.slot(shop).crawl_delay == 0.0
+    assert registry.slot(shop, MYSHOPIFY.slot).crawl_delay == 0.0
+    assert fetcher.count(f"{shop}/robots.txt") == 1
+    assert [r for r in caplog.records if "robots.txt delay" in r.getMessage()] == []
+
+
 async def test_crawl_delay_spaces_requests_with_throttle_off():
     session, _ = make_session(
         {

@@ -224,7 +224,9 @@ class HostRegistry:
 
         The fetch takes the slot and rotation of the ``kind`` that asked. Its
         Crawl-delay goes to the slot of every kind that asks, since an origin can be
-        reached through both its own slot and a shared one.
+        reached through both its own slot and a shared one. With robots.txt ignored,
+        the rules are still returned (the generic adapter reads their ``Sitemap:``
+        lines) but their Crawl-delay or Request-rate isn't applied.
         """
         key = origin(url)
         robots_kind = dataclasses.replace(
@@ -238,13 +240,14 @@ class HostRegistry:
             rules = await _fetch_robots(key, session, robots_kind)
             # Once per origin; the generic adapter reads robots.txt for its sitemaps
             # even when its rules are ignored
-            if rules.unreachable and self.respect_robots_txt:
-                logger.warning(
-                    "robots.txt for %s couldn't be fetched (%s); its rules weren't applied",
-                    key,
-                    rules.unreachable,
-                )
-            self._note_crawl_delay(key, rules, session.robots_agents)
+            if self.respect_robots_txt:
+                if rules.unreachable:
+                    logger.warning(
+                        "robots.txt for %s couldn't be fetched (%s); its rules weren't applied",
+                        key,
+                        rules.unreachable,
+                    )
+                self._note_crawl_delay(key, rules, session.robots_agents)
             return rules
 
         rules = await self._robots.get(key, fetch)
