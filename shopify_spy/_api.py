@@ -600,6 +600,31 @@ _SCRAPE_DOC = """
             around a store's rate limits. Ignored with a custom ``fetcher_factory``.
             Through a proxy, only literal IPs and localhost names are checked
             against the refusal of non-public addresses.
+        proxies: A list of proxies to spread the stores over (default None: off),
+            one per item in any of these forms: "scheme://user:pass@host:port"
+            (http, https, socks5, socks5h), "user:pass@host:port", "host:port" or
+            "host:port:user:pass" (the last three get http://). Blank items and
+            items starting with "#" are skipped, and one trailing ";" is dropped,
+            so ``Path(f).read_text().splitlines()`` reads a provider's export. Each
+            store keeps one proxy for its run, assigned round-robin by its place
+            in ``urls``. A ``{{session}}`` in an item's username or password is
+            replaced with a random id per store, so one gateway gives each store
+            its own address. A 403, 429 or challenge page moves the store to the
+            next proxy, or to a fresh ``{{session}}`` id, before ``rotate``
+            tries another profile. A proxy that refuses its credentials (407) or
+            can't be reached is benched for the rest of the run, as is one whose
+            requests time out (or a store bails on) for two stores, and its
+            stores move on; once every proxy is benched, stores end
+            ``no_response`` with the proxy hint. ``StoreResult.proxy`` is the
+            last proxy's ``scheme://host:port``, ``proxy_line`` its 1-based
+            place in the list (the number errors and logs give) and
+            ``proxy_changes`` the store's switches. Credentials and session ids
+            are never logged or put in errors. It replaces HTTPS_PROXY,
+            HTTP_PROXY, ALL_PROXY and NO_PROXY, and can't be combined with
+            ``proxy``. It gives stores other addresses, never a faster pace:
+            throttling, Crawl-delay, Request-rate, robots.txt and concurrency
+            stay per store host. A custom ``fetcher_factory`` gets each choice
+            in ``Request.proxy``.
         impersonate: The browser profile a store's requests start with. By default
             (None), requests go through curl_cffi with a current browser's TLS and
             HTTP/2 settings and headers, starting as "{default_profile}"; a switch
@@ -620,7 +645,12 @@ _SCRAPE_DOC = """
             it refused. Challenge pages (Cloudflare's ``cf-mitigated: challenge``),
             401s and ``*.myshopify.com`` refusals never switch, and a challenge page
             isn't retried. Each switch is logged at INFO and counted in
-            ``StoreResult.identity_changes``. False keeps one identity per store.
+            ``StoreResult.identity_changes``. With ``proxies``, a refusal first
+            moves the store to the next proxy (or ``{{session}}`` id), counted in
+            ``StoreResult.proxy_changes``, and a challenge page on a page or API
+            request does that too and is retried; once the switched-to proxy is
+            refused too, the next refusal switches the profile. False keeps one
+            identity, proxy and session per store (a benched proxy is still left).
         max_concurrent_stores: Stores scraped at once (default {max_concurrent_stores};
             None = no limit).
         throttle, throttle_start_delay, throttle_max_delay, throttle_min_delay,

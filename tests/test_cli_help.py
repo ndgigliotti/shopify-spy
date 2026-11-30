@@ -74,7 +74,9 @@ def test_piped_scrape_help_content():
         "--impersonate with --user-agent",
         "switches the store to the next of chrome, safari, firefox (default: chrome)",
         "Fixed User-Agent header, never swapped; turns impersonation off",
-        "--no-rotate keeps one identity for the whole run (default: on)",
+        "--no-rotate keeps one identity and proxy for the whole run (default: on)",
+        "with --proxy-file, a refusal first moves the store to the next proxy",
+        "{session} in a line gets a per-store id",
         "squarespace reads a Squarespace store's product pages",
         "generic is for any other store (Wix, custom sites)",
         "one request per product, so it's slow",
@@ -156,6 +158,15 @@ def test_scrape_doc_defaults_come_from_scrape_options():
     assert f"(default {fields['max_concurrent_stores'].default};" in doc
     assert f"(default {fields['images'].default})" in doc
     assert "images_dir: Directory for downloaded images" in doc
+
+
+def test_scrape_doc_covers_proxy_lists():
+    doc = " ".join(inspect.getdoc(spy.scrape).split())
+    assert "proxies: A list of proxies" in doc
+    assert "{session}" in doc
+    for name in ("StoreResult.proxy", "proxy_line", "proxy_changes"):
+        assert name in doc, name
+    assert "never a faster pace" in doc
 
 
 def test_no_throttle_help_says_crawl_delay_still_applies():
