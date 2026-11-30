@@ -529,9 +529,11 @@ _SCRAPE_DOC = """
         bail: Give up on a store that yields no item within this many seconds
             (default {bail}; None or 0 disables). Waits a server asks for with
             Retry-After don't count, for each request, so a rate-limited store can
-            take minutes or hours to fail. A Retry-After longer than 60s isn't
-            waited out or retried: it pauses that host for the whole Retry-After
-            (not excused from bail) and the request ends as if its retries ran out.
+            take minutes or hours to fail, and neither do the waits robots.txt
+            Crawl-delay or Request-rate puts between "auto"'s detection requests.
+            A Retry-After longer than 60s isn't waited out or retried: it pauses
+            that host for the whole Retry-After (not excused from bail) and the
+            request ends as if its retries ran out.
         concurrent_requests: Max concurrent requests per host across the run
             (default {concurrent_requests}).
         request_timeout: Seconds allowed for one request, not the whole run

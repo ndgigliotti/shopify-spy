@@ -77,6 +77,9 @@ class RequestKind:
     success: bool = True  # a 2xx counts toward StoreStats.successes
     # A slot shared by every URL of this kind, instead of one per origin
     slot: str | None = None
+    # Waits robots.txt Crawl-delay or Request-rate imposes don't count toward --bail:
+    # detection's requests, which a run pinned to the platform doesn't send
+    crawl_delay_excused: bool = False
     # Spaced by the throttle's image_delay instead of min_delay
     image: bool = False
     # The statuses that may switch the profile, narrowing the retry policy's (None
@@ -109,11 +112,19 @@ MYSHOPIFY = RequestKind("myshopify", counted=False, rotate=False, slot="*.myshop
 # can request the URLs again. The /products.json probe switches profile on a 429
 # (#62) but not a 403, which a WAF path rule on a non-Shopify store may send and which
 # would use up the store's one switch
-DETECT_PRODUCTS = RequestKind("detect", dedupe=False, success=False, rotate_on=frozenset({429}))
-DETECT_HOMEPAGE = RequestKind("detect", dedupe=False, success=False)
+DETECT_PRODUCTS = RequestKind(
+    "detect",
+    dedupe=False,
+    success=False,
+    rotate_on=frozenset({429}),
+    crawl_delay_excused=True,
+)
+DETECT_HOMEPAGE = RequestKind("detect", dedupe=False, success=False, crawl_delay_excused=True)
 # Optional endpoint checks, like PROBE, that never switch the profile before the
 # chosen adapter starts
-DETECT_PROBE = RequestKind("detect-probe", counted=False, dedupe=False, rotate=False)
+DETECT_PROBE = RequestKind(
+    "detect-probe", counted=False, dedupe=False, rotate=False, crawl_delay_excused=True
+)
 
 
 class RequestFailed(Exception):
@@ -213,7 +224,12 @@ class HostRegistry:
         reached through both its own slot and a shared one.
         """
         key = origin(url)
-        robots_kind = dataclasses.replace(ROBOTS, rotate=kind.rotate, slot=kind.slot)
+        robots_kind = dataclasses.replace(
+            ROBOTS,
+            rotate=kind.rotate,
+            slot=kind.slot,
+            crawl_delay_excused=kind.crawl_delay_excused,
+        )
 
         async def fetch() -> RobotsRules:
             rules = await _fetch_robots(key, session, robots_kind)
@@ -567,6 +583,17 @@ class StoreSession:
         self._excused_ends.append(end)
         return end
 
+    def _excuse_crawl_delay(self, seconds: float) -> Callable[[], None]:
+        """Excuse a robots.txt delay's wait from --bail; return what takes back its
+        unspent part if the wait is cut short."""
+        end = self._excuse_from_bail(seconds)
+
+        def undo() -> None:
+            if end is not None:
+                self._unexcuse_from_bail(end)
+
+        return undo
+
     def _unexcuse_from_bail(self, end: float) -> None:
         """Take back the unspent part of an excused wait that was cut short (say, by
         the WooCommerce variation budget), unless another wait still covers it."""
@@ -722,7 +749,10 @@ class StoreSession:
                 response: Response | None = None
                 error: FetchError | None = None
                 async with self._store_slots, slot.semaphore:
-                    sent_at = await slot.wait_turn(kind.image)
+                    sent_at = await slot.wait_turn(
+                        kind.image,
+                        excuse=self._excuse_crawl_delay if kind.crawl_delay_excused else None,
+                    )
                     self.stats.requests += 1
                     sent = self.identity.current
                     try:

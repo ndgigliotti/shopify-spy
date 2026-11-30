@@ -1171,6 +1171,38 @@ async def test_crawl_delay_spaces_requests_with_throttle_off():
     assert loop.time() - t1 >= 0.29
 
 
+def crawl_delay_session():
+    return make_session(
+        {
+            f"{STORE}/robots.txt": crawl_delay_robots(0.3),
+            f"{STORE}/a": (200, "ok"),
+            f"{STORE}/b": (200, "ok"),
+        }
+    )
+
+
+@pytest.mark.parametrize(("kind", "excused"), [(DETECT_PRODUCTS, True), (STORE_KIND, False)])
+async def test_crawl_delay_wait_excused_from_bail_only_for_detection(kind, excused):
+    session, _ = crawl_delay_session()
+    await get(session, f"{STORE}/a", kind=kind)
+    deadline = session.bail_deadline = now() + 10
+    await get(session, f"{STORE}/b", kind=kind)
+    moved = session.bail_deadline - deadline
+    assert 0.25 < moved <= 0.3 if excused else moved == 0
+
+
+async def test_cut_short_crawl_delay_wait_gives_back_its_unspent_excusal():
+    session, _ = crawl_delay_session()
+    await get(session, f"{STORE}/a")
+    deadline = session.bail_deadline = now() + 10
+    task = asyncio.ensure_future(session.get(f"{STORE}/b", kind=DETECT_PRODUCTS))
+    await asyncio.sleep(0.1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert 0.05 < session.bail_deadline - deadline < 0.2
+
+
 async def test_crawl_delay_capped_at_max_delay(caplog):
     caplog.set_level("INFO", logger="shopify_spy")
     registry = HostRegistry(

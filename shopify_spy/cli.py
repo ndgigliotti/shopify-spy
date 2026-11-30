@@ -494,7 +494,8 @@ def scrape(
             "--bail",
             help=(
                 "Abort a store with no items within N seconds, not counting Retry-After "
-                "waits, so a rate-limited store can take minutes "
+                "waits or detection's robots.txt delays, so a rate-limited store can "
+                "take minutes "
                 f"(default: {_DEFAULTS.scrape.bail}; 0 = off)."
             ),
             rich_help_panel=RUN_PANEL,
@@ -1315,7 +1316,7 @@ _STATUS_HINTS: dict[StoreStatus, Callable[[list[StoreResult], Config], str]] = {
     ),
     StoreStatus.timed_out: lambda stores, config: (
         f"Timed out after {config.scrape.bail}s with no items "
-        "(not counting Retry-After waits). "
+        "(not counting Retry-After waits or detection's robots.txt delays). "
         "Use [bold]--bail 0[/bold] to disable."
     ),
     StoreStatus.tls_error: lambda stores, _: (

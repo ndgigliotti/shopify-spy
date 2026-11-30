@@ -14,7 +14,9 @@
   when the markers are missing or conflict. Every detection request obeys
   robots.txt, retries and the throttle. A homepage request that is blocked,
   refused, rate limited or unanswered gives the store its usual status (a
-  `/products.json` refusal alone moves on to the homepage)
+  `/products.json` refusal alone moves on to the homepage). The waits robots.txt
+  `Crawl-delay` or `Request-rate` puts between detection's requests don't count
+  against `--bail`
   ([Auto](docs/platforms.md#auto), [#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
 - `StoreResult.detection`: `"detected"`, `"not_detected"` (read as generic),
   `"failed"` (no verdict; the status says why) or `None` when the platform was

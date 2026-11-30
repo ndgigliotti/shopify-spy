@@ -741,6 +741,45 @@ def test_homepage_retry_after_excused_from_bail_isnt_cut_by_the_half_bail_cap():
     assert_parity(detected, pinned, "bigcommerce")
 
 
+def katieloxton(delay):
+    """A Magento (Hyvä) store with no homepage markers whose robots.txt asks for a
+    Crawl-delay: detection's four requests wait it out before the adapter's first."""
+    return {
+        ROBOTS: (200, f"User-agent: *\nCrawl-delay: {delay}\n"),
+        HOME: html("<body></body>"),
+        STORE_CONFIG: {"data": {"storeConfig": {"store_name": "Default"}}},
+        magento_url(1): mg_page(2),
+    }
+
+
+@pytest.mark.parametrize("rule", ["Crawl-delay: 0.25", "Request-rate: 4/1"])
+def test_crawl_delay_waits_during_detection_are_excused_from_bail(rule):
+    def routes():
+        store = katieloxton(0.25)
+        store[ROBOTS] = (200, f"User-agent: *\n{rule}\n")
+        return store
+
+    # Pinned, the first item comes one delay in; detected, after four more
+    detected, pinned = both(routes, "magento", bail=0.6)
+    assert store_of(pinned).status == "ok"
+    assert_parity(detected, pinned, "magento")
+    assert requested(detected[2]) == [
+        bulk_url(1),
+        HOME,
+        STORE_API_PROBE,
+        STORE_CONFIG,
+        magento_url(1),
+    ]
+
+
+def test_crawl_delay_excusal_ends_with_detection():
+    # The adapter's own waits count: a second page past the bail isn't reached first
+    routes = {**katieloxton(0.25), magento_url(1): hang()}
+    _, result, _ = auto(routes, bail=0.6)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status) == ("magento", "detected", "timed_out")
+
+
 def test_everything_hanging_after_a_404_times_out():
     routes = {HOME: hang(), STORE_API_PROBE: hang(), STORE_CONFIG: hang(), SITEMAP: hang()}
     _, result, _ = auto(routes, bail=0.6)
