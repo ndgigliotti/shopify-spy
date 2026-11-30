@@ -210,6 +210,10 @@ def test_magento_static_path_marker_stays_off_other_platforms(platform):
     assert _detect.markers(OTHER_ASSET_PATHS[platform]) == [platform]
 
 
+def test_magento_static_path_marker_needs_a_locale():
+    assert _detect.markers('<script src="/static/frontend/dist/js/main.js">') == []
+
+
 def test_bigcommerce_reuses_the_detection_homepage():
     def routes():
         return {HOME: bc_homepage(TOKEN), ("POST", bigcommerce_api()): GraphQL({None: bc_page(2)})}

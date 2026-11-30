@@ -56,8 +56,9 @@ MARKERS: dict[str, tuple[re.Pattern[str], ...]] = {
         re.compile(r"/mage/"),
         re.compile(r"\bdata-mage-init\b"),
         # The static-asset path Luma and Hyvä themes share (Hyvä has none of the
-        # others); the version segment is missing with static signing off
-        re.compile(r"/static/(?:version\d+/)?frontend/[\w-]+/[\w-]+/"),
+        # others): Vendor/theme/locale, the version segment missing with static signing
+        # off. The locale (en_US, zh_Hans_CN) keeps out other sites' frontend/ folders
+        re.compile(r"/static/(?:version\d+/)?frontend/[\w-]+/[\w-]+/[a-z]{2,3}(?:_[A-Za-z]+)+/"),
     ),
     # Stencil themes and Catalyst (headless) storefronts both carry the platform meta;
     # not the adapter's _STENCIL, which tells the two apart for its no-token error
