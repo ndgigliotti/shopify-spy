@@ -1292,6 +1292,18 @@ def _rate_limited_hint(stores: list[StoreResult]) -> str:
     )
 
 
+def _timed_out_hint(config: Config) -> str:
+    bail = config.scrape.bail
+    if config.scrape.platform == Platform.auto:
+        waits = f"waits; detection and scraping get {bail}s each"
+    else:
+        waits = "waits"
+    return (
+        f"Timed out after {bail}s with no items (not counting Retry-After {waits}). "
+        "Use [bold]--bail 0[/bold] to disable."
+    )
+
+
 # The zero-item status hints, in the order the summary lists them, from the stores that share them
 _STATUS_HINTS: dict[StoreStatus, Callable[[list[StoreResult], Config], str]] = {
     StoreStatus.error: lambda stores, _: (
@@ -1314,15 +1326,7 @@ _STATUS_HINTS: dict[StoreStatus, Callable[[list[StoreResult], Config], str]] = {
         f"Received {_responses(stores, StoreStatus.unavailable, range(500, 600))} HTTP 5xx "
         "(server error) response(s). The store may be down or under maintenance; retry later."
     ),
-    StoreStatus.timed_out: lambda stores, config: (
-        f"Timed out after {config.scrape.bail}s with no items (not counting Retry-After "
-        + (
-            f"waits; detection and scraping get {config.scrape.bail}s each). "
-            if config.scrape.platform == Platform.auto
-            else "waits). "
-        )
-        + "Use [bold]--bail 0[/bold] to disable."
-    ),
+    StoreStatus.timed_out: lambda _, config: _timed_out_hint(config),
     StoreStatus.tls_error: lambda stores, _: (
         "TLS certificate verification failed. "
         "Retry with [bold]--insecure[/bold] to skip verification, or behind a "
