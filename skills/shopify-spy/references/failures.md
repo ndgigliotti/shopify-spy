@@ -1,0 +1,61 @@
+# Failures
+
+Every store ends with a status. A run that produced items can still have
+failed stores, so check each one:
+
+- **CLI:** the status file's `.urls[]` entries (`code`, `hint`,
+  `suggested_platform`, `detection`), and the end-of-run summary, which prints
+  each failed store's status and hint. Details are in the log file
+  (`Log: ...`, or the status file's `log_file`).
+- **Library:** `run.result.failed`, each a `StoreResult` with `status`, `hint`,
+  `suggested_platform`, `detection`, `detection_note` and `errors` (the
+  messages the log file has).
+
+Read the hint first: it is specific to the store and usually names the fix.
+
+## What to do
+
+| `code` | What to do |
+|---|---|
+| `ok` | Nothing; items were scraped. |
+| `partial` | Items were kept, but part of the catalog couldn't be read. Use them, tell the user the catalog may be incomplete, and say why if the log says. A later run may get the rest. |
+| `empty` | The store answered but listed no products. Check the URL is the store itself, not a page on another site. |
+| `timed_out` | No item within `--bail` seconds (30 by default). For a slow or large store, retry with a larger `--bail` (`bail=` in the library), or name the platform to skip detection. |
+| `forbidden` | The store refused (403), also after one retry as another browser profile, or answered with a bot challenge. Report it; don't try to get around it. |
+| `not_found` | 404s only. Check the URL, then the platform: a store read with the wrong platform usually ends here. Follow the hint or `suggested_platform`. |
+| `robots_blocked` | robots.txt disallows what the scrape needs. Stop and tell the user. `--ignore-robots` (`respect_robots_txt=False`) reads it anyway, but only the user can decide that; ask first. |
+| `rate_limited` | 429s. Retry later, once, not in a loop; with throttling on and, if it repeats, a higher `--min-delay`. Never lower the delay or turn throttling off. |
+| `unavailable` | 5xx errors, often an outage. Retry later, once. |
+| `tls_error` | The certificate failed verification. Behind a company proxy, the user can point `SSL_CERT_FILE` at its CA. `--insecure` (`verify_tls=False`) turns checking off; ask the user first. |
+| `no_response` | DNS, connection or proxy failure. Check the URL resolves. If a proxy is in use, the hint says to check it; the user fixes the proxy variable, never you. |
+| `error` | Read `errors` or the log file. Common: a Magento or BigCommerce GraphQL answer without products, a BigCommerce theme without a Storefront API token (try `generic`), or a generic store without schema.org Product data, which can't be read. |
+| `stopped` | Interrupted or closed early before any item. Run it again if that wasn't intended. |
+| `invalid_url` | The status file skipped a malformed line in `--url-file`. Fix the line. |
+
+## Platform problems
+
+- **A wrong-platform hint** (`looks like WooCommerce; use the woocommerce
+  platform`, or a `suggested_platform`): run that store again with that
+  `--platform`.
+- **`detection` is `failed`:** detection reached no verdict, and the status
+  says why (often `forbidden` or `timed_out`). If you or the user know the
+  platform, name it; `detection_note` says what detection saw.
+- **`detection` is `not_detected`:** the store was read as `generic`, one
+  request per product page. If it runs on a platform with its own adapter,
+  name it; it reads far more in far fewer requests.
+- **Generic or Squarespace store failed with no Product data:** the pages are
+  built in the browser or have no schema.org data. There is no other route;
+  say so rather than reaching for another tool.
+- **Magento `robots_blocked`:** many Magento stores disallow URLs with query
+  strings, which covers the GraphQL query. The hint says so. Same rule: ask the
+  user before `--ignore-robots`.
+
+## Usage errors
+
+A wrong flag, a value out of range or a malformed URL argument stops the CLI
+before anything is scraped, with the reason on one line. Read the message and
+`spy scrape --help`, fix the command, and run it again. Exit codes are listed
+under
+[Exit status](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/troubleshooting.md#exit-status).
+
+More: [Troubleshooting](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/troubleshooting.md#store-statuses).
