@@ -10,7 +10,7 @@ import http.server
 import json
 import os
 import re
-import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -143,45 +143,29 @@ def proxies():
         server.shutdown()
 
 
+class _Stalled(socketserver.StreamRequestHandler):
+    """Reads a request's first line, then holds the connection without answering."""
+
+    requests: list
+    stop: threading.Event
+
+    def handle(self):
+        self.requests.append(self.rfile.readline().decode().strip())
+        self.stop.wait()
+
+
 @pytest.fixture
 def stalled_proxy():
     """A proxy that accepts connections and reads requests but never answers; returns
     (port, request lines)."""
-    listener = socket.create_server(("127.0.0.1", 0))
-    listener.settimeout(0.2)
-    requests: list[str] = []
-    held: list[socket.socket] = []
-    stop = threading.Event()
-
-    def read(conn):
-        data = b""
-        while b"\r\n" not in data:
-            try:
-                chunk = conn.recv(4096)
-            except OSError:
-                return
-            if not chunk:
-                return
-            data += chunk
-        requests.append(data.split(b"\r\n", 1)[0].decode())
-
-    def serve():
-        while not stop.is_set():
-            try:
-                conn, _ = listener.accept()
-            except TimeoutError:
-                continue
-            except OSError:
-                return
-            held.append(conn)
-            threading.Thread(target=read, args=(conn,), daemon=True).start()
-
-    threading.Thread(target=serve, daemon=True).start()
-    yield listener.getsockname()[1], requests
-    stop.set()
-    listener.close()
-    for conn in held:
-        conn.close()
+    handler = type("Stalled", (_Stalled,), {"requests": [], "stop": threading.Event()})
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1], handler.requests
+    handler.stop.set()
+    server.shutdown()
+    server.server_close()
 
 
 def _proxy_line(port, user=None):
