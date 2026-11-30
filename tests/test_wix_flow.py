@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 import shopify_spy as spy
-from shopify_spy import _detect, _wix
+from shopify_spy import _wix
 from shopify_spy._config import Platform
 from shopify_spy._fetch import FetchConnectionError, Seq
 from shopify_spy._runner import ADAPTERS
@@ -713,29 +713,26 @@ def test_failed_categories_leave_the_products_without_them(answer, caplog):
     assert "no category names" in caplog.text
 
 
-def _detected_as_wix(monkeypatch):
-    async def detect(ctx):
-        ctx.detection = "detected"
-        return "wix"
-
-    monkeypatch.setattr(_detect, "detect", detect)
+# A homepage with a Wix marker, so platform="auto" detects Wix
+WIX_HOME = {f"{STORE}/": (200, '<script src="https://static.parastorage.com/a.js"></script>')}
 
 
-def test_auto_reads_collections_on_wix_without_a_warning(monkeypatch, caplog):
-    _detected_as_wix(monkeypatch)
+def test_auto_reads_collections_on_wix_without_a_warning(caplog):
     catalog = Catalog(
         {0: wix_page([wix_product(0, categoryIds=["cat-0"])], 1)},
         categories={0: categories(["Shirts"])},
     )
     with caplog.at_level(logging.WARNING, logger="shopify_spy"):
-        items, _, _, _ = scrape_wix(catalog, platform="auto", collections=True)
+        items, result, _, _ = scrape_wix(
+            catalog, routes=WIX_HOME, platform="auto", collections=True
+        )
+    assert result.stores[0].detection == "detected"
     assert items[0]["categories"] == ["Shirts"]
     assert "no effect" not in caplog.text
 
 
-def test_auto_still_warns_about_no_products_on_wix(monkeypatch, caplog):
-    _detected_as_wix(monkeypatch)
+def test_auto_still_warns_about_no_products_on_wix(caplog):
     with caplog.at_level(logging.WARNING, logger="shopify_spy"):
-        items, _, _, _ = scrape_wix({0: page(1)}, platform="auto", products=False)
+        items, _, _, _ = scrape_wix({0: page(1)}, routes=WIX_HOME, platform="auto", products=False)
     assert len(items) == 1
     assert "detected as Wix, where products=False has no effect" in caplog.text
