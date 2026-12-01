@@ -182,14 +182,17 @@ def choose_sitemaps(
     ``{shop}_{lang}_{n}_sitemap.xml`` naming, those of ``language`` if any (else of
     the first-named language) and every one named otherwise; else all of them. A
     module file named for a domain outside ``sites`` (a multi-domain store's other
-    shops) is left out."""
+    shops) is left out, unless none is named for a domain inside it (a store reached
+    by an alias the module didn't name its files for)."""
     named = [(source, _module_name(source)) for source in sources]
     if sites is not None:
-        named = [
+        own = [
             (source, name)
             for source, name in named
             if name is None or name[1] is None or _site(name[1].lower()) in sites
         ]
+        if any(name is not None and name[1] is not None for _, name in own):
+            named = own
     languages = [name[0] for _, name in named if name is not None]
     if not languages:
         return [source for source, _ in named]

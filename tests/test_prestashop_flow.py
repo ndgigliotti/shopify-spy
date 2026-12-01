@@ -1334,6 +1334,8 @@ def test_choose_sitemaps_drops_other_domains_module_files():
     own, other = f"{STORE}/1_en_shop.test_0_sitemap.xml", f"{STORE}/1_en_x.test_0_sitemap.xml"
     assert choose_sitemaps([other, own], "en", {"shop.test"}) == [own]
     assert choose_sitemaps([other, own], "en") == [other, own]
+    # Reached by an alias the files don't name: none is left out
+    assert choose_sitemaps([other, own], "en", {"alias.test"}) == [other, own]
 
 
 def test_read_homepage_menu_links_and_version():
