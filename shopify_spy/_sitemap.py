@@ -52,48 +52,73 @@ def parse(body: bytes) -> tuple[str | None, list[str]]:
 
 def parse_entries(body: bytes) -> tuple[str | None, list[UrlEntry]]:
     """``parse``, with each entry's priority and image flag."""
+    decoded = _decoded(body)
+    if decoded is None:
+        return None, []
+    parser = _EntryParser()
+    try:
+        for event, elem in ElementTree.iterparse(io.BytesIO(decoded), events=("start", "end")):
+            if event == "start":
+                parser.start(_local(elem.tag))
+            else:
+                parser.end(_local(elem.tag), elem.text)
+    except (ElementTree.ParseError, DefusedXmlException) as exc:
+        logger.warning("Unparseable sitemap: %s", exc)
+    return parser.finish()
+
+
+def _decoded(body: bytes) -> bytes | None:
+    """The sitemap's bytes, gunzipped if gzipped, or None if too large or bad."""
     if body[:2] == b"\x1f\x8b":
         try:
             body = decompress(body, zlib.MAX_WBITS | 16, MAX_SITEMAP_SIZE)
         except (zlib.error, FetchTooLarge) as exc:
             logger.warning("Bad gzipped sitemap: %s", exc)
-            return None, []
+            return None
     if len(body) > MAX_SITEMAP_SIZE:
         logger.warning("Sitemap larger than %d bytes ignored", MAX_SITEMAP_SIZE)
-        return None, []
-    root_type: str | None = None
-    entries: list[UrlEntry] = []
-    path: list[str] = []  # local names of the open elements
-    loc: str | None = None
-    priority: str | None = None
-    image = False
-    try:
-        for event, elem in ElementTree.iterparse(io.BytesIO(body), events=("start", "end")):
-            name = _local(elem.tag)
-            if event == "start":
-                if root_type is None:
-                    root_type = name if name in ("sitemapindex", "urlset") else ""
-                path.append(name)
-                continue
-            path.pop()
-            parent = path[-1:]
-            # Only a <loc> directly under <url>/<sitemap> is a page; extensions such
-            # as <image:image><image:loc> nest deeper
-            if name == "loc" and elem.text and parent in (["url"], ["sitemap"]):
-                loc = elem.text.strip()
-            elif name == "priority" and elem.text and parent == ["url"]:
-                priority = elem.text.strip()
-            elif name == "image" and parent == ["url"]:
-                image = True
-            elif name in ("url", "sitemap"):
-                if loc is not None:
-                    entries.append(UrlEntry(loc, priority, image))
-                loc, priority, image = None, None, False
-    except (ElementTree.ParseError, DefusedXmlException) as exc:
-        logger.warning("Unparseable sitemap: %s", exc)
-    if loc is not None:  # a truncated sitemap's last entry
-        entries.append(UrlEntry(loc, priority, image))
-    return root_type or None, entries
+        return None
+    return body
+
+
+class _EntryParser:
+    """The root type and entries of a sitemap, from its parse events."""
+
+    def __init__(self) -> None:
+        self.root_type: str | None = None
+        self.entries: list[UrlEntry] = []
+        self.path: list[str] = []  # local names of the open elements
+        self.loc: str | None = None
+        self.priority: str | None = None
+        self.image = False
+
+    def start(self, name: str) -> None:
+        if self.root_type is None:
+            self.root_type = name if name in ("sitemapindex", "urlset") else ""
+        self.path.append(name)
+
+    def end(self, name: str, text: str | None) -> None:
+        self.path.pop()
+        parent = self.path[-1:]
+        # Only a <loc> directly under <url>/<sitemap> is a page; extensions such
+        # as <image:image><image:loc> nest deeper
+        if name == "loc" and text and parent in (["url"], ["sitemap"]):
+            self.loc = text.strip()
+        elif name == "priority" and text and parent == ["url"]:
+            self.priority = text.strip()
+        elif name == "image" and parent == ["url"]:
+            self.image = True
+        elif name in ("url", "sitemap"):
+            self._close()
+
+    def _close(self) -> None:
+        if self.loc is not None:
+            self.entries.append(UrlEntry(self.loc, self.priority, self.image))
+        self.loc, self.priority, self.image = None, None, False
+
+    def finish(self) -> tuple[str | None, list[UrlEntry]]:
+        self._close()  # a truncated sitemap's last entry
+        return self.root_type or None, self.entries
 
 
 class SitemapWalk:
