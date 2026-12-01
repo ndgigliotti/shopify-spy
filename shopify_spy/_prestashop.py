@@ -243,16 +243,15 @@ def _links(text: str, base: str) -> list[str]:
     with contextlib.suppress(AssertionError):  # HTMLParser on badly broken markup
         parser.feed(text)
     site = _site(hostname(base))
-    links: list[str] = []
+    links: dict[str, None] = {}
     for href in parser.hrefs:
         try:
             url = urllib.parse.urljoin(base, href.strip()).split("#", 1)[0]
         except ValueError:
             continue
         if url.startswith(("http://", "https://")) and _site(hostname(url)) == site:
-            if url not in links:
-                links.append(url)
-    return links
+            links[url] = None
+    return list(links)
 
 
 def listing_url(category: str, page: int) -> str:
