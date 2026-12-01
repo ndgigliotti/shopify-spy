@@ -379,8 +379,7 @@ def wix_price_range(item: dict[str, Any]) -> tuple[Decimal | None, Decimal | Non
     """The lowest and highest selling price across a Wix product's ``productItems``,
     else the product's own, or Nones."""
     prices = [p for e in dicts(item.get("productItems")) if _finite(p := wix_price(e)[0])]
-    own = wix_price(item)[0]
-    if not prices and _finite(own):
+    if not prices and _finite(own := wix_price(item)[0]):
         prices = [own]
     return (min(prices), max(prices)) if prices else (None, None)
 

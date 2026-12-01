@@ -601,6 +601,7 @@ def _wix(item: dict[str, Any]) -> list[dict[str, Any]]:
     variants = dicts(item.get("productItems"))
     images = wix.image_urls(item)
     updated = item.get("lastUpdated")
+    in_stock = item.get("isInStock")
     product = {
         "platform": "wix",
         "kind": "product",
@@ -623,7 +624,7 @@ def _wix(item: dict[str, Any]) -> list[dict[str, Any]]:
         "min_price": summary.min_price,
         "max_price": summary.max_price,
         "variant_count": len(variants),
-        **_wix_offer(item, item.get("isInStock")),
+        **_wix_offer(item, in_stock),
         "source": item.get("source"),
     } | _image_paths(item)
     # Selection ids are unique within a product: each names its option and value
@@ -634,7 +635,6 @@ def _wix(item: dict[str, Any]) -> list[dict[str, Any]]:
         if isinstance(s.get("id"), (int, str))
     }
     order = [o.get("id") for o in options]
-    in_stock = item.get("isInStock")
     return [_wix_variant(product, v, selections, order, in_stock) for v in variants] or [product]
 
 
