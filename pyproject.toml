@@ -1,6 +1,6 @@
 [project]
 name = "shopify-spy"
-version = "0.6.1"
+version = "0.7.0"
 description = "Python library and CLI to scrape product data, images, and collections from Shopify, WooCommerce, Magento, BigCommerce, Squarespace, PrestaShop and other stores, built for scripts and AI coding agents"
 readme = "README.md"
 license = "MIT"

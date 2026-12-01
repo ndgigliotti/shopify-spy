@@ -39,6 +39,7 @@ from shopify_spy._fetch import (
 from shopify_spy._images import RESULT_FIELD as IMAGES_FIELD
 from shopify_spy._images import ImageDownloader
 from shopify_spy._policy import IdentityPool, ThrottleSettings, now, retry_policy_for
+from shopify_spy._proxies import ProxyLine, ProxyPool, StoreProxy
 from shopify_spy._results import _PLATFORM_NAMES, StoreResult, diagnose
 from shopify_spy._session import (
     Emit,
@@ -122,6 +123,8 @@ class RunConfig:
     respect_robots_txt: bool = True
     verify_tls: bool = True
     proxy: str | None = field(default=None, repr=False)
+    # A proxy list, spread over the stores; replaces proxy and the environment
+    proxies: tuple[ProxyLine, ...] = field(default=(), repr=False)
     # The first browser profile (None = DEFAULT_IMPERSONATE); a user_agent means
     # impersonation off
     impersonate: str | None = None
@@ -153,6 +156,8 @@ class StoreState:
     def result(self, platform: str, via_proxy: bool = False) -> StoreResult:
         """``platform`` is the run's; the store's own (the adapter that ran) wins."""
         stats = self.ctx.session.stats if self.ctx else StoreStats()
+        proxy = self.ctx.session.proxy if self.ctx else None
+        route = proxy.current.line if proxy else None
         if self.ctx is not None:
             detection = self.ctx.detection
             platform = self.ctx.platform or platform
@@ -195,6 +200,9 @@ class StoreState:
             rate_limited_requests=stats.rate_limits,
             images_failed=stats.images_failed,
             identity_changes=stats.identity_changes,
+            proxy=route.label if route else None,
+            proxy_line=route.line if route else None,
+            proxy_changes=proxy.changes if proxy else 0,
             errors=list(self.errors),
             duration=duration,
             via_proxy=via_proxy,
@@ -273,7 +281,9 @@ class Runner:
 
     def _default_fetcher(self) -> CurlCffiFetcher:
         config = self.config
-        if config.proxy:
+        if config.proxies:
+            logger.info("Using %d proxies, one per store", len(config.proxies))
+        elif config.proxy:
             logger.info("Using proxy %s", redact_url(config.proxy))
         version = importlib.metadata.version("curl_cffi")
         if config.user_agent is not None:
@@ -309,7 +319,13 @@ class Runner:
             factory = self.config.fetcher_factory or self._default_fetcher
             # A custom transport's resolution is unknown, and test transports use
             # made-up hosts that must not reach DNS
-            resolver = None if self.config.fetcher_factory else _direct_resolver(self.config.proxy)
+            config = self.config
+            resolver = (
+                None
+                if config.fetcher_factory
+                else _direct_resolver(config.proxy, bool(config.proxies))
+            )
+            pool = ProxyPool(config.proxies) if config.proxies else None
             async with factory() as fetcher:
                 registry = HostRegistry(
                     concurrent_requests=self.config.concurrent_requests,
@@ -322,8 +338,10 @@ class Runner:
                 run_slots = asyncio.Semaphore(limit) if limit else None
                 async with asyncio.TaskGroup() as tg:
                     tasks = [
-                        tg.create_task(self._store(state, fetcher, registry, run_slots))
-                        for state in self.states
+                        tg.create_task(
+                            self._store(state, index, fetcher, registry, run_slots, pool)
+                        )
+                        for index, state in enumerate(self.states)
                     ]
                     watcher = asyncio.create_task(self._enforce_shutdown_grace(tasks))
         except asyncio.CancelledError:
@@ -350,14 +368,24 @@ class Runner:
     async def _store(
         self,
         state: StoreState,
+        index: int,
         fetcher: Any,
         registry: HostRegistry,
         run_slots: asyncio.Semaphore | None,
+        pool: ProxyPool | None,
     ) -> None:
         async with run_slots or contextlib.nullcontext():
-            await self._scrape_store(state, fetcher, registry)
+            # Assigned as the store starts, so it skips lines benched before then
+            proxy = pool.assign(index, rotation=self.config.rotate) if pool else None
+            await self._scrape_store(state, fetcher, registry, proxy)
 
-    async def _scrape_store(self, state: StoreState, fetcher: Any, registry: HostRegistry) -> None:
+    async def _scrape_store(
+        self,
+        state: StoreState,
+        fetcher: Any,
+        registry: HostRegistry,
+        proxy: StoreProxy | None = None,
+    ) -> None:
         config = self.config
         state.started = time.monotonic()
         session = StoreSession(
@@ -367,6 +395,7 @@ class Runner:
             identity=self._identity(),
             request_timeout=config.request_timeout,
             store_url=state.url,
+            proxy=proxy,
         )
         ctx = state.ctx = StoreContext(
             session=session,
@@ -489,15 +518,23 @@ class Runner:
             waiter.cancel()
         if adapter_task.done() or first_item.is_set():
             return True
+        # Before the cancel, while the stalled requests are still in flight; a
+        # shutdown's grace period running into the bail says nothing about a proxy
+        if not session.registry.shutdown.is_set():
+            session.note_bail(bail)
         adapter_task.cancel()
         await asyncio.gather(adapter_task, return_exceptions=True)
         return False
 
     def results(self) -> list[StoreResult]:
         # A custom fetcher_factory ignores proxies, so there's nothing to blame
-        custom = self.config.fetcher_factory is not None
+        config = self.config
+        custom = config.fetcher_factory is not None
         return [
-            s.result(self.config.platform, not custom and uses_proxy(s.url, self.config.proxy))
+            s.result(
+                config.platform,
+                not custom and (bool(config.proxies) or uses_proxy(s.url, config.proxy)),
+            )
             for s in self.states
         ]
 
@@ -522,11 +559,11 @@ def _unwrap(exc: BaseException) -> BaseException:
     return exc
 
 
-def _direct_resolver(proxy: str | None) -> _address.Resolver:
+def _direct_resolver(proxy: str | None, proxy_list: bool = False) -> _address.Resolver:
     """Resolve only URLs this machine connects to itself: a proxy resolves the rest."""
 
     async def resolver(url: str) -> list[_address.IPAddress]:
-        if uses_proxy(url, proxy):
+        if proxy_list or uses_proxy(url, proxy):
             return []
         return await _address.resolve(url)
 

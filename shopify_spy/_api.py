@@ -31,6 +31,7 @@ from shopify_spy._fetch import (
     validate_impersonate,
 )
 from shopify_spy._policy import ThrottleSettings
+from shopify_spy._proxies import ProxyLine, parse_proxy_lines
 from shopify_spy._results import RunResult, ScrapeFailed, StoreResult, run_finish_reason
 from shopify_spy._runner import RunConfig, Runner
 from shopify_spy._utils import blank_to_none, is_valid_url, normalize_url, origin
@@ -85,6 +86,7 @@ class ScrapeOptions(BaseModel):
     respect_robots_txt: bool = True
     verify_tls: bool = True
     proxy: str | None = Field(default=None, repr=False)
+    proxies: list[str] | None = Field(default=None, repr=False)
     # None: DEFAULT_IMPERSONATE, or impersonation off when user_agent is set
     impersonate: str | None = None
     rotate: bool = True
@@ -106,25 +108,43 @@ class ScrapeOptions(BaseModel):
         return blank_to_none(value)
 
 
-def _prepare(
-    urls: str | Iterable[str], options: dict[str, Any]
-) -> tuple[list[tuple[str, str]], ScrapeOptions, bool]:
-    backoff = options.pop("_backoff", True)
+def _check_proxy_types(options: dict[str, Any]) -> None:
+    """Check the proxy options' types before pydantic, which would echo the values,
+    and those may hold credentials."""
     proxy = options.get("proxy")
     if proxy is not None and not isinstance(proxy, str):
-        # Checked here so pydantic never echoes the value, which may hold credentials
         raise TypeError(f"proxy must be a URL string, got {type(proxy).__name__}")
+    proxies = options.get("proxies")
+    if proxies is None:
+        return
+    if isinstance(proxies, (str, bytes)) or not isinstance(proxies, Iterable):
+        raise TypeError(f"proxies must be a list of URL strings, got {type(proxies).__name__}")
+    proxies = options["proxies"] = list(proxies)
+    for item in proxies:
+        if not isinstance(item, str):
+            raise TypeError(f"proxies must hold URL strings, got {type(item).__name__}")
+    if proxy is not None:
+        raise ValueError("proxy and proxies can't be combined; pass one of them")
+
+
+def _prepare(
+    urls: str | Iterable[str], options: dict[str, Any]
+) -> tuple[list[tuple[str, str]], ScrapeOptions, RunConfig]:
+    backoff = options.pop("_backoff", True)
+    _check_proxy_types(options)
     try:
         opts = ScrapeOptions(**options)
     except ValidationError as exc:
         raise ValueError(str(exc)) from None
+    proxies = () if opts.proxies is None else parse_proxy_lines(opts.proxies, "proxies")
     if opts.impersonate is not None and opts.user_agent is not None:
         raise ValueError(
             "impersonate sets the user agent from the browser profile; drop user_agent, "
             "or drop impersonate to send user_agent without impersonation"
         )
     if opts.fetcher_factory is None:  # a custom transport ignores the transport settings
-        check_proxy_support(opts.proxy)
+        if not proxies:  # a list replaces the environment's proxies
+            check_proxy_support(opts.proxy)
         if opts.verify_tls:
             ca_locations()  # a bad CA variable fails here, not once the run is under way
         if opts.impersonate is not None:
@@ -135,7 +155,7 @@ def _prepare(
         )
     if opts.images_dir is not None:
         opts.images_dir = opts.images_dir.expanduser().resolve()
-    return _prepare_urls(urls), opts, backoff
+    return _prepare_urls(urls), opts, _config(opts, backoff, proxies)
 
 
 def _prepare_urls(urls: str | Iterable[str]) -> list[tuple[str, str]]:
@@ -168,7 +188,7 @@ def _prepare_urls(urls: str | Iterable[str]) -> list[tuple[str, str]]:
     return stores
 
 
-def _config(opts: ScrapeOptions, backoff: bool) -> RunConfig:
+def _config(opts: ScrapeOptions, backoff: bool, proxies: tuple[ProxyLine, ...] = ()) -> RunConfig:
     return RunConfig(
         platform=opts.platform,
         products=opts.products,
@@ -184,6 +204,7 @@ def _config(opts: ScrapeOptions, backoff: bool) -> RunConfig:
         respect_robots_txt=opts.respect_robots_txt,
         verify_tls=opts.verify_tls,
         proxy=opts.proxy,
+        proxies=proxies,
         impersonate=opts.impersonate,
         rotate=opts.rotate,
         max_concurrent_stores=opts.max_concurrent_stores,
@@ -202,10 +223,10 @@ def _config(opts: ScrapeOptions, backoff: bool) -> RunConfig:
 
 
 class _BaseRun:
-    def __init__(self, stores: list[tuple[str, str]], opts: ScrapeOptions, backoff: bool):
+    def __init__(self, stores: list[tuple[str, str]], opts: ScrapeOptions, config: RunConfig):
         self._stores = stores
         self._opts = opts
-        self._config = _config(opts, backoff)
+        self._config = config
         self._runner: Runner | None = None
         self._result: RunResult | None = None
         self._iterated = False
@@ -607,6 +628,31 @@ _SCRAPE_DOC = """
             around a store's rate limits. Ignored with a custom ``fetcher_factory``.
             Through a proxy, only literal IPs and localhost names are checked
             against the refusal of non-public addresses.
+        proxies: A list of proxies to spread the stores over (default None: off),
+            one per item in any of these forms: "scheme://user:pass@host:port"
+            (http, https, socks5, socks5h), "user:pass@host:port", "host:port" or
+            "host:port:user:pass" (the last three get http://). Blank items and
+            items starting with "#" are skipped, and one trailing ";" is dropped,
+            so ``Path(f).read_text().splitlines()`` reads a provider's export. Each
+            store keeps one proxy for its run, assigned round-robin by its place
+            in ``urls``. A ``{{session}}`` in an item's username or password is
+            replaced with a random id per store, so one gateway gives each store
+            its own address. A 403, 429 or challenge page moves the store to the
+            next proxy, or to a fresh ``{{session}}`` id; a 403 or challenge page
+            also moves it to the next profile (see ``rotate``). A proxy that
+            refuses its credentials (407) or can't be reached is benched for the
+            rest of the run, as is one whose requests time out (or a store bails
+            on) for two stores, and its stores move on; once every proxy is
+            benched, stores end ``no_response`` with the proxy hint. ``StoreResult.proxy`` is the
+            last proxy's ``scheme://host:port``, ``proxy_line`` its 1-based
+            place in the list (the number errors and logs give) and
+            ``proxy_changes`` the store's switches. Credentials and session ids
+            are never logged or put in errors. It replaces HTTPS_PROXY,
+            HTTP_PROXY, ALL_PROXY and NO_PROXY, and can't be combined with
+            ``proxy``. It gives stores other addresses, never a faster pace:
+            throttling, Crawl-delay, Request-rate, robots.txt and concurrency
+            stay per store host. A custom ``fetcher_factory`` gets each choice
+            in ``Request.proxy``.
         impersonate: The browser profile a store's requests start with. By default
             (None), requests go through curl_cffi with a current browser's TLS and
             HTTP/2 settings and headers, starting as "{default_profile}"; a switch
@@ -624,10 +670,20 @@ _SCRAPE_DOC = """
             the retry still waits its backoff and counts against ``retries``; once a
             switched-to identity is refused too, the store stops switching; a host's
             refusals are remembered for the run, so no store switches to an identity
-            it refused. Challenge pages (Cloudflare's ``cf-mitigated: challenge``),
-            401s and ``*.myshopify.com`` refusals never switch, and a challenge page
-            isn't retried. Each switch is logged at INFO and counted in
-            ``StoreResult.identity_changes``. False keeps one identity per store.
+            it refused. 401s and ``*.myshopify.com`` refusals never switch, and
+            without ``proxies`` neither do challenge pages (Cloudflare's
+            ``cf-mitigated: challenge``), which aren't retried. Each switch is
+            logged at INFO and counted in ``StoreResult.identity_changes``. With
+            ``proxies``, a refusal moves the store to the next proxy (or
+            ``{{session}}`` id), counted in ``StoreResult.proxy_changes``. A 429
+            changes only the proxy, since rate limits are counted per address; a
+            403 or a challenge page on a page or API request, which can also be
+            about the profile, moves the store to the next profile in the same
+            step (not with a ``user_agent`` or no profile left), and a challenge
+            is then retried. That switch is tested on the proxy, not the profile:
+            once the switched-to proxy is refused too, later refusals switch only
+            the profile, as without a list. False keeps one identity, proxy and
+            session per store (a benched proxy is still left).
         max_concurrent_stores: Stores scraped at once (default {max_concurrent_stores};
             None = no limit).
         throttle, throttle_start_delay, throttle_max_delay, throttle_min_delay,
@@ -718,8 +774,7 @@ def scrape(urls: str | Iterable[str], **options: Any) -> ScrapeRun:
     Iterating it inside a running event loop (Jupyter, async code) raises
     RuntimeError; use ``scrape_async`` there.
     """
-    stores, opts, backoff = _prepare(urls, options)
-    return ScrapeRun(stores, opts, backoff)
+    return ScrapeRun(*_prepare(urls, options))
 
 
 def scrape_async(urls: str | Iterable[str], **options: Any) -> AsyncScrapeRun:
@@ -728,8 +783,7 @@ def scrape_async(urls: str | Iterable[str], **options: Any) -> AsyncScrapeRun:
     ``await scrape_async(...)`` returns a RunResult with all items. Takes the same
     options as ``scrape()``.
     """
-    stores, opts, backoff = _prepare(urls, options)
-    return AsyncScrapeRun(stores, opts, backoff)
+    return AsyncScrapeRun(*_prepare(urls, options))
 
 
 # Python 3.13+ dedents docstrings at compile time and 3.11-3.12 don't, so clean both

@@ -391,6 +391,9 @@ def test_status_file(tmp_path):
             "detection_seconds": None,
             "products_from": None,
             "identity_changes": 0,
+            "proxy": None,
+            "proxy_line": None,
+            "proxy_changes": 0,
             "hint": None,
             "complete": True,
             "finish_reason": "finished",
@@ -407,6 +410,9 @@ def test_status_file(tmp_path):
             "detection_seconds": None,
             "products_from": None,
             "identity_changes": 0,
+            "proxy": None,
+            "proxy_line": None,
+            "proxy_changes": 0,
             "hint": None,
             "complete": False,
             "finish_reason": None,
@@ -474,6 +480,34 @@ def test_status_file_records_detection_seconds_after_detection(tmp_path, seconds
     assert entry["detection_seconds"] == expected
     keys = list(entry)
     assert keys[keys.index("detection") + 1] == "detection_seconds"
+
+
+def test_status_file_records_the_proxy_after_identity_changes(tmp_path):
+    store = StoreResult(
+        input_url="a.com",
+        url="https://a.com",
+        store="a.com",
+        platform="shopify",
+        items=3,
+        status=StoreStatus.ok,
+        complete=True,
+        finish_reason="finished",
+        identity_changes=1,
+        proxy="socks5://10.0.0.2:1080",
+        proxy_line=4,
+        proxy_changes=2,
+    )
+    path = tmp_path / "s.json"
+    write_status(path, [store], finish_reason="finished", duration=0, log_file=None)
+    [entry] = json.loads(path.read_text(encoding="utf-8"))["urls"]
+    keys = list(entry)
+    at = keys.index("identity_changes")
+    assert keys[at : at + 4] == ["identity_changes", "proxy", "proxy_line", "proxy_changes"]
+    assert (entry["proxy"], entry["proxy_line"], entry["proxy_changes"]) == (
+        "socks5://10.0.0.2:1080",
+        4,
+        2,
+    )
 
 
 def test_csv_description_keeps_inline_markup_together(tmp_path):

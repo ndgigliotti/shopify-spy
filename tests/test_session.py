@@ -3,8 +3,10 @@
 import asyncio
 import email.utils
 import ipaddress
+import re
 import time
 import urllib.parse
+from collections import Counter
 
 import pytest
 
@@ -12,6 +14,9 @@ from shopify_spy import _address
 from shopify_spy._fetch import (
     FakeFetcher,
     FetchConnectionError,
+    FetchProxyAuthError,
+    FetchProxyFailed,
+    FetchProxyUnreachable,
     FetchTimeout,
     FetchTLSError,
     FetchUndecodable,
@@ -19,9 +24,11 @@ from shopify_spy._fetch import (
     Seq,
 )
 from shopify_spy._policy import IdentityPool, RetryPolicy, ThrottleSettings, now
+from shopify_spy._proxies import ProxyPool, parse_proxy_lines
 from shopify_spy._results import StoreStatus, diagnose
 from shopify_spy._runner import _direct_resolver
 from shopify_spy._session import (
+    DETECT_PROBE,
     DETECT_PRODUCTS,
     IMAGE,
     MAX_REDIRECTS,
@@ -54,6 +61,7 @@ def make_session(
     store_url="https://shop.example",
     resolver=None,
     request_timeout=5,
+    proxy=None,
 ) -> tuple[StoreSession, FakeFetcher]:
     fetcher = FakeFetcher(routes or {})
     registry = registry or HostRegistry(
@@ -69,6 +77,7 @@ def make_session(
         identity=identity or IdentityPool(),
         request_timeout=request_timeout,
         store_url=store_url,
+        proxy=proxy,
     )
     return session, fetcher
 
@@ -1506,6 +1515,7 @@ async def test_rate_limits_count_requests_that_end_on_a_429():
             f"{STORE}/limited": (429, ""),
             f"{STORE}/recovered": Seq([(429, ""), (200, "")]),
             f"{STORE}/then_error": Seq([(429, ""), FetchConnectionError("reset")]),
+            f"{STORE}/last_error": Seq([(429, ""), (429, ""), FetchTimeout("slow")]),
             f"{STORE}/robots.txt": (429, ""),
         }
     )
@@ -1513,9 +1523,11 @@ async def test_rate_limits_count_requests_that_end_on_a_429():
     assert (await get(session, f"{STORE}/recovered")).status == 200
     with pytest.raises(RequestFailed):
         await get(session, f"{STORE}/then_error")
+    with pytest.raises(RequestFailed):  # ends on its timeout, not the 429 before it
+        await get(session, f"{STORE}/last_error")
     # robots.txt's 429 counts, though it isn't in by_status; /limited's 3 attempts count once
     assert session.stats.rate_limits == 2
-    assert session.stats.by_status[429] == 5  # 3 + 1 + 1
+    assert session.stats.by_status[429] == 7  # 3 + 1 + 1 + 2
 
 
 async def test_rate_limit_counted_when_its_retry_wait_is_cancelled():
@@ -1776,3 +1788,570 @@ async def test_rotate_on_kind_leaves_its_robots_fetch_rotating(status):
     )
     assert (await get(session, f"{STORE}/p", kind=DETECT_PRODUCTS)).status == 200
     assert profiles_sent(fetcher) == ["chrome", "safari", "safari"]
+
+
+# --- Proxy lists ----------------------------------------------------------------------
+
+P0 = "http://user0:s3cret0@p0.test:8000"
+P1 = "http://user1:s3cret1@p1.test:8001"
+P2 = "http://user2:s3cret2@p2.test:8002"
+CHALLENGE = (403, "", {"cf-mitigated": "challenge"})
+SESSION_ID = re.compile(r"[a-z0-9]{8}")
+
+
+def proxy_pool(*urls):
+    return ProxyPool(parse_proxy_lines(urls, "proxies"))
+
+
+def proxied(routes, *, pool=None, store_index=0, rotation=True, **kwargs):
+    """A session on line ``store_index % N`` of ``pool`` (P0 and P1 by default)."""
+    pool = pool or proxy_pool(P0, P1)
+    kwargs.setdefault("robots", False)
+    return make_session(routes, proxy=pool.assign(store_index, rotation=rotation), **kwargs)
+
+
+def line_of(request):
+    """The 0-based list line a request went through: the digit in its proxy's host."""
+    return int(re.search(r"\d", urllib.parse.urlsplit(request.proxy).hostname).group())
+
+
+def lines_sent(fetcher, needle=""):
+    return [line_of(r) for r in fetcher.requests if needle in r.url]
+
+
+def by_line(*specs):
+    """A route answering a request through line i with ``specs[i]`` (a Seq is consumed
+    per line, a callable gets the request)."""
+    calls: Counter[int] = Counter()
+
+    def route(request):
+        index = line_of(request)
+        spec = specs[index]
+        if isinstance(spec, Seq):
+            spec = spec[min(calls[index], len(spec) - 1)]
+        calls[index] += 1
+        return spec(request) if callable(spec) and not isinstance(spec, BaseException) else spec
+
+    return route
+
+
+def on_line_0_together(outcome, n):
+    """A route that holds requests through line 0 until ``n`` arrived, then gives each
+    ``outcome``; other lines answer 200."""
+    arrived = asyncio.Event()
+    count = 0
+
+    async def route(request):
+        nonlocal count
+        if line_of(request) != 0:
+            return (200, "ok")
+        count += 1
+        if count >= n:
+            arrived.set()
+        await arrived.wait()
+        return outcome
+
+    return route
+
+
+def warnings_of(caplog, text):
+    return [r for r in caplog.records if r.levelname == "WARNING" and text in r.getMessage()]
+
+
+async def test_stores_are_spread_over_the_list_by_input_position():
+    pool = proxy_pool(P0, P1, P2)
+    pool.bench(pool.lines[1], "x")
+    sent = []
+    for index in range(5):
+        session, fetcher = proxied(
+            {f"{STORE}/p": (200, "ok"), f"{STORE}/q": (200, "ok")}, pool=pool, store_index=index
+        )
+        await get(session, f"{STORE}/p")
+        await get(session, f"{STORE}/q")
+        sent.append(lines_sent(fetcher))
+        # Assigned past the benched line, not moved off it
+        assert session.proxy.changes == 0
+    assert sent == [[0, 0], [2, 2], [2, 2], [0, 0], [2, 2]]
+
+
+async def test_403_switches_the_proxy_and_the_profile_together(caplog):
+    caplog.set_level("INFO", logger="shopify_spy")
+    session, fetcher = proxied(
+        {f"{STORE}/p": by_line((403, ""), (200, "ok"))},
+        identity=IdentityPool(profiles=PROFILES),
+    )
+    assert (await get(session, f"{STORE}/p")).status == 200
+    assert lines_sent(fetcher) == [0, 1]
+    assert profiles_sent(fetcher) == ["chrome", "safari"]
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 1)
+    # The refusal may have been about the address, so the host doesn't rule chrome out
+    assert session.registry.refused_identities(STORE) == set()
+    assert "Switching proxy for shop.test: line 1 -> line 2 (http://p1.test:8001)" in caplog.text
+    assert "Switching browser profile for shop.test: chrome -> safari" in caplog.text
+
+
+async def test_429_switches_the_proxy_alone(caplog):
+    """A rate limit is counted per address, so a new profile wouldn't help."""
+    caplog.set_level("INFO", logger="shopify_spy")
+    session, fetcher = proxied(
+        {f"{STORE}/p": by_line((429, ""), (200, "ok"))},
+        identity=IdentityPool(profiles=PROFILES),
+    )
+    assert (await get(session, f"{STORE}/p")).status == 200
+    assert lines_sent(fetcher) == [0, 1]
+    assert profiles_sent(fetcher) == ["chrome", "chrome"]
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 0)
+    assert "Switching proxy for shop.test: line 1 -> line 2 (http://p1.test:8001)" in caplog.text
+    assert "Switching browser profile" not in caplog.text
+
+
+async def test_refusal_switches_the_proxy_alone_with_no_profile_left():
+    session, fetcher = proxied(
+        {f"{STORE}/p": by_line((403, ""), (200, "ok"))},
+        identity=IdentityPool(profiles=("chrome", "safari")),
+    )
+    session.registry.refused_identities(STORE).add("safari")
+    assert (await get(session, f"{STORE}/p")).status == 200
+    assert lines_sent(fetcher) == [0, 1]
+    assert profiles_sent(fetcher) == ["chrome", "chrome"]
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 0)
+
+
+async def test_refusal_switches_the_proxy_alone_with_a_custom_user_agent():
+    session, fetcher = proxied(
+        {f"{STORE}/p": by_line((403, ""), (200, "ok"))},
+        identity=IdentityPool(user_agent="TestAgent/1.0"),
+    )
+    assert (await get(session, f"{STORE}/p")).status == 200
+    assert lines_sent(fetcher) == [0, 1]
+    assert {r.identity.user_agent for r in fetcher.requests} == {"TestAgent/1.0"}
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 0)
+
+
+async def test_refusal_switches_the_proxy_on_a_transport_without_rotation():
+    session, fetcher = proxied(
+        {f"{STORE}/p": by_line((403, ""), (200, "ok"))},
+        retry=RetryPolicy(retries=2, backoff=False, rotate_on=frozenset()),
+        identity=IdentityPool(profiles=PROFILES),
+    )
+    assert (await get(session, f"{STORE}/p")).status == 200
+    assert lines_sent(fetcher) == [0, 1]
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 0)
+
+
+async def test_proxy_switch_on_a_429_still_waits_out_its_retry_after():
+    sent = []
+
+    def route(request):
+        sent.append((line_of(request), now()))
+        return (429, "", {"Retry-After": "1"}) if len(sent) == 1 else (200, "ok")
+
+    session, _ = proxied({f"{STORE}/p": route}, retry=RetryPolicy(retries=2))
+    async with asyncio.timeout(3):
+        assert (await session.get(f"{STORE}/p")).status == 200
+    [(first_line, first), (second_line, second)] = sent
+    assert (first_line, second_line) == (0, 1)
+    assert second - first >= 0.95
+    assert session.proxy.changes == 1
+
+
+async def test_detection_challenge_on_a_403_keeps_the_proxy():
+    """A WAF path rule may challenge /products.json on any store; that spends neither
+    a retry nor the store's one proxy switch."""
+    session, fetcher = proxied({f"{STORE}/p": by_line(CHALLENGE, (200, "ok"))})
+    assert (await get(session, f"{STORE}/p", kind=DETECT_PRODUCTS)).status == 403
+    assert lines_sent(fetcher) == [0]
+    assert (session.proxy.changes, session.proxy.stopped) == (0, False)
+
+
+@pytest.mark.parametrize(
+    ("refusal", "profiles"),
+    [
+        ((403, ""), ["chrome", "safari"]),
+        ((429, ""), ["chrome", "chrome"]),
+        (CHALLENGE, ["chrome", "safari"]),
+    ],
+)
+async def test_concurrent_refusals_of_one_proxy_switch_it_once(refusal, profiles):
+    urls = [f"{STORE}/{name}" for name in "abc"]
+    route = on_line_0_together(refusal, len(urls))
+    session, fetcher = proxied(dict.fromkeys(urls, route), identity=IdentityPool(profiles=PROFILES))
+    responses = await asyncio.gather(*(get(session, url) for url in urls))
+    assert [r.status for r in responses] == [200] * 3
+    for url in urls:
+        assert lines_sent(fetcher, url) == [0, 1]
+    assert session.proxy.changes == 1
+    assert session.stats.identity_changes == (profiles[1] != "chrome")
+    for url in urls:
+        assert profiles_sent(fetcher, url) == profiles
+    assert session.registry.refused_identities(STORE) == set()
+
+
+@pytest.mark.parametrize(
+    ("status", "expected", "profiles"),
+    [
+        (403, StoreStatus.forbidden, ["chrome", "safari", "firefox"]),
+        (429, StoreStatus.rate_limited, ["chrome", "chrome", "safari"]),
+    ],
+)
+async def test_refused_on_the_switched_proxy_switches_the_profile_then_ends(
+    status, expected, profiles
+):
+    """The switched-to proxy is refused before it answered: the proxy stays, and the
+    profile switches alone, on trial as without a list."""
+    session, fetcher = proxied(
+        {f"{STORE}/p": (status, "")}, identity=IdentityPool(profiles=PROFILES)
+    )
+    assert (await get(session, f"{STORE}/p")).status == status
+    assert lines_sent(fetcher) == [0, 1, 1]
+    assert profiles_sent(fetcher) == profiles
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, len(set(profiles)) - 1)
+    assert session.proxy.stopped
+    assert session.identity.stopped
+    stats = session.stats
+    assert (
+        diagnose(items=0, errored=False, truncated=False, finish_reason="finished", stats=stats)
+        is expected
+    )
+
+
+async def test_challenge_switches_the_proxy_and_is_retried():
+    session, fetcher = proxied(
+        {f"{STORE}/p": by_line(CHALLENGE, (200, "ok"))}, identity=IdentityPool(profiles=PROFILES)
+    )
+    assert (await get(session, f"{STORE}/p")).status == 200
+    assert lines_sent(fetcher) == [0, 1]
+    assert profiles_sent(fetcher) == ["chrome", "safari"]
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 1)
+
+
+async def test_challenge_on_every_proxy_switches_the_profile_only_with_the_proxy():
+    session, fetcher = proxied({f"{STORE}/p": CHALLENGE}, identity=IdentityPool(profiles=PROFILES))
+    assert (await get(session, f"{STORE}/p")).status == 403
+    assert lines_sent(fetcher) == [0, 1]
+    assert profiles_sent(fetcher) == ["chrome", "safari"]
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 1)
+    assert session.registry.refused_identities(STORE) == set()
+
+
+@pytest.mark.parametrize(
+    ("kind", "url"), [(IMAGE, f"{STORE}/a.jpg"), (MYSHOPIFY, "https://acme.myshopify.com/p")]
+)
+async def test_image_and_myshopify_challenges_leave_the_proxy_alone(kind, url):
+    session, fetcher = proxied({url: by_line(CHALLENGE, (200, "ok"))})
+    assert (await get(session, url, kind=kind)).status == 403
+    assert lines_sent(fetcher) == [0]
+    assert session.proxy.current.line.line == 1
+    assert session.proxy.changes == 0
+
+
+@pytest.mark.parametrize("kind", [IMAGE, MYSHOPIFY])
+async def test_non_rotating_kind_refusal_keeps_the_proxy(kind):
+    url = "https://acme.myshopify.com/p" if kind is MYSHOPIFY else f"{STORE}/a.jpg"
+    session, fetcher = proxied({url: by_line((403, ""), (200, "ok"))})
+    assert (await get(session, url, kind=kind)).status == 403
+    assert lines_sent(fetcher) == [0]
+    assert session.proxy.changes == 0
+
+
+async def test_2xx_challenge_on_both_lines_stops_the_proxy_trial():
+    challenge = (200, "", {"cf-mitigated": "challenge"})
+    session, fetcher = proxied({f"{STORE}/a": challenge, f"{STORE}/b": challenge})
+    assert (await get(session, f"{STORE}/a")).status == 200
+    assert (await get(session, f"{STORE}/b")).status == 200
+    assert lines_sent(fetcher) == [0, 1, 1]
+    assert session.proxy.changes == 1
+    assert session.proxy.stopped
+
+
+S0 = "http://user-session-{session}:s3cret0@s0.test:7000"
+S1 = "http://user-session-{session}:s3cret1@s1.test:7001"
+
+
+def session_id(request):
+    return re.search(r"session-([^:]*):", request.proxy).group(1)
+
+
+async def test_session_lines_give_each_store_an_id_and_a_fresh_one_on_refusal(caplog):
+    caplog.set_level("DEBUG", logger="shopify_spy")
+    pool = proxy_pool(S0, S1)
+    url = f"{STORE}/p"
+    # Store 0's line refuses the credentials, so it moves to store 1's, which refuses
+    # its first session
+    first, first_fetcher = proxied(
+        {url: by_line((407, ""), Seq([(403, ""), (200, "ok")]))}, pool=pool
+    )
+    second, second_fetcher = proxied({url: (200, "ok")}, pool=pool, store_index=1)
+    assert (await get(first, url)).status == 200
+    assert (await get(second, url)).status == 200
+    first_ids = [session_id(r) for r in first_fetcher.requests]
+    [second_id] = [session_id(r) for r in second_fetcher.requests]
+    assert all(SESSION_ID.fullmatch(i) for i in [*first_ids, second_id])
+    assert lines_sent(first_fetcher) == [0, 1, 1]
+    assert len({*first_ids, second_id}) == 4
+    assert first.proxy.current.line.line == 2
+    assert first.proxy.changes == 2  # the bench, then the session swap
+    assert "Switching proxy session for shop.test on line 2" in caplog.text
+    assert "Benched the proxy on line 1 (http://s0.test:7000)" in caplog.text
+    for secret in [*first_ids, second_id, "s3cret", "user-session"]:
+        assert secret not in caplog.text
+
+
+async def test_no_rotate_keeps_the_proxy_session_and_profile():
+    session, fetcher = proxied(
+        {f"{STORE}/p": Seq([(403, ""), (429, ""), (200, "ok")])},
+        pool=proxy_pool(S0, S1),
+        rotation=False,
+        identity=IdentityPool(profiles=PROFILES, rotation=False),
+    )
+    assert (await get(session, f"{STORE}/p")).status == 200
+    assert lines_sent(fetcher) == [0, 0, 0]
+    assert len({session_id(r) for r in fetcher.requests}) == 1
+    assert set(profiles_sent(fetcher)) == {"chrome"}
+    assert (session.proxy.changes, session.stats.identity_changes) == (0, 0)
+
+
+async def test_no_rotate_still_moves_off_a_benched_line():
+    session, fetcher = proxied({f"{STORE}/p": by_line((407, ""), (200, "ok"))}, rotation=False)
+    assert (await get(session, f"{STORE}/p")).status == 200
+    assert lines_sent(fetcher) == [0, 1]
+    assert session.proxy.changes == 1
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        ((407, ""), "refused its credentials (407)"),
+        (FetchProxyAuthError("proxy refused"), "refused its credentials (407)"),
+        (FetchProxyUnreachable("no proxy"), "couldn't be reached"),
+    ],
+)
+@pytest.mark.parametrize("kind", [STORE_KIND, IMAGE, MYSHOPIFY, DETECT_PROBE])
+async def test_proxy_failure_benches_the_line_and_resends_without_a_retry(
+    failure, reason, kind, caplog
+):
+    url = "https://acme.myshopify.com/p" if kind is MYSHOPIFY else f"{STORE}/p"
+    session, fetcher = proxied(
+        {url: by_line(failure, (200, "ok"))}, retry=RetryPolicy(retries=0, backoff=False)
+    )
+    assert (await get(session, url, kind=kind)).status == 200
+    assert lines_sent(fetcher) == [0, 1]
+    assert session.proxy.pool.benched == {0: reason}
+    assert session.proxy.changes == 1
+    # The store wasn't reached through the benched line
+    assert 407 not in session.stats.by_status
+    assert not session.stats.transport_errors
+    [warning] = warnings_of(caplog, "Benched")
+    assert warning.getMessage() == (
+        f"Benched the proxy on line 1 (http://p0.test:8000) for the rest of the run: {reason}"
+    )
+
+
+async def test_benched_407_then_403s_is_forbidden_not_no_response():
+    session, _ = proxied({f"{STORE}/p": by_line((407, ""), (403, ""))})
+    assert (await get(session, f"{STORE}/p")).status == 403
+    stats = session.stats
+    assert set(stats.by_status) == {403}
+    assert (
+        diagnose(items=0, errored=False, truncated=False, finish_reason="finished", stats=stats)
+        is StoreStatus.forbidden
+    )
+
+
+@pytest.mark.parametrize(
+    ("failures", "exhausted"),
+    [
+        (((407, ""), FetchProxyUnreachable("no proxy")), FetchProxyUnreachable),
+        ((FetchProxyUnreachable("no proxy"), (407, "")), FetchProxyAuthError),
+    ],
+)
+async def test_every_line_benched_fails_the_next_request_without_a_send(
+    failures, exhausted, caplog
+):
+    url, other = f"{STORE}/p", f"{STORE}/q"
+    session, fetcher = proxied({url: by_line(*failures), other: (200, "ok")})
+    try:
+        response = await get(session, url)
+    except RequestFailed as exc:  # the last bench was an unreachable proxy
+        assert isinstance(exc.cause, FetchProxyUnreachable)
+    else:  # the last bench was a 407, returned as the request's outcome
+        assert response.status == 407
+    assert lines_sent(fetcher) == [0, 1]
+    with pytest.raises(RequestFailed) as excinfo:
+        await get(session, other)
+    assert type(excinfo.value.cause) is exhausted
+    assert fetcher.count(other) == 0
+    assert len(warnings_of(caplog, "Every proxy in the list is benched")) == 1
+
+
+async def test_every_line_benched_fails_without_waiting_a_turn():
+    pool = proxy_pool(P0)
+    pool.bench(pool.lines[0], "x")
+    session, fetcher = proxied({f"{STORE}/p": (200, "ok")}, pool=pool)
+    slot = session.registry.slot(f"{STORE}/p", None)
+    slot.wait_turn = None  # calling it fails the test
+    with pytest.raises(RequestFailed):
+        await get(session, f"{STORE}/p")
+    assert fetcher.requests == []
+    assert session.stats.transport_errors == {"FetchProxyUnreachable": 1}
+
+
+async def test_one_hanging_store_never_benches_its_line():
+    pool = proxy_pool(P0)
+    url = f"{STORE}/p"
+    timeout = FetchTimeout("timed out")
+    hanging, _ = proxied({url: timeout, f"{STORE}/q": timeout}, pool=pool)
+    answering, _ = proxied({url: (200, "ok")}, pool=pool, store_index=1)
+    with pytest.raises(RequestFailed):
+        await get(hanging, url)
+    assert (await get(answering, url)).status == 200
+    with pytest.raises(RequestFailed):
+        await get(hanging, f"{STORE}/q")
+    assert pool.benched == {}
+
+
+@pytest.mark.parametrize(
+    ("proxies", "error", "reason"),
+    [
+        ((P0, P1), FetchTimeout("timed out"), "timed out"),
+        (("socks5://u:s3cret@p0.test:1080", P1), FetchProxyFailed("curl 97"), "failed (curl 97)"),
+    ],
+)
+async def test_failures_from_two_stores_bench_a_line_and_both_move_on(proxies, error, reason):
+    pool = proxy_pool(*proxies)
+    url = f"{STORE}/p"
+    route = on_line_0_together(error, 2)
+    # A short backoff lets each store's retry wait for the other's failure
+    retry = RetryPolicy(retries=2, base_delay=0.05)
+    sessions = [proxied({url: route}, pool=pool, store_index=i, retry=retry)[0] for i in (0, 2)]
+    responses = await asyncio.gather(*(get(session, url) for session in sessions))
+    assert [r.status for r in responses] == [200, 200]
+    assert pool.benched == {0: reason}
+    assert [s.proxy.current.line.line for s in sessions] == [2, 2]
+
+
+async def test_two_hanging_stores_bench_their_only_line():
+    pool = proxy_pool(P0)
+    url = f"{STORE}/p"
+    route = on_line_0_together(FetchTimeout("timed out"), 2)
+    sessions = [proxied({url: route}, pool=pool, store_index=i)[0] for i in (0, 1)]
+    results = await asyncio.gather(*(get(s, url) for s in sessions), return_exceptions=True)
+    assert all(isinstance(r, RequestFailed) for r in results)
+    assert pool.benched == {0: "timed out"}
+
+
+@pytest.mark.parametrize(
+    ("line", "benched"),
+    [("https://u:s3cret@p0.test:8443", {0: "TLS failed"}), (P0, {})],
+)
+async def test_tls_errors_from_two_stores_bench_only_an_https_line(line, benched):
+    pool = proxy_pool(line, P1)
+    url = f"{STORE}/p"
+    route = on_line_0_together(FetchTLSError("certificate"), 2)
+    sessions = [proxied({url: route}, pool=pool, store_index=i)[0] for i in (0, 2)]
+    results = await asyncio.gather(*(get(s, url) for s in sessions), return_exceptions=True)
+    assert all(isinstance(r, RequestFailed) for r in results)
+    assert pool.benched == benched
+
+
+async def test_a_response_between_two_stores_failures_keeps_the_line():
+    pool = proxy_pool(P0, P1)
+    url = f"{STORE}/p"
+    first, _ = proxied({url: FetchTimeout("timed out")}, pool=pool, retry=RetryPolicy(retries=0))
+    answering, _ = proxied({url: (200, "ok")}, pool=pool, store_index=2)
+    second, _ = proxied({url: FetchTimeout("timed out")}, pool=pool, store_index=4)
+    with pytest.raises(RequestFailed):
+        await get(first, url)
+    await get(answering, url)
+    with pytest.raises(RequestFailed):
+        await get(second, url)
+    assert pool.benched == {}
+
+
+async def stall(request):
+    await asyncio.sleep(30)
+
+
+async def test_bail_stalls_from_two_stores_bench_a_line():
+    pool = proxy_pool(P0, P1)
+    url = f"{STORE}/p"
+    sessions = [proxied({url: stall}, pool=pool, store_index=i)[0] for i in (0, 2)]
+    tasks = [asyncio.create_task(s.get(url)) for s in sessions]
+    await asyncio.sleep(0.3)
+    sessions[0].note_bail(0.5)
+    assert pool.benched == {}
+    sessions[1].note_bail(0.5)
+    assert pool.benched == {0: "timed out"}
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def test_bail_without_a_long_stalled_request_counts_for_no_line():
+    pool = proxy_pool(P0, P1)
+    url = f"{STORE}/p"
+    idle, recent, stalled = (proxied({url: stall}, pool=pool, store_index=i)[0] for i in (0, 2, 4))
+    tasks = [asyncio.create_task(s.get(url)) for s in (recent, stalled)]
+    await asyncio.sleep(0.3)
+    idle.note_bail(0.5)  # nothing in flight
+    recent.note_bail(2)  # in flight for less than half the bail
+    stalled.note_bail(0.5)
+    # Only one store counted, so the line stays live
+    assert pool.benched == {}
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    make_session()[0].note_bail(0.5)  # without a list it does nothing
+
+
+async def test_requests_on_both_lines_keep_the_origins_min_delay():
+    registry = HostRegistry(
+        concurrent_requests=16,
+        throttle=ThrottleSettings(start_delay=0.0, min_delay=0.3, jitter=0.0),
+        respect_robots_txt=False,
+    )
+    sent = []
+
+    async def route(request):
+        sent.append(now())
+        refused = line_of(request) == 0 and len(sent) <= 2
+        await asyncio.sleep(0.4)  # in flight on line 0 while others go out on line 1
+        return (403, "") if refused else (200, "ok")
+
+    urls = [f"{STORE}/{name}" for name in "abc"]
+    session, fetcher = proxied(dict.fromkeys(urls, route), registry=registry)
+    async with asyncio.timeout(5):
+        responses = await asyncio.gather(*(session.get(url) for url in urls))
+    assert [r.status for r in responses] == [200] * 3
+    assert set(lines_sent(fetcher)) == {0, 1}
+    assert session.proxy.changes == 1
+    gaps = [b - a for a, b in zip(sent, sent[1:], strict=False)]
+    assert len(sent) == 5
+    assert min(gaps) >= 0.3 - 0.01
+
+
+async def test_myshopify_slot_holds_one_request_at_a_time_across_lines():
+    registry = HostRegistry(
+        concurrent_requests=16, throttle=ThrottleSettings(enabled=False), respect_robots_txt=False
+    )
+    pool = proxy_pool(P0, P1)
+    in_flight = peak = 0
+    lines = []
+
+    async def route(request):
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        lines.append(line_of(request))
+        await asyncio.sleep(0.05)
+        in_flight -= 1
+        return (200, "ok")
+
+    urls = [f"https://acme.myshopify.com/products.json?page={i}" for i in range(3)]
+    sessions = [
+        proxied(dict.fromkeys(urls, route), pool=pool, store_index=i, registry=registry)[0]
+        for i in (0, 1)
+    ]
+    await asyncio.gather(*(get(s, url, kind=MYSHOPIFY) for s in sessions for url in urls))
+    assert peak == 1
+    assert sorted(lines) == [0, 0, 0, 1, 1, 1]

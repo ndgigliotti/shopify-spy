@@ -70,11 +70,14 @@ def test_piped_scrape_help_content():
         "<output>/status/",
         "<output>/images/full/",
         "Exit status: 0",
-        "a bad --proxy or --impersonate",
+        "a bad --proxy, --proxy-file or --impersonate",
         "--impersonate with --user-agent",
         "switches the store to the next of chrome, safari, firefox (default: chrome)",
         "Fixed User-Agent header, never swapped; turns impersonation off",
-        "--no-rotate keeps one identity for the whole run (default: on)",
+        "--no-rotate keeps one identity and proxy for the whole run (default: on)",
+        "with --proxy-file, a refusal also moves the store to the next proxy, "
+        "and a 429 changes only the proxy",
+        "{session} in a line gets a per-store id",
         "squarespace reads a Squarespace store's product pages",
         "prestashop pages a PrestaShop store's category listings as JSON",
         "generic is for any other store (Wix, custom sites)",
@@ -83,7 +86,7 @@ def test_piped_scrape_help_content():
         "in the end-of-run summary and the status file",
         "Most requests in flight to one host at once",
         "they go out about one at a time",
-        "uv run --with 'shopify-spy>=0.6' python script.py",
+        "uv run --with 'shopify-spy>=",  # test_docs checks the minimum
         "./shopify-spy.yaml",
         "~/.config/shopify-spy/config.yaml",
     ):
@@ -102,6 +105,7 @@ def test_piped_help_lists_options_by_task():
     assert network.index("--user-agent") < network.index("-I, --impersonate BROWSER")
     assert network.index("-I, --impersonate BROWSER") < network.index("--rotate / --no-rotate")
     assert network.index("--rotate / --no-rotate") < network.index("--proxy")
+    assert network.index("--proxy") < network.index("--proxy-file FILE")
 
 
 def test_terminal_help_renders_rich_panels(monkeypatch):
@@ -156,6 +160,15 @@ def test_scrape_doc_defaults_come_from_scrape_options():
     assert f"(default {fields['max_concurrent_stores'].default};" in doc
     assert f"(default {fields['images'].default})" in doc
     assert "images_dir: Directory for downloaded images" in doc
+
+
+def test_scrape_doc_covers_proxy_lists():
+    doc = " ".join(inspect.getdoc(spy.scrape).split())
+    assert "proxies: A list of proxies" in doc
+    assert "{session}" in doc
+    for name in ("StoreResult.proxy", "proxy_line", "proxy_changes"):
+        assert name in doc, name
+    assert "never a faster pace" in doc
 
 
 def test_no_throttle_help_says_crawl_delay_still_applies():
