@@ -88,7 +88,7 @@ like when the one used seems wrong. The log file has the details.
 Branch on the exit status only to tell "some store produced items" from "none
 did" or "the command was wrong"; then read the status file for each store. The
 codes are listed under
-[Exit status](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/troubleshooting.md#exit-status).
+[Exit status](https://github.com/ndgigliotti/shopify-spy/blob/v0.7.0/docs/troubleshooting.md#exit-status).
 
 ## Config files
 
@@ -96,8 +96,8 @@ codes are listed under
 by default; options on the command line override it. A config file left in the
 working directory changes every run there, so check for one when results look
 odd. See
-[Configuration](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/cli.md#configuration).
+[Configuration](https://github.com/ndgigliotti/shopify-spy/blob/v0.7.0/docs/cli.md#configuration).
 
 More: `spy scrape --help`,
-[Command line](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/cli.md)
-and [Output](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/output.md#files).
+[Command line](https://github.com/ndgigliotti/shopify-spy/blob/v0.7.0/docs/cli.md)
+and [Output](https://github.com/ndgigliotti/shopify-spy/blob/v0.7.0/docs/output.md#files).
