@@ -11,7 +11,8 @@ The categories come from the sitemap (robots.txt's, else the sitemap module's
 homepage's ``prestashop.language.iso_code`` when the store lists it, else the first
 listed. The sitemap module writes one ``{shop}_{lang}_{n}_sitemap.xml`` per language,
 so only the chosen language's files are read when the index follows that naming.
-Without a sitemap, the homepage's category links are paged instead.
+Without a sitemap, the homepage's category links are paged instead, and the store
+is never complete: a homepage needn't link every category.
 
 A product appears in every category that holds it, so items are deduped by
 ``id_product`` and each is emitted the first time it is seen. An item is the listing
@@ -442,8 +443,9 @@ class _Store:
             await self._read_category(category)
         if not self.emitted:
             return await self._fall_back(self.reason())
-        complete = self.listing.complete if self.listing.roots else self.homepage_read
-        return complete and not self.incomplete
+        # A homepage's links needn't reach every category, so without a sitemap the
+        # store is never known to be complete
+        return bool(self.listing.roots) and self.listing.complete and not self.incomplete
 
     def _refused(self) -> int:
         """Categories whose first page was a 2xx without listing JSON or was
@@ -482,9 +484,6 @@ class _Store:
         """Read ``urls``' schema.org Product data as generic does; a store whose pages
         give none fails with ``reason`` first."""
         self.ctx.no_item_reason = reason
-        if not self.listing.roots:
-            # The homepage stands in for the sitemap: its links were all there was
-            self.listing.complete = self.homepage_read
         try:
             return await generic.read_pages(
                 self.ctx,

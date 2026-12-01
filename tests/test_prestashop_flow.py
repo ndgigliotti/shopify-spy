@@ -509,8 +509,8 @@ def test_without_a_sitemap_the_homepage_categories_are_paged():
     assert [i["id_product"] for i in items] == [1, 2, 3, 4, 5]
     assert f"{STORE}/en/content/1-about" not in requested(fetcher)
     [s] = result.stores
-    assert s.status == "ok"
-    assert s.complete is True
+    assert s.status == "partial"  # a homepage's links needn't reach every category
+    assert s.complete is False
 
 
 def test_without_a_sitemap_or_homepage_category_it_is_an_error():
@@ -665,10 +665,10 @@ def message(s):
     return s.errors[0].strip().splitlines()[-1].removeprefix("shopify_spy._prestashop.")
 
 
-def assert_from_product_pages(items, s, count):
+def assert_from_product_pages(items, s, count, status="ok"):
     assert len(items) == count
     assert {(i["platform"], i["source"]) for i in items} == {("prestashop", "product_page")}
-    assert s.status == "ok"
+    assert s.status == status
     assert s.products_from == "product pages"
     assert s.hint == "products came from product pages, not the category listings"
 
@@ -868,7 +868,7 @@ def test_without_a_sitemap_html_homepage_categories_read_its_product_links():
     add_listings(routes, {CLOTHES: [html()], ACCESSORIES: [html()]})
     with_product_pages(routes, PRODUCT_1)
     items, result, fetcher = scrape_ps(routes)
-    assert_from_product_pages(items, result.stores[0], 1)
+    assert_from_product_pages(items, result.stores[0], 1, status="partial")
     assert f"{STORE}/en/content/1-about" not in requested(fetcher)
 
 
@@ -889,7 +889,7 @@ def test_without_a_sitemap_or_homepage_product_link_the_fallback_is_an_error():
 def test_without_a_sitemap_homepage_product_links_alone_are_read():
     routes = with_product_pages({HOME: homepage(links=[PRODUCT_1])}, PRODUCT_1)
     items, result, fetcher = scrape_ps(routes)
-    assert_from_product_pages(items, result.stores[0], 1)
+    assert_from_product_pages(items, result.stores[0], 1, status="partial")
     assert listing_requests(fetcher) == []
 
 
