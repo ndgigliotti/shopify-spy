@@ -14,6 +14,7 @@ from shopify_spy import _detect, _runner
 from shopify_spy._fetch import DEFAULT_IMPERSONATE, FakeFetcher, FetchConnectionError, Seq
 from shopify_spy._generic import SITEMAP_PATHS
 from shopify_spy._magento import STORE_CONFIG_PATH
+from shopify_spy._results import NOT_DETECTED_HINT
 from shopify_spy._session import StoreContext
 from tests.flow_support import (
     FAST,
@@ -1010,7 +1011,7 @@ def test_generic_verdict_after_refused_probes_is_noted():
     routes = {HOME: html("<body></body>"), STORE_API_PROBE: (403, ""), STORE_CONFIG: (503, "")}
     _, result, _ = auto(routes, retries=0)
     [s] = result.stores
-    assert (s.platform, s.detection, s.status) == ("generic", "not_detected", "not_found")
+    assert (s.platform, s.detection, s.status) == ("generic", "not_detected", "error")
     assert s.detection_note == (
         "the homepage had no platform markers; the WooCommerce probe was refused (403); "
         "the Magento probe answered 503"
@@ -1190,3 +1191,32 @@ async def test_cancelled_homepage_joins_only_its_own_counts():
         await task
     # The in-flight homepage's 503 joins; the /products.json 404 doesn't
     assert session.stats.by_status == {503: 1}
+
+
+# --- Generic link following under auto ---
+
+
+def test_not_detected_dropped_shape_joins_the_hint():
+    blank = html("<body><div id='app'></div></body>")
+    locs = [f"{STORE}/products/p{i}" for i in range(40)]
+    routes = {SITEMAP: urlset(*locs), HOME: html("<body></body>"), **dict.fromkeys(locs, blank)}
+    _, result, _ = auto(routes)
+    [s] = result.stores
+    note = "dropped 1 URL shape after 12 pages without a Product: /products/{slug}"
+    assert (s.status, s.detection, s.detection_note) == ("error", "not_detected", None)
+    assert note in s.errors[0]
+    assert s.hint == f"{NOT_DETECTED_HINT}; {note}"
+
+
+def test_not_detected_link_walk_reuses_the_homepage():
+    goods = ["/products/a", "/products/b"]
+    routes = {
+        HOME: html("".join(f'<a href="{g}">x</a>' for g in goods)),
+        **{f"{STORE}{g}": product_page({"@type": "Product", "name": g}) for g in goods},
+    }
+    items, result, fetcher = auto(routes)
+    [s] = result.stores
+    assert (s.platform, s.detection) == ("generic", "not_detected")
+    assert len(items) == 2
+    assert s.status == "partial"
+    assert fetcher.count(HOME) == 1
