@@ -10,10 +10,11 @@ The categories of the default ``/{lang}/{id}-{slug}`` shape linked from the home
 are paged first, then those the sitemap lists (robots.txt's, else the sitemap
 module's ``/1_index_sitemap.xml``, else the well-known paths), deduped by URL. The
 sitemap is read in one language: the homepage's ``prestashop.language.iso_code``
-when the store lists it, else the first listed. The sitemap module writes one
-``{shop}_{lang}_{n}_sitemap.xml`` per language (``{shop}_{lang}_{domain}_{n}_...``
-on a multi-domain store), so only the chosen language's files of the store's domain
-are read when the index follows that naming. Only a store whose sitemap lists
+when the store lists it, else that of the categories it links, else the first
+listed. The sitemap module writes one ``{shop}_{lang}_{n}_sitemap.xml`` per
+language (``{shop}_{lang}_{domain}_{n}_...`` on a multi-domain store), so only the
+chosen language's files of the store's domain are read when the index follows that
+naming. Only a store whose sitemap lists
 default-shape categories can be complete: a homepage needn't link every category.
 
 When no default-shape category gives a product (custom routes, or none listed), up
@@ -517,8 +518,9 @@ class _Store:
         self.listing = generic._Listing(
             ctx,
             paths=SITEMAP_PATHS,
+            # The homepage's categories were paged in the language of its links
             choose=lambda sources: choose_sitemaps(
-                sources, self.homepage.language, self.listing.sites
+                sources, self.homepage.language or self.linked.language, self.listing.sites
             ),
             on_entry=self._note_entry,
         )

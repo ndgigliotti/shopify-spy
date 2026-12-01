@@ -553,9 +553,9 @@ _SCRAPE_DOC = """
             "prestashop" pages each category's listing as JSON (``?page=N&from-xhr``,
             the request the theme's own paging sends), with the homepage's
             categories first, then the sitemap's in one language (the homepage's,
-            else the first listed); on custom routes, up to five other pages are
-            requested as listings and the source of one that answers is paged. It
-            emits each product once, the first time it is seen
+            else its categories', else the first listed); on custom routes, up to
+            five other pages are requested as listings and the source of one that
+            answers is paged. It emits each product once, the first time it is seen
             (``source="category_listing"``, ``currency`` from the homepage). A
             category that fails or answers without listing JSON after a product was
             emitted makes the store partial; one answering 404 or 410 doesn't, and

@@ -292,6 +292,17 @@ def test_without_a_homepage_language_the_first_named_language_is_read():
     assert result.stores[0].complete is True
 
 
+def test_without_a_homepage_language_its_links_language_is_read():
+    fr_cat = category(3, "vetements", "fr")
+    home = homepage(script=False, links=[fr_cat])
+    routes, _, _ = two_language_store(home=home)
+    _, result, fetcher = scrape_ps(routes)
+    assert fetcher.count(FR_SITEMAP) == 1
+    assert fetcher.count(EN_SITEMAP) == 0
+    assert [r.url for r in listing_requests(fetcher)] == [listing_url(fr_cat, 1)]
+    assert result.stores[0].complete is True
+
+
 def test_index_children_named_otherwise_are_all_read_and_filtered_by_language():
     children = (f"{STORE}/sitemap-a.xml", f"{STORE}/sitemap-b.xml")
     routes, _, fr_cat = two_language_store(children, home=homepage(language="fr"))
