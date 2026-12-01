@@ -13,3 +13,14 @@ repos:
       - id: end-of-file-fixer
       - id: check-yaml
       - id: check-added-large-files
+
+  - repo: local
+    hooks:
+      - id: kingfisher
+        name: kingfisher (staged secrets)
+        language: python
+        additional_dependencies: [kingfisher-bin==2.20.0]
+        entry: >-
+          kingfisher scan . --staged --no-validate --no-update-check --quiet
+          --baseline-file .kingfisher-baseline.yaml
+        pass_filenames: false

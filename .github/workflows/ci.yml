@@ -59,6 +59,28 @@ jobs:
       - name: curl_cffi fetcher tests
         run: uv run pytest -v -m e2e tests/test_fetch_curl_cffi.py
 
+  secrets:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      # --branch HEAD keeps the scan to this commit's history; fetch-depth 0 also
+      # fetches unmerged branches. The baseline lists fake credentials in commits
+      # from before the kingfisher:ignore markers.
+      - name: Scan the tree and history for secrets
+        run: >-
+          uv run --only-dev kingfisher scan .
+          --no-validate --no-update-check
+          --git-history full --branch HEAD
+          --baseline-file .kingfisher-baseline.yaml
+          --exclude .venv --exclude __pycache__ --exclude build --exclude dist
+
   nix:
     runs-on: ubuntu-latest
 
