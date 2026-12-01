@@ -405,6 +405,17 @@ def listing_url(category: str, page: int) -> str:
     return f"{category}{separator}page={page}&from-xhr"
 
 
+def _without_paging(url: str) -> str:
+    """``url`` without the ``page`` and ``from-xhr`` parameters ``listing_url`` adds."""
+    parts = urllib.parse.urlsplit(url)
+    query = [
+        (name, value)
+        for name, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        if name not in ("page", "from-xhr")
+    ]
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
+
+
 def is_listing(data: Any) -> bool:
     """Whether a response's JSON is a category listing."""
     return (
@@ -855,12 +866,15 @@ class _Store:
         self.requested.add(_key(category))
         listings = self.listings
         page = 1
-        while await self._read_page(category, page, candidate):
+        url: str | None = category
+        while url is not None:
+            url = await self._read_page(url, page, candidate)
             page += 1
         return self.listings > listings
 
-    async def _read_page(self, category: str, page: int, candidate: bool = False) -> bool:
-        """Emit a listing page's new products; return whether to read the next page."""
+    async def _read_page(self, category: str, page: int, candidate: bool = False) -> str | None:
+        """Emit a listing page's new products; return the category URL to read the
+        next page from, or None when there is none to read."""
         url = listing_url(category, page)
         probing = candidate and page == 1
         session = self.ctx.session
@@ -873,7 +887,7 @@ class _Store:
                 return self._probe_missed()
             self.incomplete = True
             self._missed(page, "failed")
-            return False
+            return None
         if response is None:
             if probing:
                 return self._probe_missed()
@@ -882,7 +896,7 @@ class _Store:
                 self._missed(page, "robots")
             else:  # a redirect to a page already read: a pagination loop
                 self._missed(page, "skipped")
-            return False
+            return None
         if not response.ok:
             logger.info(
                 "PrestaShop %s: category %s answered %d", self.ctx.url, url, response.status
@@ -894,12 +908,12 @@ class _Store:
             if page == 1:
                 self.statuses[response.status] += 1
             self._missed(page)
-            return False
+            return None
         return await self._read_listing(response, category, page, probing)
 
     async def _read_listing(
         self, response: Response, category: str, page: int, probing: bool = False
-    ) -> bool:
+    ) -> str | None:
         data = response.json_or_none()
         if not is_listing(data):
             logger.info(
@@ -909,14 +923,14 @@ class _Store:
                 return self._probe_missed()
             self.incomplete = True
             self._missed(page, "not_json")
-            return False
+            return None
         if page == 1:
             self.listings += 1
         entries = data["products"]
         if not await self._emit_entries(entries, response.url) and page == 1:
             self._missed(page, "no_product")
         if not entries:
-            return False
+            return None
         pagination = data["pagination"]
         pages_count = _int(pagination.get("pages_count"))
         current = _int(pagination.get("current_page"))
@@ -931,8 +945,33 @@ class _Store:
                 page,
             )
             self.incomplete = True
-            return False
-        return pages_count is not None and page < pages_count
+            return None
+        moved = self._moved(category, response.url) if page == 1 else category
+        if moved is None or pages_count is None or page >= pages_count:
+            return None
+        return moved
+
+    def _moved(self, category: str, url: str) -> str | None:
+        """The URL to read a category's later pages from, given the URL its first
+        page answered from, or None when that is a category already requested.
+
+        A link without the language segment redirects to the store's language URL,
+        and the redirect drops the query: every later page of ``category`` would
+        redirect to the page just read, so later pages are read from the target.
+        """
+        target = _without_paging(url)
+        if (key := _key(target)) == _key(category):
+            return category
+        if key in self.requested:
+            return None
+        logger.info(
+            "PrestaShop %s: category %s redirected to %s; reading its later pages there",
+            self.ctx.url,
+            category,
+            target,
+        )
+        self.requested.add(key)
+        return target
 
     def _missed(self, page: int, outcome: str | None = None) -> None:
         """A category page without an item: count its category's outcome (its first
@@ -942,12 +981,11 @@ class _Store:
         if not self.emitted:
             self.ctx.no_item_reason = self.reason()
 
-    def _probe_missed(self) -> bool:
+    def _probe_missed(self) -> None:
         """A candidate whose first page answered no listing JSON: not a category."""
         self.probe_misses += 1
         if not self.emitted:
             self.ctx.no_item_reason = f"{self.reason()}; {PROBING}"
-        return False
 
     async def _emit_entries(self, entries: list[Any], url: str) -> bool:
         """Emit the entries not seen before; return whether any had an ``id_product``."""

@@ -397,6 +397,35 @@ def test_a_pagination_loop_stops():
     assert result.stores[0].status == "ok"
 
 
+def test_a_category_redirected_without_its_query_is_paged_at_the_target():
+    # A link without the language segment redirects to the language URL and drops
+    # ?page=N&from-xhr; the XHR headers still get listing JSON from the target
+    bare = category(3, "clothes", lang=None)
+    routes = store({}, extra=[bare])
+    routes[listing_url(bare, 1)] = redirect(CLOTHES)
+    routes[listing_url(bare, 2)] = redirect(CLOTHES)
+    routes[CLOTHES] = listing(entry(1), pages=2)
+    routes[listing_url(CLOTHES, 2)] = listing(entry(2), page=2, pages=2)
+    items, result, fetcher = scrape_ps(routes)
+    assert [i["id_product"] for i in items] == [1, 2]
+    assert fetcher.count(listing_url(bare, 2)) == 0
+    assert result.stores[0].status == "ok"
+    assert result.stores[0].complete
+
+
+def test_a_category_redirected_to_one_already_paged_stops():
+    bare = category(3, "clothes", lang=None)
+    pages = {CLOTHES: [listing(entry(1), pages=2), listing(entry(2), page=2, pages=2)]}
+    routes = store(pages, extra=[bare])
+    routes[listing_url(bare, 1)] = redirect(f"{CLOTHES}?page=1")
+    routes[f"{CLOTHES}?page=1"] = listing(entry(1), pages=2)
+    items, result, fetcher = scrape_ps(routes)
+    assert [i["id_product"] for i in items] == [1, 2]
+    assert fetcher.count(listing_url(CLOTHES, 2)) == 1
+    assert fetcher.count(listing_url(bare, 2)) == 0
+    assert result.stores[0].status == "ok"
+
+
 def test_a_listing_that_ignores_the_page_stops_and_is_partial():
     page_one = listing(entry(1), pages=5)
     pages = {CLOTHES: [page_one, page_one]}
