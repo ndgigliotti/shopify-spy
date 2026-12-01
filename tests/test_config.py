@@ -280,12 +280,12 @@ def test_default_config_template_has_commented_impersonate():
 @pytest.mark.parametrize(
     ("yaml_text", "locs"),
     [
-        ("network:\n  proxy: ftp://u:secret@h:1\n", {("network", "proxy")}),
+        ("network:\n  proxy: ftp://u:secret@h:1\n", {("network", "proxy")}),  # kingfisher:ignore
         (
-            "network:\n  proxy: ftp://u:secret@h:1\n  timeout: -1\n",
+            "network:\n  proxy: ftp://u:secret@h:1\n  timeout: -1\n",  # kingfisher:ignore
             {("network", "proxy"), ("network", "timeout")},
         ),
-        ("network:\n  - ftp://u:secret@h:1\n", {("network",)}),
+        ("network:\n  - ftp://u:secret@h:1\n", {("network",)}),  # kingfisher:ignore
     ],
 )
 def test_bad_network_proxy_error_hides_credentials(tmp_path, yaml_text, locs):
@@ -331,12 +331,15 @@ def test_proxy_list_defaults_to_none():
     ("yaml_text", "locs"),
     [
         (
-            "network:\n  proxies: [1, {gw: 'http://u1ser:s3cret@h:1'}]\n",
+            "network:\n  proxies: [1, {gw: 'http://u1ser:s3cret@h:1'}]\n",  # kingfisher:ignore
             {("network", "proxies", 0), ("network", "proxies", 1)},
         ),
-        ("network:\n  proxies: http://u1ser:s3cret@h:1\n", {("network", "proxies")}),
+        (
+            "network:\n  proxies: http://u1ser:s3cret@h:1\n",  # kingfisher:ignore
+            {("network", "proxies")},
+        ),
         ("network:\n  - proxies: [http://u1ser:s3cret@h:1]\n", {("network",)}),
-        ("- network: {proxies: [http://u1ser:s3cret@h:1]}\n", {()}),
+        ("- network: {proxies: [http://u1ser:s3cret@h:1]}\n", {()}),  # kingfisher:ignore
     ],
 )
 def test_bad_network_proxies_error_hides_credentials(tmp_path, yaml_text, locs):
@@ -354,7 +357,7 @@ def test_bad_network_proxies_error_hides_credentials(tmp_path, yaml_text, locs):
 
 def test_bad_non_proxy_value_keeps_its_input(tmp_path):
     path = tmp_path / "config.yaml"
-    path.write_text("network:\n  proxy: http://u:secret@h:1\n  timeout: abc\n")
+    path.write_text("network:\n  proxy: http://u:secret@h:1\n  timeout: abc\n")  # kingfisher:ignore
     with pytest.raises(ValidationError) as info:
         load_config_from_file(path)
     assert "input_value='abc'" in str(info.value)

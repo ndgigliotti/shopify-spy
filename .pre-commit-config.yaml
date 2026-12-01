@@ -1,8 +1,8 @@
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.9.4
+    rev: v0.15.7
     hooks:
-      - id: ruff
+      - id: ruff-check
         args: [--fix]
       - id: ruff-format
 
@@ -10,6 +10,20 @@ repos:
     rev: v5.0.0
     hooks:
       - id: trailing-whitespace
+        exclude: ^tests/fixtures/
       - id: end-of-file-fixer
+        exclude: ^tests/fixtures/
       - id: check-yaml
       - id: check-added-large-files
+
+  - repo: local
+    hooks:
+      - id: kingfisher
+        name: kingfisher (staged secrets)
+        language: python
+        # Same pin as the dev group in pyproject.toml, which CI runs.
+        additional_dependencies: [kingfisher-bin==2.20.0]
+        entry: >-
+          kingfisher scan . --staged --no-validate --no-update-check --quiet
+          --baseline-file .kingfisher-baseline.yaml
+        pass_filenames: false
