@@ -507,9 +507,13 @@ _SCRAPE_DOC = """
             currency; there are no BigCommerce collections. Generic stores (any
             other platform) are read from the product pages listed in their
             sitemaps: each page with schema.org Product JSON-LD (or microdata)
-            becomes an item, at one request per product. It is a best-effort
-            fallback for platforms without an adapter, so ``max_items_per_store``
-            and the throttle matter.
+            becomes an item, at one request per page. Pages are read best URL
+            shape first, a shape is dropped after 12 pages without a Product, and
+            same-site links are followed from listed pages without a Product and,
+            when the sitemaps give nothing, from the homepage (``nofollow`` and
+            robots.txt obeyed). Once a store has an item, it stops after 100 pages
+            without a new product. It is a best-effort fallback for platforms
+            without an adapter, so ``max_items_per_store`` and the throttle matter.
             Squarespace's robots.txt disallows ``?format=json``, so with
             ``respect_robots_txt`` (the default) "squarespace" reads the product
             pages its sitemap lists as "generic" does (``source="product_page"``);
@@ -642,10 +646,13 @@ _SCRAPE_DOC = """
     ``platform``; with "auto" no such hint is given, since detection chose). A
     store stopped by ``bail`` can also end ``error`` with a reason when its adapter
     recorded one (generic pages, or Squarespace collection pages, checked without a
-    product). An empty store is not a failure. A store's ``hint``
-    and ``products_from`` also name the ``myshopify.com`` domain a headless store's
-    products came from, and a challenged store's ``hint`` and ``challenge`` the kind
-    of Cloudflare challenge it answered with. Invalid URLs and options raise
+    product). An empty store is not a failure. A generic store ends partial when
+    it stopped after 100 pages without a new product while listed pages were
+    unread, or when all its products came from following the homepage's links;
+    ``StoreResult.stop_note`` says which, and the ``hint`` carries it. A store's
+    ``hint`` and ``products_from`` also name the ``myshopify.com`` domain a headless
+    store's products came from, and a challenged store's ``hint`` and ``challenge``
+    the kind of Cloudflare challenge it answered with. Invalid URLs and options raise
     ValueError at call time. Requests to non-public addresses (loopback, private
     networks, cloud metadata) are refused with a warning unless the store's own URL
     is on one.
