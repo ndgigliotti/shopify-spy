@@ -55,7 +55,7 @@ from shopify_spy._results import (
     RunResult,
     StoreResult,
     StoreStatus,
-    detection_hint,
+    fallback_hint,
 )
 from shopify_spy._utils import (
     blank_to_none,
@@ -1263,7 +1263,8 @@ def _display_status(store: StoreResult) -> str:
 
 
 def _store_hints(stores: list[StoreResult]) -> list[str]:
-    """``StoreResult.hint`` of each store that failed or produced nothing, with its host.
+    """``StoreResult.hint`` of each store that failed, produced nothing or has a stop
+    note (a partial generic store's), with its host.
 
     A store's products_from hint is left out once it has items, since the summary
     already shows where they came from, even when the store then failed.
@@ -1271,7 +1272,8 @@ def _store_hints(stores: list[StoreResult]) -> list[str]:
     return [
         f"{escape(_host(s.input_url))}: {escape(s.hint)}"
         for s in stores
-        if s.hint is not None and (s.items == 0 or (s.failed and s.products_from is None))
+        if s.hint is not None
+        and (s.items == 0 or ((s.failed or s.stop_note is not None) and s.products_from is None))
     ]
 
 
@@ -1352,10 +1354,11 @@ def summary_hints(stores: list[StoreResult], config: Config) -> list[str]:
 
     A store with its own hint is left out of the status hints, so that a proxy that
     failed, for one, isn't also blamed on the network or a certificate. A detection
-    hint names no fix for the cause, so its store keeps the status's advice.
+    hint or stop note names no fix for the cause, so its store keeps the status's
+    advice.
     """
     store_hints = _store_hints(stores)
-    stores = [s for s in stores if s.hint in (None, detection_hint(s))]
+    stores = [s for s in stores if s.hint in (None, fallback_hint(s))]
     present = {s.status for s in stores}
     hints = [hint(stores, config) for status, hint in _STATUS_HINTS.items() if status in present]
     return hints + store_hints

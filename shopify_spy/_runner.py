@@ -68,7 +68,7 @@ ADAPTERS: dict[str, Callable[[StoreContext, Emit], Awaitable[bool]]] = {
 
 
 # The adapters that take a detection response (StoreContext.take_prefetched)
-_REUSES_PREFETCHED = frozenset({"shopify", "bigcommerce", "prestashop"})
+_REUSES_PREFETCHED = frozenset({"shopify", "bigcommerce", "generic", "prestashop"})
 
 
 async def _auto(ctx: StoreContext, emit: Emit) -> bool:
@@ -189,6 +189,7 @@ class StoreState:
             suggested_platform=self.ctx.suggested_platform if self.ctx else None,
             products_from=self.ctx.products_from if self.ctx else None,
             query_disallowed=self.ctx.query_disallowed if self.ctx else False,
+            stop_note=self.ctx.stop_note if self.ctx else None,
             responses_by_status=dict(stats.by_status),
             robots_disallowed=stats.robots_disallowed,
             rate_limited_requests=stats.rate_limits,

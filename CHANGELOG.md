@@ -40,6 +40,21 @@
   or detection didn't end on its own (`--bail`, a shutdown or an error cut it
   short), so a script needn't read it from the hint
   ([#153](https://github.com/ndgigliotti/shopify-spy/issues/153)).
+- Generic stores follow same-site links. A listed page without a Product, such
+  as a category page, has its links read, and a store without a usable sitemap, or
+  whose listed pages give no item, is read from its homepage's links (with
+  `auto`, detection's homepage request is reused). Links go at most 3 deep (a
+  category's next pages don't count), 250 new ones a page and 1,000 linked pages
+  without a Product; `rel="nofollow"`, `sponsored` and `ugc` links, and the links on a page
+  whose robots meta tag or `X-Robots-Tag` says `nofollow`, aren't followed, and
+  robots.txt is obeyed. A page reached only by a link is emitted only when its
+  product wasn't already. A store whose products all came from the homepage's
+  links ends `partial`, since links can't show the whole catalog was reached
+  ([Generic](docs/platforms.md#generic), [#143](https://github.com/ndgigliotti/shopify-spy/issues/143)).
+- `StoreResult.stop_note`: why a generic store stopped short or what it left out,
+  such as `stopped after 100 pages without a new product; 40 listed pages unread`.
+  The store's hint carries it when no other hint applies, and so does the hint in
+  the status file and the end-of-run summary ([#152](https://github.com/ndgigliotti/shopify-spy/issues/152)).
 - A store that failed on a Cloudflare challenge gets a hint naming its kind, read
   from the page (a non-interactive, managed or interactive challenge, or a page
   embedding Turnstile), and that it needs a browser to pass, such as `the store
@@ -108,6 +123,21 @@
   rules in its body) is still treated as allowing everything, but is now reported
   apart from a missing one: a WARNING in the log, `StoreResult.robots_unreachable`,
   the status file and a note in the summary ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+- Generic stores read their listed pages from one queue ranked by URL shape (first
+  path segment, number of segments and what the last one looks like), learned
+  from which shapes give products in the run, instead of in listing order, so a
+  sitemap that lists hundreds of category pages before its products reaches the
+  products early. A shape that gives 12 pages without a Product is dropped and
+  logged (one at the site's root, such as `/{slug}`, never is), without making
+  the store partial; a store that ends with no item names
+  the dropped shapes in its error and hint ([#152](https://github.com/ndgigliotti/shopify-spy/issues/152)).
+- A generic store that has an item stops after 100 pages without a new product,
+  and ends `partial` when listed pages were still unread, with a hint saying how
+  many. It used to read the whole listing: one store spent 16 minutes on
+  redirected and missing category pages after its first product ([#152](https://github.com/ndgigliotti/shopify-spy/issues/152)).
+- Pages robots.txt disallows no longer count toward a generic or Squarespace
+  store's 50-page limit for pages without a Product; they are still never
+  requested and are still counted in the error message ([#152](https://github.com/ndgigliotti/shopify-spy/issues/152)).
 - `--ignore-robots` (`respect_robots_txt=False`) applies no robots.txt
   `Crawl-delay` or `Request-rate`. Before, the generic platform's read of
   robots.txt for its `Sitemap:` lines, under `squarespace` and `auto` too, set
