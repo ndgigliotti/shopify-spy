@@ -900,34 +900,6 @@ def test_custom_routes_read_the_product_sitemap_like_generic():
     assert pages(fetcher) == pages(generic_fetcher) == products_
 
 
-def test_sitemap_without_either_shape_pages_the_homepage_categories(caplog):
-    caplog.set_level(logging.INFO, logger="shopify_spy")
-    about = f"{STORE}/en/content/1-about"
-    home = homepage(links=[CLOTHES, ACCESSORIES, "/fr/3-vetements", "/en/content/1-about"])
-    routes = store(overlapping(), home=home)
-    routes[EN_SITEMAP] = cdata_urlset(HOME, about)
-    items, result, fetcher = scrape_ps(routes)
-    assert [i["id_product"] for i in items] == [1, 2, 3, 4, 5]
-    assert {i["source"] for i in items} == {"category_listing"}
-    assert about not in requested(fetcher)
-    assert not [u for u in requested(fetcher) if "/fr/" in u]
-    [s] = result.stores
-    assert (s.status, s.complete, s.products_from) == ("ok", True, None)
-    assert any("paging the homepage's category links" in m for m in prestashop_logs(caplog))
-
-
-def test_homepage_categories_without_listing_json_fall_back_to_the_sitemap_pages():
-    page = f"{STORE}/carrito-x-1234.html"
-    routes = store({CLOTHES: [html()]}, home=homepage(links=[CLOTHES, PRODUCT_1]))
-    routes[EN_SITEMAP] = cdata_urlset(page)
-    with_product_pages(routes, page, PRODUCT_1)
-    items, result, fetcher = scrape_ps(routes)
-    assert_from_product_pages(items, result.stores[0], 1)
-    assert [i["html_url"] for i in items] == [page]
-    assert fetcher.count(listing_url(CLOTHES, 1)) == 1
-    assert fetcher.count(PRODUCT_1) == 0
-
-
 def test_other_pages_without_product_data_name_both_shapes():
     about = f"{STORE}/en/content/1-about"
     routes = store({}, extra=[about])

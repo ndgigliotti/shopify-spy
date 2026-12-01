@@ -527,18 +527,16 @@ _SCRAPE_DOC = """
             product). The log says which source was read.
             "prestashop" pages each category's listing as JSON (``?page=N&from-xhr``,
             the request the theme's own paging sends), with the categories from the
-            sitemap in one language (the homepage's, else the first listed; the
-            homepage's category links without a sitemap or when it lists no URL of
-            PrestaShop's default shapes), and emits each product once, the first time it is seen
+            sitemap in one language (the homepage's, else the first listed), and
+            emits each product once, the first time it is seen
             (``source="category_listing"``, ``currency`` from the homepage). A
             category that fails or answers without listing JSON after a product was
             emitted makes the store partial; one answering 404 or 410 doesn't. When
             no listing gives a product (PrestaShop 1.6, a theme or module that
             changes the listing, robots.txt disallowing it, listings that all fail),
             or the sitemap lists no category or product URL of PrestaShop's default
-            shapes and the homepage links no such category, the listed product pages
-            are read as "generic" does (``source="product_page"``) and
-            ``products_from`` is "product pages".
+            shapes, the listed product pages are read as "generic" does
+            (``source="product_page"``) and ``products_from`` is "product pages".
         products: Scrape products (default {products}). Shopify only; WooCommerce,
             Magento, BigCommerce, generic, Squarespace and PrestaShop always scrape
             products.

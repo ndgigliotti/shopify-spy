@@ -52,21 +52,20 @@
 - A `prestashop` platform (`--platform prestashop`, `platform="prestashop"`) for
   PrestaShop 1.7 and 8 stores. It pages each category's listing as JSON
   (`?page=N&from-xhr`, the request the theme's own paging sends), with the
-  categories from the sitemap in one language (from the homepage's links without a
-  sitemap, or when it lists no URL of the default shapes), so a page of products
-  costs one request rather than one each. Each product is emitted once, the first
-  time a category lists it, as the listing entry without its cart URLs plus the
+  categories from the sitemap in one language, so a page of products costs one
+  request rather than one each. Each product is emitted once, the first time a
+  category lists it, as the listing entry without its cart URLs plus the
   homepage's `currency` (`PrestaShopProductItem`, `source: "category_listing"`);
   `category_name` is its default category, and its color variants get a unified
   row each, at the product's price. A category that fails or answers without
   listing JSON after a product was emitted makes the store partial. When no
   listing gives a product (PrestaShop 1.6, a theme or module that changes the
   listing, robots.txt disallowing it, listings that all fail), or the sitemap uses
-  custom routes and the homepage links no default-shape category, the listed
-  product pages are read as `generic` reads them (`source: "product_page"`), and
-  `StoreResult.products_from` and the status file's `products_from` say `product
-  pages`. `auto` detects PrestaShop from the homepage's `var prestashop` (1.7 and
-  8) or `var static_token` (1.6) ([PrestaShop](docs/platforms.md#prestashop),
+  custom routes, the listed product pages are read as `generic` reads them
+  (`source: "product_page"`), and `StoreResult.products_from` and the status
+  file's `products_from` say `product pages`. `auto` detects PrestaShop from the
+  homepage's `var prestashop` (1.7 and 8) or `var static_token` (1.6)
+  ([PrestaShop](docs/platforms.md#prestashop),
   [#146](https://github.com/ndgigliotti/shopify-spy/issues/146)).
 
 ### Changed
