@@ -98,6 +98,8 @@ for store in run.result.failed:
 
 An agent needs nothing installed. `uvx shopify-spy scrape --peek URL` shows an item's shape, and a script run with `uv run --with 'shopify-spy>=0.6' python script.py` filters and saves only what the task needs. The CLI is simpler for whole-catalog dumps and image downloads. Everything an agent needs to work this out is in `spy scrape --help`, which prints plain, complete text when piped, and in `help(spy.scrape)`.
 
+The [Agent Skill](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/install.md#agent-skill) goes further, with recipes, decision rules and politeness rules for the agent; install it with `spy skill install`, `gh skill install`, `npx skills add` or as a Claude Code plugin.
+
 ## Features
 
 - **Agent-friendly.** Built for AI agents, coding or personal, as much as for people:
@@ -131,8 +133,8 @@ By default (`--platform auto`) each store's platform is detected before it is sc
 
 ## Documentation
 
-- [Installation](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/install.md): uv, pipx, library installs, the `excel` extra, Nix
-- [Command line](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/cli.md): `scrape` and `init` options, the config file, proxies
+- [Installation](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/install.md): uv, pipx, library installs, the `excel` extra, Nix, the agent skill
+- [Command line](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/cli.md): `scrape`, `init` and `skill` options, the config file, proxies
 - [Platforms](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/platforms.md): how each platform is read, what it returns, its limits and when a store is partial
 - [Output](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/output.md): files, item shapes, the unified schema, Excel, images, working with the output
 - [Use as a library](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/library.md): the Python API, failures, options, schemas, async
