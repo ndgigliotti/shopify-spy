@@ -188,6 +188,34 @@ def _host(url):
     return url.removeprefix("http://")
 
 
+def _check_listing_store(listed, store_hits):
+    """Every distinct product once, in first-seen order, from the listings alone, in
+    the homepage's language only."""
+    assert [i["id_product"] for i in listed] == PRODUCT_IDS
+    assert {(i["platform"], i["source"], i["currency"]) for i in listed} == {
+        ("prestashop", "category_listing", "EUR")
+    }
+    assert not [i for i in listed if "add_to_cart_url" in i]
+    requested = [
+        f"{category}?page={page}&from-xhr"
+        for category, pages in CATEGORIES.items()
+        for page in range(1, len(pages) + 1)
+    ]
+    assert [store_hits.count(url) for url in requested] == [1] * len(requested)
+    assert f"{HTML_CATEGORY}?page=1&from-xhr" in store_hits
+    assert not [h for h in store_hits if h.endswith(".html")]
+    assert "/1_fr_0_sitemap.xml" not in store_hits
+    assert not [h for h in store_hits if h.startswith("/fr/")]
+
+
+def _check_fallback(fallback, url):
+    """Every listed product page read once, as a product_page item."""
+    assert {(i["platform"], i["source"]) for i in fallback} == {("prestashop", "product_page")}
+    assert sorted(i["html_url"] for i in fallback) == sorted(
+        f"{url}{_product_path(i)}" for i in PRODUCT_IDS
+    )
+
+
 def test_cli_pages_listings_and_falls_back_to_product_pages(tmp_path, stores):
     started = {s: stores(s) for s in ("store", "no_json", "robots_xhr")}
     urls = {s: url for s, (url, _) in started.items()}
@@ -205,30 +233,10 @@ def test_cli_pages_listings_and_falls_back_to_product_pages(tmp_path, stores):
         "robots_xhr": ("ok", "ok", len(PRODUCT_IDS), True, "product pages"),
     }, result.stdout + result.stderr
 
-    # Every distinct product once, in first-seen order, from the listings alone
-    listed = _items_of(items, urls["store"])
-    assert [i["id_product"] for i in listed] == PRODUCT_IDS
-    assert {(i["platform"], i["source"], i["currency"]) for i in listed} == {
-        ("prestashop", "category_listing", "EUR")
-    }
-    assert not [i for i in listed if "add_to_cart_url" in i]
-    store_hits = hits["store"]
-    for category, pages in CATEGORIES.items():
-        for page in range(1, len(pages) + 1):
-            assert store_hits.count(f"{category}?page={page}&from-xhr") == 1
-    assert f"{HTML_CATEGORY}?page=1&from-xhr" in store_hits
-    assert not [h for h in store_hits if h.endswith(".html")]
-    # Only the homepage's language is read
-    assert "/1_fr_0_sitemap.xml" not in store_hits
-    assert not [h for h in store_hits if h.startswith("/fr/")]
-
-    # Listings answering HTML: the product pages are read after the third category
+    _check_listing_store(_items_of(items, urls["store"]), hits["store"])
     for scenario in ("no_json", "robots_xhr"):
-        fallback = _items_of(items, urls[scenario])
-        assert {(i["platform"], i["source"]) for i in fallback} == {("prestashop", "product_page")}
-        assert sorted(i["html_url"] for i in fallback) == sorted(
-            f"{urls[scenario]}{_product_path(i)}" for i in PRODUCT_IDS
-        )
+        _check_fallback(_items_of(items, urls[scenario]), urls[scenario])
+    # Listings answering HTML: the product pages are read after the third category
     assert len([h for h in hits["no_json"] if "from-xhr" in h]) == 3
     # Disallowed by robots.txt: no listing URL is requested at all
     assert not [h for h in hits["robots_xhr"] if "from-xhr" in h]
