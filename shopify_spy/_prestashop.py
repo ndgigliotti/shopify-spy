@@ -81,7 +81,8 @@ _LANGUAGE = re.compile(r"^[a-z]{2}(?:-[a-z]{2})?$")
 _CATEGORY_SEGMENT = re.compile(r"^\d+-[^/]+$")
 _PRODUCT_SEGMENT = re.compile(r"^\d+-[^/]*\.html$")
 _MODULE_SITEMAP = re.compile(r"^\d+_([a-z]{2}(?:-[a-z]{2})?)_\d+_sitemap\.xml$")
-_PRESTASHOP_VAR = re.compile(r"\bvar\s+prestashop\s*=\s*")
+# The theme's global JS object, also a detection marker
+PRESTASHOP_VAR = re.compile(r"\bvar\s+prestashop\s*=\s*")
 _CURRENCY = re.compile(r"^[A-Za-z]{3}$")
 
 
@@ -217,7 +218,7 @@ def read_homepage(text: str, url: str) -> _Homepage:
 
 def _prestashop_var(text: str) -> dict[str, Any] | None:
     """The object assigned by the page's ``var prestashop = {...}``, if it parses."""
-    if (match := _PRESTASHOP_VAR.search(text)) is None:
+    if (match := PRESTASHOP_VAR.search(text)) is None:
         return None
     try:
         data, _ = json.JSONDecoder().raw_decode(text, match.end())

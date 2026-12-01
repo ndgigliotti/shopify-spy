@@ -23,6 +23,7 @@ import re
 
 from shopify_spy import _bigcommerce as bigcommerce
 from shopify_spy import _magento as magento
+from shopify_spy import _prestashop as prestashop
 from shopify_spy import _shopify as shopify
 from shopify_spy import _woocommerce as woocommerce
 from shopify_spy._fetch import Response
@@ -72,7 +73,7 @@ MARKERS: dict[str, tuple[re.Pattern[str], ...]] = {
     # The theme's global JS object (1.7 and 8) and 1.6's cart token variable; on the
     # ground truth they matched all 15 PrestaShop homepages and no other class's
     "prestashop": (
-        re.compile(r"\bvar\s+prestashop\s*="),
+        prestashop.PRESTASHOP_VAR,
         re.compile(r"\bvar\s+static_token\s*="),
     ),
 }
