@@ -10,6 +10,7 @@ import csv
 import dataclasses
 import io
 import json
+import os
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -517,6 +518,171 @@ def test_proxy_flag_reaches_library(cli, monkeypatch):
     assert seen["proxy"] == "http://u:p@gw:8000"
 
 
+USER = "u1ser"
+PASSWORD = "s3cret"  # ggignore: dummy proxy password
+
+
+def _proxy_file(tmp_path, *lines: str) -> Path:
+    path = tmp_path / "proxies.txt"
+    path.write_text("".join(f"{line}\n" for line in lines))
+    return path
+
+
+def _no_credentials(run) -> None:
+    for text in (run.stdout, run.stderr):
+        assert USER not in text
+        assert PASSWORD not in text
+
+
+def test_proxy_file_flag_spreads_stores_over_the_list(cli, monkeypatch, tmp_path):
+    seen = _seen_kwargs(monkeypatch)
+    lines = ["# gateways", f"gw1:8000:{USER}:{PASSWORD}", f"http://{USER}:{PASSWORD}@gw2:8000;"]
+    path = _proxy_file(tmp_path, *lines)
+    routes = merge(shop("a.test", 1), shop("b.test", 1))
+    run = cli(routes, "--proxy-file", str(path), "a.test", "b.test")
+    assert run.exit_code == 0, run.stderr
+    assert seen["proxies"] == lines
+    entries = {entry["url"]: entry for entry in run.status()["urls"]}
+    assert [
+        (entries[url]["proxy"], entries[url]["proxy_line"], entries[url]["proxy_changes"])
+        for url in ("a.test", "b.test")
+    ] == [("http://gw1:8000", 2, 0), ("http://gw2:8000", 3, 0)]
+    assert {r.proxy for r in run.fetchers[0].requests} == {
+        f"http://{USER}:{PASSWORD}@gw1:8000",
+        f"http://{USER}:{PASSWORD}@gw2:8000",
+    }
+    _no_credentials(run)
+    assert PASSWORD not in json.dumps(run.status())
+
+
+def test_missing_proxy_file_is_a_usage_error(cli, tmp_path):
+    run = cli(shop("shop.test", 1), "--proxy-file", str(tmp_path / "nope.txt"), "shop.test")
+    assert run.exit_code == 2
+    assert not run.requests
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (f"gw:1\n{USER}:{PASSWORD}:gw:2\n".encode(), "line 2: not an accepted form"),
+        (b"# only comments\n\n", ": no proxies"),
+        (f"gw:1:{USER}:\xff{PASSWORD}".encode("latin-1"), "not UTF-8 text"),
+        (f'{{"error": "bad key", "user": "{USER}:{PASSWORD}"}}'.encode(), "line 1: looks like"),
+    ],
+)
+def test_bad_proxy_file_is_a_one_line_error(cli, tmp_path, content, message):
+    path = tmp_path / "proxies.txt"
+    path.write_bytes(content)
+    run = cli(shop("shop.test", 1), "--proxy-file", str(path), "shop.test")
+    assert run.exit_code == 1
+    err = " ".join(run.stderr.split())
+    assert err.startswith(f"Error: can't read the proxy file {path}") or err.startswith(
+        f"Error: proxy file {path}"
+    )
+    assert message in err
+    assert "Invalid config file" not in err
+    assert "Traceback" not in err
+    _no_credentials(run)
+    assert not run.requests
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod can't make a file unreadable")
+@pytest.mark.skipif(
+    sys.platform != "win32" and os.geteuid() == 0,
+    reason="root reads files regardless of mode",
+)
+def test_unreadable_proxy_file_is_a_one_line_error(cli, tmp_path):
+    path = _proxy_file(tmp_path, f"gw:1:{USER}:{PASSWORD}")
+    path.chmod(0)
+    try:
+        run = cli(shop("shop.test", 1), "--proxy-file", str(path), "shop.test")
+    finally:
+        path.chmod(0o600)
+    assert run.exit_code == 1
+    assert " ".join(run.stderr.split()) == (
+        f"Error: can't read the proxy file {path}: Permission denied"
+    )
+    _no_credentials(run)
+    assert not run.requests
+
+
+def test_proxy_with_proxy_file_is_a_one_line_error(cli, tmp_path):
+    path = _proxy_file(tmp_path, "gw:1")
+    proxy = f"http://{USER}:{PASSWORD}@gw:2"
+    run = cli(shop("shop.test", 1), "--proxy", proxy, "--proxy-file", str(path), "shop.test")
+    assert run.exit_code == 1
+    assert run.stderr.strip() == "Error: --proxy and --proxy-file can't be combined; drop one"
+    _no_credentials(run)
+    assert not run.requests
+
+
+@pytest.mark.parametrize(
+    ("network", "keys"),
+    [
+        ([f"proxy: http://{USER}:{PASSWORD}@gw:1", "proxy_file: FILE"], "proxy and proxy_file"),
+        ([f"proxy: http://{USER}:{PASSWORD}@gw:1", f"proxies: [gw:2:{USER}:{PASSWORD}]"], None),
+        (["proxy_file: FILE", f"proxies: [gw:2:{USER}:{PASSWORD}]"], "proxy_file and proxies"),
+    ],
+)
+def test_config_with_two_proxy_settings_is_a_one_line_error(cli, tmp_path, network, keys):
+    path = _proxy_file(tmp_path, "gw:1")
+    config_file = tmp_path / "spy.yaml"
+    body = "".join(f"  {line.replace('FILE', str(path))}\n" for line in network)
+    config_file.write_text(f"network:\n{body}")
+    run = cli(shop("shop.test", 1), "-c", str(config_file), "shop.test")
+    assert run.exit_code == 1
+    err = " ".join(run.stderr.split())
+    expected = f"network.{keys.replace(' and ', ' and network.')}" if keys else "network.proxy"
+    assert err.startswith(f"Error: the config file sets {expected}")
+    assert "set only one of network.proxy, network.proxy_file and network.proxies" in err
+    assert "Invalid config file" not in err
+    assert run.stderr.count("Error") == 1
+    _no_credentials(run)
+    assert not run.requests
+
+
+@pytest.mark.parametrize(
+    ("in_config", "flag", "expected"),
+    [
+        ("proxy_file: FILE", ["--proxy", "http://cli:2"], ("http://cli:2", None)),
+        ("proxies: [gw:3]", ["--proxy", "http://cli:2"], ("http://cli:2", None)),
+        ("proxy: http://cfg:1", ["--proxy-file", "FILE"], (None, ["gw:1"])),
+        ("proxies: [gw:3]", ["--proxy-file", "FILE"], (None, ["gw:1"])),
+    ],
+)
+def test_proxy_flag_replaces_the_config_files_other_proxy_setting(
+    cli, monkeypatch, tmp_path, in_config, flag, expected
+):
+    seen = _seen_kwargs(monkeypatch)
+    path = _proxy_file(tmp_path, "gw:1")
+    config_file = tmp_path / "spy.yaml"
+    config_file.write_text(f"network:\n  {in_config.replace('FILE', str(path))}\n")
+    args = [arg.replace("FILE", str(path)) for arg in flag]
+    run = cli(shop("shop.test", 1), "-c", str(config_file), *args, "shop.test")
+    assert run.exit_code == 0, run.stderr
+    assert (seen["proxy"], seen["proxies"]) == expected
+
+
+def test_proxy_file_flag_overrides_config():
+    config = Config(network={"proxies": ["gw:3"]})
+    overridden = _overrides(config, proxy_file=Path("p.txt"))
+    assert (overridden.network.proxy_file, overridden.network.proxies) == (Path("p.txt"), None)
+    assert _overrides(config).network.proxies == ["gw:3"]
+
+
+@pytest.mark.parametrize("proxy_list", [True, False])
+def test_environment_proxy_is_not_checked_with_a_proxy_list(ca_env, monkeypatch, proxy_list):
+    """A list replaces the environment's proxies, so a malformed one doesn't matter."""
+    monkeypatch.setenv("HTTPS_PROXY", "ftp://env:1")
+    monkeypatch.setattr(cli_module, "FETCHER_FACTORY", None)
+    config = Config(network={"proxies": ["gw:1"]} if proxy_list else {})
+    if proxy_list:
+        cli_module._check_options(config, peek=True)
+    else:
+        with pytest.raises(ValueError, match="HTTPS_PROXY|environment"):
+            cli_module._check_options(config, peek=True)
+
+
 def test_impersonate_flag_overrides_config():
     config = Config(network={"impersonate": "firefox"})
     assert _overrides(config).to_kwargs()["impersonate"] == "firefox"
@@ -820,6 +986,9 @@ def test_status_file_lists_skipped_urls(cli, tmp_path):
         "detection_seconds": None,
         "products_from": None,
         "identity_changes": 0,
+        "proxy": None,
+        "proxy_line": None,
+        "proxy_changes": 0,
         "hint": None,
         "complete": False,
         "finish_reason": None,
@@ -1059,6 +1228,9 @@ def test_multi_url_store_that_failed(cli):
         "detection_seconds": None,
         "products_from": None,
         "identity_changes": 0,
+        "proxy": None,
+        "proxy_line": None,
+        "proxy_changes": 0,
         "hint": None,
         "complete": False,
         "finish_reason": "error",
@@ -1102,6 +1274,9 @@ def test_store_that_failed_after_scraping_items(cli):
         "detection_seconds": None,
         "products_from": None,
         "identity_changes": 0,
+        "proxy": None,
+        "proxy_line": None,
+        "proxy_changes": 0,
         "hint": None,
         "complete": False,
         "finish_reason": "error",
@@ -1189,6 +1364,9 @@ def test_diagnose_items(cli):
         "detection_seconds": None,
         "products_from": None,
         "identity_changes": 0,
+        "proxy": None,
+        "proxy_line": None,
+        "proxy_changes": 0,
         "hint": None,
         "complete": True,
         "finish_reason": "finished",
@@ -1649,6 +1827,49 @@ def test_summary_hints_keep_challenge_hint_of_errored_wix_store_with_items():
     assert summary_hints([store], Config()) == [f"store.com: {store.hint}"]
 
 
+STOP_NOTE = "stopped after 100 pages without a new product; 40 listed pages unread"
+
+
+def _partial_store(host, items=3):
+    return dataclasses.replace(
+        _failed_store(host, StoreStatus.partial),
+        platform="generic",
+        items=items,
+        complete=False,
+        stop_note=STOP_NOTE,
+    )
+
+
+def _printed_summary(monkeypatch, stores, *, quiet=False):
+    out = io.StringIO()
+    monkeypatch.setattr(cli_module, "console", Console(file=out, width=200))
+    cli_module._print_done(
+        sum(s.items for s in stores),
+        stores,
+        show_counter=False,
+        multi=len(stores) > 1,
+        paths=[],
+        quiet=quiet,
+    )
+    return out.getvalue()
+
+
+def test_summary_prints_a_partial_stores_stop_note_under_its_host(monkeypatch):
+    stores = [_partial_store("a.com"), dataclasses.replace(_partial_store("b.com"), stop_note=None)]
+    lines = _printed_summary(monkeypatch, stores).splitlines()
+    assert lines.index(f"  a.com: {STOP_NOTE}") > lines.index("  a.com: 3 items")
+    assert not any(line.startswith("  b.com: stopped") for line in lines)
+
+
+def test_quiet_summary_prints_a_partial_stores_stop_note(monkeypatch):
+    printed = _printed_summary(monkeypatch, [_partial_store("a.com")], quiet=True)
+    assert printed.splitlines() == [f"  a.com: {STOP_NOTE}"]
+
+
+def test_summary_hints_list_a_stop_note_of_a_store_with_items():
+    assert summary_hints([_partial_store("a.com")], Config()) == [f"a.com: {STOP_NOTE}"]
+
+
 def test_mixed_run_prints_failed_store_hint(cli):
     routes = merge(shop("ok.com", 2), {"https://woo.com/wp-json/": {"namespaces": ["wc/store/v1"]}})
     run = cli(routes, "https://ok.com", "https://woo.com")
@@ -1822,6 +2043,9 @@ def test_status_file_written_on_success(cli):
             "detection_seconds": None,
             "products_from": None,
             "identity_changes": 0,
+            "proxy": None,
+            "proxy_line": None,
+            "proxy_changes": 0,
             "hint": None,
             "complete": True,
             "finish_reason": "finished",

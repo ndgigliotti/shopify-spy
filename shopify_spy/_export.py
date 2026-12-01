@@ -474,6 +474,9 @@ def write_status(
     is ``StoreResult.detection``: "detected", "not_detected" (read as generic),
     "failed", or None when the platform was given; both are None for an invalid URL.
     ``detection_seconds`` is ``StoreResult.detection_seconds`` rounded to 0.1 s.
+    ``proxy`` (``scheme://host:port``, no credentials), ``proxy_line`` (its 1-based
+    line in the proxy file or list) and ``proxy_changes`` are the store's
+    ``StoreResult`` fields: None, None and 0 without a proxy list.
     ``complete``, ``finish_reason``, ``suggested_platform`` and ``robots_unreachable``
     are the store's ``StoreResult`` fields. ``data_file`` is the data file's absolute
     path, or None when none was written.
@@ -491,6 +494,9 @@ def write_status(
             ),
             "products_from": s.products_from,
             "identity_changes": s.identity_changes,
+            "proxy": s.proxy,
+            "proxy_line": s.proxy_line,
+            "proxy_changes": s.proxy_changes,
             "hint": s.hint,
             "complete": s.complete,
             "finish_reason": s.finish_reason,
@@ -510,6 +516,9 @@ def write_status(
             "detection_seconds": None,
             "products_from": None,
             "identity_changes": 0,
+            "proxy": None,
+            "proxy_line": None,
+            "proxy_changes": 0,
             "hint": None,
             "complete": False,
             "finish_reason": None,

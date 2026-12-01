@@ -26,14 +26,14 @@ To use it as a Python library (`import shopify_spy`), the package has to be in t
 uv add shopify-spy
 
 # A one-off script, no project or virtual environment needed
-uv run --with 'shopify-spy>=0.6' python script.py
+uv run --with 'shopify-spy>=0.7' python script.py
 ```
 
 A script can also declare the dependency itself ([inline script metadata](https://packaging.python.org/en/latest/specifications/inline-script-metadata/)), so `uv run script.py` works from any directory:
 
 ```python
 # /// script
-# dependencies = ["shopify-spy>=0.6"]
+# dependencies = ["shopify-spy>=0.7"]
 # ///
 import shopify_spy as spy
 ```
@@ -80,3 +80,37 @@ nix develop github:ndgigliotti/shopify-spy
 ```
 
 The CLI and the dev shell include Excel support, so `--format xlsx` works without the `excel` extra. In your own flake, `overlays.default` adds `python3Packages.shopify-spy` (for every Python version) and a top-level `shopify-spy`. As in nixpkgs, the library package leaves Excel support out; add it with `python3.withPackages (ps: [ ps.shopify-spy ] ++ ps.shopify-spy.optional-dependencies.excel)`.
+
+## Agent Skill
+
+Shopify Spy has an [Agent Skill](https://agentskills.io/specification) that teaches coding agents how to use it: when to peek, write a script or dump a catalog, how to read each store's status, and how to stay polite. The skill ships from 0.7.0, the first release that carries it. Agents that read `.agents/skills/` (such as Codex, Cursor and GitHub Copilot) or `.claude/skills/` (Claude Code) load it when a task calls for it. There are four ways to install it; use one per project.
+
+With [gh](https://cli.github.com/) 2.90 or later, where `gh skill` is a preview. `--agent` picks the agent whose directory it writes (non-interactively the default is `github-copilot`, which uses `.agents/skills/`), `--scope user` installs under the home directory, and `gh skill update` updates it later:
+
+```bash
+gh skill install ndgigliotti/shopify-spy shopify-spy@v0.7.0 --agent claude-code
+```
+
+With Node, through the [skills](https://github.com/vercel-labs/skills) CLI, which asks which agents to install for. `--skill shopify-spy` names the skill, so it doesn't also offer the repository's own release skill:
+
+```bash
+npx skills add ndgigliotti/shopify-spy@v0.7.0 --skill shopify-spy
+```
+
+In Claude Code, as a plugin. The marketplace pins the plugin to the release tag:
+
+```text
+/plugin marketplace add ndgigliotti/shopify-spy
+/plugin install shopify-spy@shopify-spy
+```
+
+From the package, with no Node or gh needed. `spy skill install` copies the skill that matches the installed version to `./.agents/skills/shopify-spy/` and `./.claude/skills/shopify-spy/`, and `--global` writes them under the home directory instead (see [`skill`](cli.md#skill)):
+
+```bash
+spy skill install
+uvx shopify-spy skill install    # without installing shopify-spy
+```
+
+The gh and npx lines are pinned to a release tag because the skill on `master` may describe behavior that no release has yet. An unpinned `npx skills add` clones `master`, and an unpinned `gh skill install` may fall back to it. When the package is upgraded, re-run the install so the skill matches.
+
+Keep to one installer per project. `spy skill install` over an `npx skills add` install refreshes that copy in place (the skills CLI's link is kept), but the files then no longer match its `skills-lock.json`, so `npx skills check` reports local changes and exits 1 unless the versions match. `spy skill install` refuses any other symlink, file or directory at its targets; remove it to switch installers.

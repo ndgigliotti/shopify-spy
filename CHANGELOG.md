@@ -1,28 +1,9 @@
 # Changelog
 
-## 0.7.0
+## 0.8.0
 
 ### Added
 
-- An `auto` platform (`--platform auto`, `platform="auto"`) that detects each
-  store's platform before scraping it, so one run can mix platforms. A
-  `/products.json` that answers a products list means Shopify, and that response
-  is the bulk pass's first page, so a Shopify store costs no extra request.
-  Otherwise one homepage request is read for Shopify, WooCommerce, Magento,
-  BigCommerce, Squarespace and Wix markers (BigCommerce reuses it for its token),
-  and the WooCommerce Store API and Magento's GraphQL `storeConfig` are probed only
-  when the markers are missing or conflict. Wix's visitor-token endpoint
-  (`/_api/v1/access-tokens`) is probed when Wix's markers are among several
-  platforms', and behind a homepage that is refused, challenged or fails while
-  `/products.json` answered. Every detection request obeys
-  robots.txt, retries and the throttle. A homepage request that is blocked,
-  refused, rate limited or unanswered gives the store its usual status (a
-  `/products.json` refusal alone moves on to the homepage). Detection has its own
-  `--bail`-length limit (not counting the waits robots.txt `Crawl-delay` or
-  `Request-rate` puts between its requests), and the chosen platform's scrape then
-  gets the full `--bail`, as with `--platform`, so a slow store can take up to twice
-  as long to give up
-  ([Auto](docs/platforms.md#auto), [#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
 - A `wix` platform (`--platform wix`, `platform="wix"`) that reads Wix Stores
   catalogs through the storefront GraphQL API the site's own store pages use, 100
   products a request, with the Wix Stores app's visitor token, so items have their
@@ -33,8 +14,34 @@
   undocumented: when it fails or refuses (a 403 or a challenge, not a 429), or
   lists no products, the product pages `/store-products-sitemap.xml` lists are read
   as `generic` reads them (`source="product_page"`), and `StoreResult.products_from`
-  says `product pages`. `auto` reads Wix stores with it rather than `generic`
+  says `product pages`. `auto` reads Wix stores with it rather than `generic`: the
+  homepage is read for Wix markers too (`static.parastorage.com` or the
+  `Wix.com Website Builder` generator tag), and Wix's visitor-token endpoint
+  (`/_api/v1/access-tokens`) is probed when Wix's markers are among several
+  platforms', and behind a homepage that is refused, challenged or fails while
+  `/products.json` answered
   ([Wix](docs/platforms.md#wix), [#147](https://github.com/ndgigliotti/shopify-spy/issues/147)).
+
+## 0.7.0
+
+### Added
+
+- An `auto` platform (`--platform auto`, `platform="auto"`) that detects each
+  store's platform before scraping it, so one run can mix platforms. A
+  `/products.json` that answers a products list means Shopify, and that response
+  is the bulk pass's first page, so a Shopify store costs no extra request.
+  Otherwise one homepage request is read for Shopify, WooCommerce, Magento,
+  BigCommerce and Squarespace markers (BigCommerce reuses it for its token), and
+  the WooCommerce Store API and Magento's GraphQL `storeConfig` are probed only
+  when the markers are missing or conflict. Every detection request obeys
+  robots.txt, retries and the throttle. A homepage request that is blocked,
+  refused, rate limited or unanswered gives the store its usual status (a
+  `/products.json` refusal alone moves on to the homepage). Detection has its own
+  `--bail`-length limit (not counting the waits robots.txt `Crawl-delay` or
+  `Request-rate` puts between its requests), and the chosen platform's scrape then
+  gets the full `--bail`, as with `--platform`, so a slow store can take up to twice
+  as long to give up
+  ([Auto](docs/platforms.md#auto), [#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
 - `StoreResult.detection`: `"detected"`, `"not_detected"` (read as generic),
   `"failed"` (no verdict; the status says why) or `None` when the platform was
   given. The status file has each store's `platform` and `detection`, and the
@@ -49,11 +56,50 @@
   own. A store that fails after detection gets a hint naming the platform chosen
   and that time, and after a `bail` suggests raising it or naming the platform
   ([#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
+- An [Agent Skill](docs/install.md#agent-skill) at `skills/shopify-spy/` that
+  teaches coding agents the workflow, gotchas and politeness rules for every
+  platform. Install it with `spy skill install [--global]`, which copies the skill
+  bundled in the package to `.agents/skills/` and `.claude/skills/`, with
+  `gh skill install` or `npx skills add` pinned to the release tag, or as a
+  Claude Code plugin from the repository's marketplace. `spy skill show` prints
+  its `SKILL.md` ([#77](https://github.com/ndgigliotti/shopify-spy/issues/77)).
 - A `detection_seconds` key in each store's status-file row, after `detection`:
   how long detection took, rounded to 0.1 s, or `null` when the platform was given
   or detection didn't end on its own (`--bail`, a shutdown or an error cut it
   short), so a script needn't read it from the hint
   ([#153](https://github.com/ndgigliotti/shopify-spy/issues/153)).
+- Proxy lists: `--proxy-file FILE` (`network.proxy_file` or `network.proxies` in
+  the config file, `proxies=[...]` in the library) spreads a run's stores over
+  several proxies, one per store for its run, assigned round-robin. Lines may be
+  URLs, `user:pass@host:port`, `host:port` or `host:port:user:pass`, with `#`
+  comments and Proxy-Seller's trailing `;`; a `{session}` in a line's credentials
+  gives each store its own session id on a rotating gateway. A 429 moves the
+  store to the next proxy or a fresh session, since rate limits are counted per
+  address; a 403 or challenge page, which can also be about the browser profile,
+  moves it to another profile in the same step. Once a switched-to proxy is
+  refused too, later refusals switch only the profile. `--no-rotate` turns both
+  off. A proxy that refuses its credentials (407), can't be reached or times
+  out for two stores is benched for the run. Pacing, robots.txt and concurrency
+  stay per store host, so a list never raises the request rate to a store.
+  `StoreResult` and the status file gain `proxy` (`scheme://host:port`, no
+  credentials), `proxy_line` and `proxy_changes`; credentials and session ids
+  never appear in logs, errors or output
+  ([Proxy lists](docs/cli.md#proxy-lists), [#156](https://github.com/ndgigliotti/shopify-spy/issues/156)).
+- Generic stores follow same-site links. A listed page without a Product, such
+  as a category page, has its links read, and a store without a usable sitemap, or
+  whose listed pages give no item, is read from its homepage's links (with
+  `auto`, detection's homepage request is reused). Links go at most 3 deep (a
+  category's next pages don't count), 250 new ones a page and 1,000 linked pages
+  without a Product; `rel="nofollow"`, `sponsored` and `ugc` links, and the links on a page
+  whose robots meta tag or `X-Robots-Tag` says `nofollow`, aren't followed, and
+  robots.txt is obeyed. A page reached only by a link is emitted only when its
+  product wasn't already. A store whose products all came from the homepage's
+  links ends `partial`, since links can't show the whole catalog was reached
+  ([Generic](docs/platforms.md#generic), [#143](https://github.com/ndgigliotti/shopify-spy/issues/143)).
+- `StoreResult.stop_note`: why a generic store stopped short or what it left out,
+  such as `stopped after 100 pages without a new product; 40 listed pages unread`.
+  The store's hint carries it when no other hint applies, and so does the hint in
+  the status file and the end-of-run summary ([#152](https://github.com/ndgigliotti/shopify-spy/issues/152)).
 - A store that failed on a Cloudflare challenge gets a hint naming its kind, read
   from the page (a non-interactive, managed or interactive challenge, or a page
   embedding Turnstile), and that it needs a browser to pass, such as `the store
@@ -104,6 +150,21 @@
   rules in its body) is still treated as allowing everything, but is now reported
   apart from a missing one: a WARNING in the log, `StoreResult.robots_unreachable`,
   the status file and a note in the summary ([#127](https://github.com/ndgigliotti/shopify-spy/issues/127)).
+- Generic stores read their listed pages from one queue ranked by URL shape (first
+  path segment, number of segments and what the last one looks like), learned
+  from which shapes give products in the run, instead of in listing order, so a
+  sitemap that lists hundreds of category pages before its products reaches the
+  products early. A shape that gives 12 pages without a Product is dropped and
+  logged (one at the site's root, such as `/{slug}`, never is), without making
+  the store partial; a store that ends with no item names
+  the dropped shapes in its error and hint ([#152](https://github.com/ndgigliotti/shopify-spy/issues/152)).
+- A generic store that has an item stops after 100 pages without a new product,
+  and ends `partial` when listed pages were still unread, with a hint saying how
+  many. It used to read the whole listing: one store spent 16 minutes on
+  redirected and missing category pages after its first product ([#152](https://github.com/ndgigliotti/shopify-spy/issues/152)).
+- Pages robots.txt disallows no longer count toward a generic or Squarespace
+  store's 50-page limit for pages without a Product; they are still never
+  requested and are still counted in the error message ([#152](https://github.com/ndgigliotti/shopify-spy/issues/152)).
 - `--ignore-robots` (`respect_robots_txt=False`) applies no robots.txt
   `Crawl-delay` or `Request-rate`. Before, the generic platform's read of
   robots.txt for its `Sitemap:` lines, under `squarespace` and `auto` too, set

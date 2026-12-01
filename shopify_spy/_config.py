@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from pydantic_core import PydanticCustomError
 
 from shopify_spy._fetch import validate_proxy
+from shopify_spy._proxies import read_proxy_file
 from shopify_spy._utils import blank_to_none
 
 OutputFormat = Literal["json", "jsonl", "csv", "xlsx", "xml"]
@@ -75,6 +76,10 @@ class NetworkConfig(_Section):
     verify_tls: bool = True
     max_concurrent_stores: int | None = Field(default=16, ge=1)  # None = no limit
     proxy: str | None = None  # None = HTTPS_PROXY/HTTP_PROXY/ALL_PROXY from the environment
+    # A proxy list, spread over stores; at most one of proxy, proxy_file and proxies
+    # is set, checked by the CLI so the error names the keys on one line
+    proxy_file: Path | None = None
+    proxies: list[str] | None = None
     # First browser profile (None = chrome), checked when the run starts
     impersonate: str | None = None
     rotate: bool = True  # Switch browser profile after a 403 or 429
@@ -83,6 +88,17 @@ class NetworkConfig(_Section):
     @classmethod
     def _check_proxy(cls, value: str | None) -> str | None:
         return None if value is None else validate_proxy(value)
+
+    def proxy_lines(self) -> tuple[list[str], str] | None:
+        """The proxy list's raw lines and a label for parse errors, or None without one.
+
+        Raises ValueError if ``proxy_file`` can't be read.
+        """
+        if self.proxy_file is not None:
+            return read_proxy_file(self.proxy_file), f"proxy file {self.proxy_file}"
+        if self.proxies is not None:
+            return self.proxies, "network.proxies"
+        return None
 
     @field_validator("user_agent")
     @classmethod
@@ -128,6 +144,7 @@ class Config(_Section):
             "verify_tls": self.network.verify_tls,
             "max_concurrent_stores": self.network.max_concurrent_stores,
             "proxy": self.network.proxy,
+            "proxies": None if (lines := self.network.proxy_lines()) is None else lines[0],
             "impersonate": self.network.impersonate,
             "rotate": self.network.rotate,
             "throttle": self.throttle.enabled,
@@ -171,6 +188,7 @@ network:
   retries: 2               # Retry failed requests
   # user_agent: MyBot/1.0 (+https://example.com)  # Custom user agent (turns impersonation off)
   # proxy: http://proxy.example.com:8080  # Fixed proxy (overrides HTTPS_PROXY)
+  # proxy_file: proxies.txt  # One proxy per line, spread over stores (see docs)
   # impersonate: safari  # First browser profile (default chrome)
   rotate: true             # Try another browser profile after a 403 or 429 (false = --no-rotate)
   respect_robots_txt: true
@@ -243,6 +261,14 @@ def load_config(config_path: Path | None = None) -> Config:
 
 
 _PROXY_LOC = ("network", "proxy")
+_PROXIES_LOC = ("network", "proxies")
+
+
+def _hides_input(loc: tuple[Any, ...]) -> bool:
+    """Whether an error at ``loc`` may show a proxy URL: one at network.proxy, in
+    network.proxies (an item's error included) or at a level that holds them (the
+    whole file, or all of network)."""
+    return _PROXY_LOC[: len(loc)] == loc or loc[:2] == _PROXIES_LOC
 
 
 def load_config_from_file(path: Path) -> Config:
@@ -273,9 +299,8 @@ def validate_config(data: Any, cli_locs: Mapping[tuple[str, str], str] | None = 
                 cli_errors.append(f"Invalid value for {option}: {error['msg']}")
             elif error["type"] == "extra_forbidden":
                 line_errors.append(_unknown_key_error(error))
-            # network.proxy may hold credentials, so hide the input of any error at
-            # it or at a level that contains it (the whole file, or all of network)
-            elif _PROXY_LOC[: len(error["loc"])] == error["loc"]:
+            # Proxy URLs may hold credentials
+            elif _hides_input(error["loc"]):
                 line_errors.append({**error, "input": "<hidden>"})
             else:
                 line_errors.append(error)

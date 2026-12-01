@@ -11,7 +11,7 @@ Each store is read by the adapter for its platform, chosen with `--platform` (`p
 | `bigcommerce` | Storefront GraphQL, with the homepage's token | 50 | yes | yes | yes | yes | no |
 | `squarespace` | product pages; `?format=json` with `--ignore-robots` | 1; about 200 with `--ignore-robots` | with `--ignore-robots` | yes | product pages only | product pages only | no |
 | `wix` | the storefront catalog API, with the site's visitor token | 100 | yes | yes | no | no | category names |
-| `generic` | product pages from the sitemaps | 1 | when the page lists them | when the page says | when the page says | when the page says | no |
+| `generic` | product pages from the sitemaps, and pages their links lead to | 1 | when the page lists them | when the page says | when the page says | when the page says | no |
 
 "Products per request" is the most a page of results holds. The adapters that read product pages make one request per product, so a large catalog takes many requests and, at the default one-second minimum gap per host, a long time; use `--limit` for a sample.
 
@@ -78,7 +78,7 @@ BigCommerce stores are read from the Storefront GraphQL API at `/graphql` with t
 
 Squarespace Commerce stores are read from the `/<collection>/p/<slug>` product pages their sitemap lists. Squarespace's robots.txt, the same on every site, disallows `?format=json`, so that's what the adapter reads by default.
 
-- **By default:** each product page's schema.org data, one request per product, often one offer per product without every variant or stock counts (`"source": "product_page"`).
+- **By default:** each product page's schema.org data, one request per product, often one offer per product without every variant or stock counts (`"source": "product_page"`). The pages are read in the sitemap's order, without `generic`'s ranking, dropped URL shapes, link following or 100-page stop, since every page read is a product page.
 - **With `--ignore-robots`:** each collection's `?format=json` pages, about 200 products a request, with every variant's price, sale price and stock (`"source": "format_json"`). Listed products the collections don't give are read from their product pages. `--ignore-robots` applies to every request of the run, and is the user's choice (see [Squarespace stores](troubleshooting.md#squarespace-stores)).
 - **Digital products** have no variants and are priced from the product itself.
 - **Partial:** a listed product page that fails or has no Product data, since every page read is a product page, or, with `--ignore-robots`, a collection page that can't be read.
@@ -95,9 +95,11 @@ Wix Stores sites are read from the storefront catalog API that the site's own st
 
 ## Generic
 
-`generic` reads the product pages the store's sitemaps list and keeps the schema.org Product data each page publishes for search engines, as JSON-LD or else microdata (see [Generic items](output.md#generic-items)). It finds the sitemaps through robots.txt's `Sitemap:` lines, then `/sitemap.xml`, `/sitemap_index.xml` and `/xmlsitemap.php`.
+`generic` reads the product pages the store's sitemaps list and keeps the schema.org Product data each page publishes for search engines, as JSON-LD or else microdata (see [Generic items](output.md#generic-items)). It finds the sitemaps through robots.txt's `Sitemap:` lines, then `/sitemap.xml`, `/sitemap_index.xml` and `/xmlsitemap.php`. A listed page without a Product, such as a category page, has its same-site links followed, and a store without a usable sitemap is read by following links from its homepage.
 
-- **Cost:** one request per page, product or not, so a store whose sitemaps list other pages first takes longer to reach its products. Before the first item, a store stops after 50 pages without a Product, or at `--bail` (see [Generic stores](troubleshooting.md#generic-stores)).
+- **Order:** the listed pages and the links found go into one queue, ranked by the shape of each URL (its first path segment, how many segments it has and what the last one looks like). Shapes that have given Product pages in the run are read first, so a sitemap that lists hundreds of category pages before its products reaches the products early. A shape that has given 12 pages without a Product is dropped, which the log notes; a shape at the site's root (`/{slug}`, `/{slug}.html`) isn't, since stores put products, categories and info pages there alike.
+- **Links:** only links on the store's own site are followed, up to 3 links from a listed page or the homepage (a category's next pages don't count as a step), 250 new links a page and 1,000 linked pages without a Product. Links marked `rel="nofollow"` (or `sponsored`, `ugc`), and every link on a page whose robots meta tag or `X-Robots-Tag` header says `nofollow`, aren't followed. The homepage is read for links when the store has no sitemap, when its sitemaps list no page, or when the first 5 pages read give no item.
+- **Cost:** one request per page, product or not. Before the first item, a store stops after 50 pages without a Product, or at `--bail`; after it, a store stops after 100 pages without a new product (see [Generic stores](troubleshooting.md#generic-stores)). Pages robots.txt disallows are never requested and count toward neither limit.
 - **What you get:** what the page publishes, which varies by store: often one offer or a price range rather than every variant, and rarely tags or stock counts. A `ProductGroup`'s variants come from both `hasVariant` and the variants that name it in `isVariantOf`. A store with regional sections in its sitemaps can return items in several currencies.
-- **Not read:** pages built in the browser (client-rendered stores), RDFa-only markup, and sitemaps the store neither names in robots.txt nor serves at the usual paths.
-- **Partial:** a sitemap or listed page that can't be read. A page that answers but has no Product doesn't make a store partial, since sitemaps also list category, blog and info pages.
+- **Not read:** pages built in the browser (client-rendered stores) and links that only scripts create, since no JavaScript is run, and RDFa-only markup.
+- **Partial:** a sitemap or listed page that can't be read, a store stopped after 100 pages without a new product while listed pages were still unread, or one whose products were all found by following links from the homepage, since links can't show the whole catalog was reached. The store's hint says which. A page that answers but has no Product doesn't make a store partial, since sitemaps also list category, blog and info pages, and neither does a dropped URL shape.

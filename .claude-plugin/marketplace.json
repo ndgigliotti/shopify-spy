@@ -1,0 +1,21 @@
+{
+  "name": "shopify-spy",
+  "owner": {
+    "name": "Nicholas Gigliotti"
+  },
+  "metadata": {
+    "description": "The shopify-spy Agent Skill for Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "shopify-spy",
+      "source": {
+        "source": "github",
+        "repo": "ndgigliotti/shopify-spy",
+        "ref": "v0.7.0"
+      },
+      "description": "Agent Skill for scraping product and collection data from Shopify, WooCommerce, Magento, BigCommerce, Squarespace and other stores with the shopify-spy CLI or Python library.",
+      "strict": false
+    }
+  ]
+}

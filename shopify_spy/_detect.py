@@ -31,6 +31,7 @@ from shopify_spy import _wix as wix
 from shopify_spy import _woocommerce as woocommerce
 from shopify_spy._fetch import Response
 from shopify_spy._policy import is_challenge
+from shopify_spy._proxies import ProxySnapshot
 from shopify_spy._session import (
     DETECT_HOMEPAGE,
     DETECT_PROBE,
@@ -158,6 +159,7 @@ class _Detection:
         # 200 challenge page's don't: alone they would make the store "empty")
         self.homepage_failed = False
         self.identity_before = ctx.session.identity
+        self.proxy_before: ProxySnapshot | None = None
         self.facts: list[str] = []
         self.inconclusive = False  # a request was refused, failed or ran out of time
         self.waiting_on: str | None = None
@@ -229,6 +231,8 @@ class _Detection:
         """Step 2, then step 3 when the markers don't settle it."""
         url = f"{self.ctx.url}/"
         self.identity_before = copy.copy(self.session.identity)
+        if self.session.proxy is not None:
+            self.proxy_before = self.session.proxy.snapshot()
         response, why = await self.fetch_homepage(url)
         if why is not None:
             return await self.no_homepage(why)
@@ -346,9 +350,12 @@ class _Detection:
         return await self.probe(_BLIND_PROBES) or self.not_detected()
 
     def restore_identity(self) -> None:
-        """Undo the homepage's profile switches: a store that refuses its HTML pages on
-        every profile may answer its JSON APIs on the first, as a pinned run sends."""
+        """Undo the homepage's profile and proxy switches: a store that refuses its HTML
+        pages on every profile or proxy may answer its JSON APIs on the first, as a
+        pinned run sends. Benched proxies stay benched, and switches stay counted."""
         self.session.identity = self.identity_before
+        if self.proxy_before is not None and self.session.proxy is not None:
+            self.session.proxy.restore(self.proxy_before)
 
     async def probe(self, candidates: tuple[str, ...] | list[str]) -> str | None:
         """Step 3: the first candidate an endpoint confirms, else None."""
