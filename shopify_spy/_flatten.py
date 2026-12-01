@@ -600,7 +600,8 @@ def _prestashop(item: dict[str, Any]) -> list[dict[str, Any]]:
     variants = dicts(item.get("main_variants"))
     cover = prestashop.image_urls({"cover": item.get("cover")})
     regular_price = _decimal(item.get("regular_price_amount"))
-    discounted = item.get("has_discount") is True and _below(summary.min_price, regular_price)
+    has_discount = item.get("has_discount")
+    discounted = has_discount is True and _below(summary.min_price, regular_price)
     product = {
         "platform": "prestashop",
         "kind": "product",
@@ -616,9 +617,7 @@ def _prestashop(item: dict[str, Any]) -> list[dict[str, Any]]:
         "currency": summary.currency,
         "min_price": summary.min_price,
         "max_price": summary.max_price,
-        "on_sale": has_discount
-        if isinstance(has_discount := item.get("has_discount"), bool)
-        else None,
+        "on_sale": has_discount if isinstance(has_discount, bool) else None,
         "variant_count": len(variants),
         "sku": item.get("reference"),
         "price": summary.min_price,
