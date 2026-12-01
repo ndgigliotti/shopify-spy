@@ -207,7 +207,8 @@ async def _fallback(
     With nothing read, raise WixError naming both reasons, since the catalog's 200
     (GraphQL errors included) would make diagnose() say empty. Two cases return
     instead: a 403 refusal with no 2xx counted, so diagnose() reports the refusal;
-    and an empty catalog, so a store whose sitemap lists nothing either is empty.
+    and an empty catalog, so a store whose sitemap lists no product page either is
+    empty.
     """
     logger.warning("Wix %s: %s; reading the product pages its sitemap lists", ctx.url, reason)
     ctx.no_item_reason = reason
@@ -233,7 +234,9 @@ async def _fallback(
         )
     except generic.GenericError as exc:
         pages_reason = str(exc)
-        complete = None
+        # A store with no products has no products sitemap, so the index lists only
+        # pages-sitemap.xml, whose pages are all turned down: as empty as no sitemap
+        complete = True if pages_reason.startswith(f"no product page ({PRODUCT_SHAPE})") else None
     else:
         if emitted:
             if empty_api:

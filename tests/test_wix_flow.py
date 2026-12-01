@@ -582,7 +582,17 @@ def test_empty_page_before_total_stops():
 
 
 @pytest.mark.parametrize(
-    "routes", [{}, {SITEMAP: urlset()}, pages(slugs=[])], ids=["no-sitemap", "empty", "no-locs"]
+    "routes",
+    [
+        {},
+        {SITEMAP: urlset()},
+        pages(slugs=[]),
+        {
+            SITEMAP: sitemapindex(PAGES_SITEMAP),
+            PAGES_SITEMAP: urlset(f"{STORE}/", f"{STORE}/about", f"{STORE}/shop"),
+        },
+    ],
+    ids=["no-sitemap", "empty", "no-locs", "pages-only"],
 )
 def test_empty_first_page_with_no_pages_is_empty(routes):
     items, result, _, _ = scrape_wix({0: wix_page([], 0)}, routes=routes)
