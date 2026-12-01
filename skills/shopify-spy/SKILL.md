@@ -60,8 +60,8 @@ look. Don't parse the CLI's terminal output; read its status file instead.
 Leave `--platform` out (`auto`, the default; `platform="auto"` in the library)
 and each store's platform is detected before it is scraped, so one run can mix
 platforms. Naming one skips detection: `shopify`, `woocommerce`, `magento`,
-`bigcommerce`, `squarespace`, `prestashop` or `generic`. Name it when you know it, or when a
-store's hint or `detection: failed` says to.
+`bigcommerce`, `squarespace`, `prestashop` or `generic`. Name it when you know
+it, or when a store's hint or `detection: failed` says to.
 
 - `shopify`, `woocommerce`, `magento` and `bigcommerce` read the platform's own
   API: many products per request, with variants and stock.

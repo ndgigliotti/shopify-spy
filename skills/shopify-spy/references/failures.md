@@ -29,7 +29,7 @@ Read the hint first: it is specific to the store and usually names the fix.
 | `unavailable` | 5xx errors, often an outage. Retry later, once. |
 | `tls_error` | The certificate failed verification. Behind a company proxy, the user can point `SSL_CERT_FILE` at its CA. `--insecure` (`verify_tls=False`) turns checking off; ask the user first. |
 | `no_response` | DNS, connection or proxy failure. Check the URL resolves. If a proxy is in use, the hint says to check it; the user fixes the proxy variable or proxy file, never you. With a proxy list, every proxy having failed (bad credentials, unreachable) ends the remaining stores here; the log names each benched line. |
-| `error` | Read `errors` or the log file. Common: a Magento or BigCommerce GraphQL answer without products, a BigCommerce theme without a Storefront API token (try `generic`), or a generic store without schema.org Product data, which can't be read. |
+| `error` | Read `errors` or the log file. Common: a Magento or BigCommerce GraphQL answer without products, a BigCommerce theme without a Storefront API token (try `generic`), a generic store without schema.org Product data, which can't be read, or a PrestaShop store whose category listings and product pages both gave no product. |
 | `stopped` | Interrupted or closed early before any item. Run it again if that wasn't intended. |
 | `invalid_url` | The status file skipped a malformed line in `--url-file`. Fix the line. |
 
@@ -47,6 +47,10 @@ Read the hint first: it is specific to the store and usually names the fix.
 - **Generic or Squarespace store failed with no Product data:** the pages are
   built in the browser or have no schema.org data. There is no other route;
   say so rather than reaching for another tool.
+- **PrestaShop `products_from` is `product pages`:** no category listing
+  answered JSON with a product (or the sitemap uses custom routes), so product
+  pages were read instead, one request per product, as `generic` reads them.
+  The items are fine; a big catalog takes longer, so sample with `--limit`.
 - **Magento `robots_blocked`:** many Magento stores disallow URLs with query
   strings, which covers the GraphQL query. The hint says so. Same rule: ask the
   user before `--ignore-robots`.
