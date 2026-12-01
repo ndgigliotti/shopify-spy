@@ -630,16 +630,14 @@ class _Store:
             ),
             ("homepage menu links", self._menu_links()),
         ]
-        seen = set(self.requested)
         chosen: list[tuple[str, list[str]]] = []
         for name, urls in sources:
-            kept = []
+            kept: dict[str, str] = {}
             for url in urls:
-                if _maybe_category(url) and (key := _key(url)) not in seen:
-                    seen.add(key)
-                    kept.append(url)
+                if _maybe_category(url) and (key := _key(url)) not in self.requested:
+                    kept.setdefault(key, url)
             if kept:
-                chosen.append((name, kept))
+                chosen.append((name, list(kept.values())))
         return chosen
 
     def _menu_links(self) -> list[str]:
@@ -652,10 +650,17 @@ class _Store:
     async def _probe(self) -> None:
         """Request up to ``PROBES`` candidates as listings, a source at a time in
         turn; once one answers listing JSON, page the rest of its source."""
-        sources = self._candidates()
-        order: list[tuple[str, str]] = []
+        # A page several sources list is probed for the first, but stays in each
+        # source's rest
+        seen: set[str] = set()
+        firsts: list[tuple[str, list[str], list[str]]] = []
+        for name, urls in self._candidates():
+            own = [url for url in urls if _key(url) not in seen]
+            seen.update(map(_key, own))
+            firsts.append((name, urls, own))
+        order: list[tuple[str, list[str], str]] = []
         for i in range(PROBES):
-            order += [(name, urls[i]) for name, urls in sources if i < len(urls)]
+            order += [(name, urls, own[i]) for name, urls, own in firsts if i < len(own)]
         order = order[:PROBES]
         if not order:
             return
@@ -667,12 +672,12 @@ class _Store:
             len(order),
         )
         self.ctx.no_item_reason = f"{self.reason()}; {PROBING}"
-        for name, url in order:
+        for name, urls, url in order:
             if await self._read_category(url, candidate=True):
                 break
         else:
             return
-        rest = [u for u in dict(sources)[name] if _key(u) not in self.requested]
+        rest = [u for u in urls if _key(u) not in self.requested]
         logger.info(
             "PrestaShop %s: %s answered listing JSON; paging the %d other %s",
             self.ctx.url,

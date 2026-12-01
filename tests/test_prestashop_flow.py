@@ -1277,6 +1277,21 @@ def test_homepage_menu_links_are_found_by_their_listing_without_a_sitemap():
     assert result.stores[0].status == "partial"
 
 
+def test_a_winning_source_pages_the_pages_an_earlier_source_also_lists():
+    a, b, c, d, x = (f"{STORE}/{name}" for name in ("a-cat", "b-cat", "c-cat", "d-cat", "x-cat"))
+    routes = store(
+        {a: [html()], b: [html()], x: [listing(entry(1))]}, home=menu_homepage([b, x, c, d], [])
+    )
+    routes[EN_SITEMAP] = gsitemap(*[(url, "0.8", False) for url in (a, b, c, d)])
+    add_listings(routes, {c: [listing(entry(2))], d: [listing(entry(3))]})
+    items, _, fetcher = scrape_ps(routes)
+    # x wins for the menu, whose other pages the sitemap's source listed first
+    assert [i["id_product"] for i in items] == [1, 2, 3]
+    assert [r.url for r in listing_requests(fetcher)] == [
+        listing_url(url, 1) for url in (a, x, b, c, d)
+    ]
+
+
 def test_bail_while_probing_says_so():
     async def hang(request):
         await asyncio.sleep(5)
