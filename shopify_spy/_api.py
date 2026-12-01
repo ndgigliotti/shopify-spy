@@ -534,8 +534,9 @@ _SCRAPE_DOC = """
             the site serves its own store pages, in the site's default language and
             currency (``source="catalog_api"``). That API is undocumented; when it
             fails, refuses (a 403 or a challenge, not a 429) or lists no products,
-            the product pages ``/store-products-sitemap.xml`` lists are read as
-            "generic" reads them (``source="product_page"``), and
+            the product pages ``/store-products-sitemap.xml`` lists are read for
+            their schema.org data, without following links
+            (``source="product_page"``), and
             ``StoreResult.products_from`` is "product pages". Generic stores (any
             other platform) are read from the product pages listed in their
             sitemaps: each page with schema.org Product JSON-LD (or microdata)
