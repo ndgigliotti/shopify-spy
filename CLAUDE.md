@@ -8,7 +8,7 @@ Shopify Spy is a Python library and CLI for extracting product and collection da
 uv sync --no-config         # Install dependencies (dev group included)
 uv run --no-config pytest   # Run tests (integration and e2e deselected by default)
 uv run --no-config ruff check . && uv run --no-config ruff format .  # Lint and format
-uv run --no-config kingfisher scan . --no-validate --no-update-check --branch HEAD --baseline-file .kingfisher-baseline.yaml --exclude .venv --exclude __pycache__ --exclude build --exclude dist  # Secret scan as CI runs it; mark fake credentials `# kingfisher:ignore`
+uv run --no-config kingfisher scan . --no-validate --no-update-check --branch HEAD --baseline-file .kingfisher-baseline.yaml --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude build --exclude dist  # Secret scan as CI runs it; mark fake credentials `# kingfisher:ignore`
 ```
 
 Always pass `--no-config`: a user-level uv config can write an `exclude-newer` block into `uv.lock`, which must not be committed.
