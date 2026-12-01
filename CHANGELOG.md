@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.8.0 (unreleased)
+
+### Added
+
+- A `prestashop` platform (`--platform prestashop`, `platform="prestashop"`) for
+  PrestaShop 1.7 and 8 stores. It pages each category's listing as JSON
+  (`?page=N&from-xhr`, the request the theme's own paging sends), with the
+  categories from the sitemap in one language, so a page of products costs one
+  request rather than one each. Each product is emitted once, the first time a
+  category lists it, as the listing entry without its cart URLs plus the
+  homepage's `currency` (`PrestaShopProductItem`, `source: "category_listing"`);
+  `category_name` is its default category, and its color variants get a unified
+  row each, at the product's price. A category that fails or answers without
+  listing JSON after a product was emitted makes the store partial. When no
+  listing gives a product (PrestaShop 1.6, a theme or module that changes the
+  listing, robots.txt disallowing it, listings that all fail), or the sitemap uses
+  custom routes, the listed product pages are read as `generic` reads them
+  (`source: "product_page"`), and `StoreResult.products_from` and the status
+  file's `products_from` say `product pages`. `auto` detects PrestaShop from the
+  homepage's `var prestashop` (1.7 and 8) or `var static_token` (1.6), reusing
+  that homepage request for the currency
+  ([PrestaShop](docs/platforms.md#prestashop),
+  [#146](https://github.com/ndgigliotti/shopify-spy/issues/146)).
+
 ## 0.7.0
 
 ### Added
@@ -9,8 +33,7 @@
   `/products.json` that answers a products list means Shopify, and that response
   is the bulk pass's first page, so a Shopify store costs no extra request.
   Otherwise one homepage request is read for Shopify, WooCommerce, Magento,
-  BigCommerce, Squarespace and PrestaShop markers (BigCommerce reuses it for its
-  token, PrestaShop for its currency), and
+  BigCommerce and Squarespace markers (BigCommerce reuses it for its token), and
   the WooCommerce Store API and Magento's GraphQL `storeConfig` are probed only
   when the markers are missing or conflict. Every detection request obeys
   robots.txt, retries and the throttle. A homepage request that is blocked,
@@ -88,24 +111,6 @@
   `StoreResult.challenged_homepage_only` hold the same facts. Requests are
   unchanged ([Challenge pages](docs/troubleshooting.md#challenge-pages),
   [#155](https://github.com/ndgigliotti/shopify-spy/issues/155)).
-- A `prestashop` platform (`--platform prestashop`, `platform="prestashop"`) for
-  PrestaShop 1.7 and 8 stores. It pages each category's listing as JSON
-  (`?page=N&from-xhr`, the request the theme's own paging sends), with the
-  categories from the sitemap in one language, so a page of products costs one
-  request rather than one each. Each product is emitted once, the first time a
-  category lists it, as the listing entry without its cart URLs plus the
-  homepage's `currency` (`PrestaShopProductItem`, `source: "category_listing"`);
-  `category_name` is its default category, and its color variants get a unified
-  row each, at the product's price. A category that fails or answers without
-  listing JSON after a product was emitted makes the store partial. When no
-  listing gives a product (PrestaShop 1.6, a theme or module that changes the
-  listing, robots.txt disallowing it, listings that all fail), or the sitemap uses
-  custom routes, the listed product pages are read as `generic` reads them
-  (`source: "product_page"`), and `StoreResult.products_from` and the status
-  file's `products_from` say `product pages`. `auto` detects PrestaShop from the
-  homepage's `var prestashop` (1.7 and 8) or `var static_token` (1.6)
-  ([PrestaShop](docs/platforms.md#prestashop),
-  [#146](https://github.com/ndgigliotti/shopify-spy/issues/146)).
 
 ### Changed
 
