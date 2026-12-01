@@ -6,13 +6,23 @@ application/json`` and ``X-Requested-With: XMLHttpRequest``). This is the core
 faceted-search controller, not a theme feature, and it pages the category's products
 (32 per page by default) with ``pagination.pages_count``.
 
-The categories come from the sitemap (robots.txt's, else the sitemap module's
-``/1_index_sitemap.xml``, else the well-known paths), in one language: the
-homepage's ``prestashop.language.iso_code`` when the store lists it, else the first
-listed. The sitemap module writes one ``{shop}_{lang}_{n}_sitemap.xml`` per language,
-so only the chosen language's files are read when the index follows that naming.
-Without a sitemap, the homepage's category links are paged instead, and the store
-is never complete: a homepage needn't link every category.
+The categories of the default ``/{lang}/{id}-{slug}`` shape linked from the homepage
+are paged first, then those the sitemap lists (robots.txt's, else the sitemap
+module's ``/1_index_sitemap.xml``, else the well-known paths), deduped by URL. The
+sitemap is read in one language: the homepage's ``prestashop.language.iso_code``
+when the store lists it, else the first listed. The sitemap module writes one
+``{shop}_{lang}_{n}_sitemap.xml`` per language (``{shop}_{lang}_{domain}_{n}_...``
+on a multi-domain store), so only the chosen language's files of the store's domain
+are read when the index follows that naming. Only a store whose sitemap lists
+default-shape categories can be complete: a homepage needn't link every category.
+
+When no default-shape category gives a product (custom routes, or none listed), up
+to ``PROBES`` other pages are requested as listings, taken in turn from three
+sources: the sitemap module's entries at priority 0.8 without an image (where it
+puts categories), the pages of sitemaps named for categories, and the homepage's
+menu links. Listing JSON in the answer is what shows a page is a category; anything
+else just moves on. Once one answers, the rest of its source is paged the same way,
+and the store is never complete.
 
 A product appears in every category that holds it, so items are deduped by
 ``id_product`` and each is emitted the first time it is seen. An item is the listing
@@ -22,12 +32,14 @@ listing has none) and ``source="category_listing"``. A category that fails or
 answers without listing JSON makes the store incomplete; one that no longer exists
 (404 or 410) doesn't.
 
-When no listing gives a product (PrestaShop 1.6, a theme or module that changes the
-controller, robots.txt disallowing it, listings that all fail), or the language lists
-no category of the default shape, the listed product pages' schema.org data is read
-instead, through ``generic.read_pages``. A store whose sitemap uses custom routes
-(neither default shape) has the pages generic would read read that way. Either sets
-``products_from`` to "product pages" once the first such item is emitted.
+When no listing gives a product (a theme or module that changes the controller,
+robots.txt disallowing it, listings that all fail, or no category found), or the
+homepage is PrestaShop 1.6's (``var static_token`` without ``var prestashop``; no
+listing is requested), pages are read for their schema.org data instead, through
+``generic.read_pages``: the listed product pages of the default shape when there
+are any, else the pages generic would read (the sitemap's, else the homepage's
+links), following links as generic does. Either sets ``products_from`` to "product
+pages" once the first such item is emitted.
 """
 
 from __future__ import annotations
@@ -46,6 +58,7 @@ from typing import Any
 from shopify_spy import _generic as generic
 from shopify_spy._fetch import Response
 from shopify_spy._session import Emit, RequestFailed, RequestKind, StoreContext
+from shopify_spy._sitemap import UrlEntry
 from shopify_spy._utils import canonicalize_url, dicts, hostname
 from shopify_spy._woocommerce import GONE, _site
 
@@ -70,9 +83,15 @@ LISTING_HEADERS = {
     "Accept": "application/json, text/javascript, */*; q=0.01",
     "X-Requested-With": "XMLHttpRequest",
 }
-# Categories answering without listing JSON (or disallowed) before the store falls
-# back to product pages: one odd category shouldn't send a JSON store there
+# Categories from one source (the homepage's, the sitemap's) answering without
+# listing JSON (or disallowed) before that source is given up: one odd category
+# shouldn't send a JSON store to product pages
 FALLBACK_AFTER = 3
+# Other pages requested as listings when no default-shape category gave a product
+PROBES = 5
+# Pages in a row of a probed source's rest that answer no listing JSON before the
+# rest is given up
+CANDIDATE_MISSES = 20
 # The sitemap module's file for shop 1, which robots.txt doesn't always name
 SITEMAP_PATHS = ("/1_index_sitemap.xml", *generic.SITEMAP_PATHS)
 READING_SITEMAPS = "still reading the sitemaps; no category listing requested yet"
@@ -80,9 +99,43 @@ READING_SITEMAPS = "still reading the sitemaps; no category listing requested ye
 _LANGUAGE = re.compile(r"^[a-z]{2}(?:-[a-z]{2})?$")
 _CATEGORY_SEGMENT = re.compile(r"^\d+-[^/]+$")
 _PRODUCT_SEGMENT = re.compile(r"^\d+-[^/]*\.html$")
-_MODULE_SITEMAP = re.compile(r"^\d+_([a-z]{2}(?:-[a-z]{2})?)_\d+_sitemap\.xml$")
+# A multi-domain store's module names each file for its domain too
+# (1_en_www.shop.test_0_sitemap.xml)
+_MODULE_SITEMAP = re.compile(r"^\d+_([a-z]{2}(?:-[a-z]{2})?)_(?:([^_/]+)_)?\d+_sitemap\.xml$")
 # The theme's global JS object, also a detection marker
 PRESTASHOP_VAR = re.compile(r"\bvar\s+prestashop\s*=\s*")
+# 1.6's cart token, also a detection marker; 1.6 has no listing JSON
+STATIC_TOKEN_VAR = re.compile(r"\bvar\s+static_token\s*=")
+# Path segments of pages that aren't categories: CMS, modules, brands, the customer
+# and cart pages, and the listings of all products (new, discounted, best-selling)
+_NOT_CATEGORY = frozenset(
+    {
+        "content",
+        "module",
+        "modules",
+        "brand",
+        "brands",
+        "manufacturer",
+        "supplier",
+        "cart",
+        "order",
+        "my-account",
+        "login",
+        "contact",
+        "contact-us",
+        "password-recovery",
+        "stores",
+        "sitemap",
+        "search",
+        "prices-drop",
+        "new-products",
+        "best-sales",
+        "guest-tracking",
+        "order-history",
+        "identity",
+        "addresses",
+    }
+)
 _CURRENCY = re.compile(r"^[A-Za-z]{3}$")
 
 
@@ -108,36 +161,75 @@ def _is_category(segments: list[str]) -> bool:
 
 
 def _is_product(segments: list[str]) -> bool:
-    if not segments or len(segments) > 3 or not _PRODUCT_SEGMENT.match(segments[-1]):
+    if not segments or not _PRODUCT_SEGMENT.match(segments[-1]):
         return False
-    return len(segments) < 3 or bool(_LANGUAGE.match(segments[0]))
+    # 1.6's CMS route is content/{id}-{slug}.html
+    return len(segments) == 1 or segments[-2] not in ("content", "module")
 
 
 def is_product_url(url: str) -> bool:
-    """Whether ``url`` is a product page of the default route: ``/{id}-{slug}.html``,
-    after an optional language segment and an optional category segment."""
+    """Whether ``url`` is a product page: its last segment is ``{id}-{slug}.html``,
+    after any segments (a language, a category or a nested category path, as URL
+    modules write them) other than a CMS page's ``content``."""
     return (segments := _segments(url)) is not None and _is_product(segments)
 
 
-def choose_sitemaps(sources: list[str], language: str | None) -> list[str]:
+def choose_sitemaps(
+    sources: list[str], language: str | None, sites: set[str] | None = None
+) -> list[str]:
     """The sitemaps to read for one language: when some follow the sitemap module's
     ``{shop}_{lang}_{n}_sitemap.xml`` naming, those of ``language`` if any (else of
-    the first-named language) and every one named otherwise; else all of them."""
-    named = [(source, _module_language(source)) for source in sources]
-    languages = [lang for _, lang in named if lang is not None]
+    the first-named language) and every one named otherwise; else all of them. A
+    module file named for a domain outside ``sites`` (a multi-domain store's other
+    shops) is left out."""
+    named = [(source, _module_name(source)) for source in sources]
+    if sites is not None:
+        named = [
+            (source, name)
+            for source, name in named
+            if name is None or name[1] is None or _site(name[1].lower()) in sites
+        ]
+    languages = [name[0] for _, name in named if name is not None]
     if not languages:
-        return sources
+        return [source for source, _ in named]
     chosen = language if language in languages else languages[0]
-    return [source for source, lang in named if lang in (None, chosen)]
+    return [source for source, name in named if name is None or name[0] == chosen]
 
 
-def _module_language(source: str) -> str | None:
+def _module_name(source: str) -> tuple[str, str | None] | None:
+    """A module sitemap's language and domain (None if it names none), or None for
+    a sitemap named otherwise."""
     try:
         name = urllib.parse.urlsplit(source).path.rsplit("/", 1)[-1]
     except ValueError:
         return None
     match = _MODULE_SITEMAP.match(name)
-    return match.group(1) if match else None
+    return (match.group(1), match.group(2)) if match else None
+
+
+def _is_category_sitemap(source: str) -> bool:
+    """Whether a sitemap's file name or query names categories (an lgsitemaps
+    ``category_1_1`` child, a ``?type=category`` one)."""
+    try:
+        parts = urllib.parse.urlsplit(source)
+    except ValueError:
+        return False
+    return "categor" in f"{parts.path.rsplit('/', 1)[-1]}?{parts.query}".lower()
+
+
+def _maybe_category(url: str) -> bool:
+    """Whether ``url`` could be a category under a custom route: no query, not a
+    language's home, no segment of a page that isn't one."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    segments = [s for s in parts.path.split("/") if s]
+    if parts.query or not segments or segments[-1].endswith(".php"):
+        return False
+    if len(segments) == 1 and _LANGUAGE.match(segments[0]):
+        return False
+    return not any(segment.lower() in _NOT_CATEGORY for segment in segments)
 
 
 @dataclass
@@ -147,6 +239,7 @@ class _Pages:
     categories: list[str] = field(default_factory=list)
     products: list[str] = field(default_factory=list)
     others: list[str] = field(default_factory=list)
+    listed: list[str] = field(default_factory=list)  # all three, in listed order
     language: str | None = None  # None when the store has no language segment
 
 
@@ -168,6 +261,7 @@ def sort_pages(urls: list[str], language: str | None) -> _Pages:
     for url, segments in split:
         if segments and segments[0] in others:
             continue
+        pages.listed.append(url)
         if _is_category(segments):
             pages.categories.append(url)
         elif _is_product(segments):
@@ -185,17 +279,24 @@ def _category_languages(paths: list[list[str]]) -> list[str]:
 
 @dataclass
 class _Homepage:
-    """What the homepage says: its ``var prestashop`` currency and language, and its
-    on-site links."""
+    """What the homepage says: its ``var prestashop`` currency and language, its
+    on-site links and those of them inside a menu, and whether it is 1.6's."""
 
     currency: str | None = None
     language: str | None = None
     links: list[str] = field(default_factory=list)
+    menu: list[str] = field(default_factory=list)
+    marked: bool = False  # var prestashop or var static_token
+    legacy: bool = False  # var static_token without var prestashop
 
 
 def read_homepage(text: str, url: str) -> _Homepage:
-    """The homepage's currency, language and on-site links."""
-    homepage = _Homepage(links=_links(text, url))
+    """The homepage's currency, language, on-site links and version."""
+    links, menu = _links(text, url)
+    homepage = _Homepage(links=links, menu=menu)
+    var = PRESTASHOP_VAR.search(text) is not None
+    homepage.marked = var or STATIC_TOKEN_VAR.search(text) is not None
+    homepage.legacy = homepage.marked and not var
     data = _prestashop_var(text)
     if data is None:
         return homepage
@@ -221,31 +322,58 @@ def _prestashop_var(text: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+_VOID = frozenset(
+    {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"}
+)
+
+
 class _LinkParser(HTMLParser):
+    """``<a href>`` values, each with whether it sits in a ``<nav>`` or an element
+    whose id or class names a menu (where themes put the category tree)."""
+
     def __init__(self) -> None:
         super().__init__()
-        self.hrefs: list[str] = []
+        self.hrefs: list[tuple[str, bool]] = []
+        self._open: list[tuple[str, bool]] = []  # open elements, with whether a menu
+        self._menus = 0  # menus among them
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "a":
-            self.hrefs += [value for name, value in attrs if name == "href" and value]
+            in_menu = self._menus > 0
+            self.hrefs += [(value, in_menu) for name, value in attrs if name == "href" and value]
+        if tag in _VOID:
+            return
+        menu = tag == "nav" or any(
+            name in ("id", "class") and value and "menu" in value.lower() for name, value in attrs
+        )
+        self._open.append((tag, menu))
+        self._menus += menu
+
+    def handle_endtag(self, tag: str) -> None:
+        # Closing an element closes the unclosed ones inside it (<li> without </li>)
+        for i in range(len(self._open) - 1, -1, -1):
+            if self._open[i][0] == tag:
+                self._menus -= sum(menu for _, menu in self._open[i:])
+                del self._open[i:]
+                return
 
 
-def _links(text: str, base: str) -> list[str]:
-    """The page's on-site ``<a href>`` URLs, without fragments, in order."""
+def _links(text: str, base: str) -> tuple[list[str], list[str]]:
+    """The page's on-site ``<a href>`` URLs, without fragments, in order, and those
+    of them found inside a menu."""
     parser = _LinkParser()
     with contextlib.suppress(AssertionError):  # HTMLParser on badly broken markup
         parser.feed(text)
     site = _site(hostname(base))
-    links: dict[str, None] = {}
-    for href in parser.hrefs:
+    links: dict[str, bool] = {}
+    for href, in_menu in parser.hrefs:
         try:
             url = urllib.parse.urljoin(base, href.strip()).split("#", 1)[0]
         except ValueError:
             continue
         if url.startswith(("http://", "https://")) and _site(hostname(url)) == site:
-            links[url] = None
-    return list(links)
+            links[url] = links.get(url, False) or in_menu
+    return list(links), [url for url, in_menu in links.items() if in_menu]
 
 
 def listing_url(category: str, page: int) -> str:
@@ -360,6 +488,22 @@ _OUTCOMES = {
     "robots": "disallowed by robots.txt",
     "skipped": "redirected to a page already read",
 }
+LEGACY_REASON = "PrestaShop 1.6 homepage (var static_token, no var prestashop)"
+PROBING = "requesting other pages as listings"
+
+
+def _key(url: str) -> str:
+    try:
+        return canonicalize_url(url)
+    except ValueError:
+        return url
+
+
+def _is_priority(entry: UrlEntry, value: float) -> bool:
+    try:
+        return entry.priority is not None and float(entry.priority) == value
+    except ValueError:
+        return False
 
 
 class _Store:
@@ -373,29 +517,197 @@ class _Store:
         self.listing = generic._Listing(
             ctx,
             paths=SITEMAP_PATHS,
-            choose=lambda sources: choose_sitemaps(sources, self.homepage.language),
+            choose=lambda sources: choose_sitemaps(
+                sources, self.homepage.language, self.listing.sites
+            ),
+            on_entry=self._note_entry,
         )
-        self.pages = _Pages()
+        self.linked = _Pages()  # the homepage's links
+        self.pages = _Pages()  # the sitemap's pages, else the homepage's links
+        self.from_sitemap = False  # self.pages came from the sitemap
         self.source_of: dict[str, str] = {}  # each drained page's sitemap
+        # Pages the sitemap module lists at its category priority without an image
+        self.category_priority: set[str] = set()
         self.outcomes: Counter[str] = Counter()  # categories by _OUTCOMES key
         self.statuses: Counter[int] = Counter()  # categories by non-2xx status
+        self.probe_misses = 0  # pages requested as listings that answered none
+        self.listings = 0  # first pages that answered listing JSON
+        self.requested: set[str] = set()  # categories and candidates requested, by key
         self.seen: set[str] = set()
         self.emitted = False
         self.incomplete = False  # a category page that should have been read wasn't
+        self.sitemap_categories = False  # the sitemap's default-shape categories were paged
+        self.probed = False  # other pages were requested as listings
 
     async def run(self) -> bool:
         await self._read_homepage()
-        self.ctx.no_item_reason = READING_SITEMAPS
-        locs = await self._drain()
-        listed = locs if self.listing.roots else self.homepage.links
-        self.pages = sort_pages(listed, self.homepage.language)
-        if self.pages.categories:
-            return await self._page_categories()
-        count = len(self.pages.products) + len(self.pages.others)
-        if self.pages.products:
-            return await self._fall_back(
-                f"no category page ({CATEGORY_SHAPE}) among {count} pages listed"
+        language = self.homepage.language
+        self.linked = sort_pages(self.homepage.links, language)
+        listings = not self.homepage.legacy
+        if not listings:
+            logger.info(
+                "PrestaShop %s: %s; reading product pages, not category listings",
+                self.ctx.url,
+                LEGACY_REASON,
             )
+        elif self.linked.categories:
+            await self._page_categories(self.linked, "the homepage")
+        if not self.emitted:
+            tried = self.outcomes or self.statuses
+            self.ctx.no_item_reason = (
+                f"{self.reason()}; still reading the sitemaps" if tried else READING_SITEMAPS
+            )
+        locs = await self._drain()
+        self.from_sitemap = bool(locs)
+        self.pages = sort_pages(locs or self.homepage.links, language or self.linked.language)
+        if listings:
+            if self.from_sitemap and self.pages.categories:
+                await self._page_categories(self.pages, "the sitemap")
+                self.sitemap_categories = True
+            if not self.emitted:
+                await self._probe()
+        if self.emitted:
+            # A homepage's links needn't reach every category, and pages found to be
+            # categories by probing don't show that every one was found
+            return (
+                self.sitemap_categories
+                and not self.probed
+                and self.listing.complete
+                and not self.incomplete
+            )
+        return await self._without_listing_item()
+
+    async def _page_categories(self, pages: _Pages, where: str) -> None:
+        """Page the categories not requested yet, unless ``FALLBACK_AFTER`` of them
+        refuse before any item."""
+        todo = [category for category in pages.categories if _key(category) not in self.requested]
+        if not todo:
+            return
+        logger.info(
+            "PrestaShop %s: paging %d category listings%s from %s",
+            self.ctx.url,
+            len(todo),
+            f" ({pages.language})" if pages.language else "",
+            where,
+        )
+        if not self.emitted:
+            self.ctx.no_item_reason = f"no category listing answered yet; {len(todo)} to page"
+        refused = self._refused()
+        for category in todo:
+            if not self.emitted and self._refused() - refused >= FALLBACK_AFTER:
+                break
+            await self._read_category(category)
+
+    def _refused(self) -> int:
+        """Categories whose first page was a 2xx without listing JSON or was
+        disallowed by robots.txt: signs the store doesn't serve listings as JSON.
+        A gone, failed or productless category says nothing either way."""
+        return self.outcomes["not_json"] + self.outcomes["robots"]
+
+    def _note_entry(self, source: str, entry: UrlEntry) -> None:
+        # The sitemap module (gsitemap) lists categories at 0.8 and products at 0.9
+        # with their images; other generators differ, so only its files count
+        if not entry.image and _module_name(source) is not None and _is_priority(entry, 0.8):
+            self.category_priority.add(entry.loc.split("#", 1)[0])
+
+    def _candidates(self) -> list[tuple[str, list[str]]]:
+        """Pages that may be categories under custom routes, by source, best first."""
+        sitemap = self.pages.others if self.from_sitemap else []
+        sources = [
+            (
+                "sitemap entries at the category priority",
+                [url for url in sitemap if url in self.category_priority],
+            ),
+            (
+                "category sitemap pages",
+                [url for url in sitemap if _is_category_sitemap(self.source_of.get(url, ""))],
+            ),
+            ("homepage menu links", self._menu_links()),
+        ]
+        seen = set(self.requested)
+        chosen: list[tuple[str, list[str]]] = []
+        for name, urls in sources:
+            kept = []
+            for url in urls:
+                if _maybe_category(url) and (key := _key(url)) not in seen:
+                    seen.add(key)
+                    kept.append(url)
+            if kept:
+                chosen.append((name, kept))
+        return chosen
+
+    def _menu_links(self) -> list[str]:
+        """The homepage's links that aren't of a default shape, those in a menu if
+        any; ``.html`` pages are left out, as products and CMS pages end so."""
+        others = [url for url in self.linked.others if not url.endswith(".html")]
+        menu = set(self.homepage.menu)
+        return [url for url in others if url in menu] or others
+
+    async def _probe(self) -> None:
+        """Request up to ``PROBES`` candidates as listings, a source at a time in
+        turn; once one answers listing JSON, page the rest of its source."""
+        sources = self._candidates()
+        order: list[tuple[str, str]] = []
+        for i in range(PROBES):
+            order += [(name, urls[i]) for name, urls in sources if i < len(urls)]
+        order = order[:PROBES]
+        if not order:
+            return
+        self.probed = True
+        logger.info(
+            "PrestaShop %s: no category listing gave a product; requesting %d other pages "
+            "as listings",
+            self.ctx.url,
+            len(order),
+        )
+        self.ctx.no_item_reason = f"{self.reason()}; {PROBING}"
+        for name, url in order:
+            if await self._read_category(url, candidate=True):
+                break
+        else:
+            return
+        rest = [u for u in dict(sources)[name] if _key(u) not in self.requested]
+        logger.info(
+            "PrestaShop %s: %s answered listing JSON; paging the %d other %s",
+            self.ctx.url,
+            url,
+            len(rest),
+            name,
+        )
+        misses = 0
+        for url in rest:
+            if misses >= CANDIDATE_MISSES:
+                logger.info(
+                    "PrestaShop %s: %d %s in a row answered no listing JSON; stopping",
+                    self.ctx.url,
+                    misses,
+                    name,
+                )
+                break
+            misses = 0 if await self._read_category(url, candidate=True) else misses + 1
+
+    async def _without_listing_item(self) -> bool:
+        """Read pages for their schema.org data, or say why there are none."""
+        if not self.pages.listed:
+            return await self._nothing_listed()
+        count = len(self.pages.listed)
+        if self.homepage.legacy:
+            reason = f"{LEGACY_REASON}; no category listing requested"
+        elif self.outcomes or self.statuses:
+            reason = self.reason()
+        else:
+            if self.pages.products:
+                reason = f"no category page ({CATEGORY_SHAPE}) among {count} pages listed"
+            else:
+                reason = (
+                    f"no category or product page ({CATEGORY_SHAPE} or {PRODUCT_SHAPE}) "
+                    f"among {count} pages listed"
+                )
+            if self.probe_misses:
+                reason = f"{reason}; {self._probe_note()}"
+        return await self._fall_back(reason)
+
+    async def _nothing_listed(self) -> bool:
         if not self.listing.roots:
             if not (self.listing.answered or self.homepage_read):
                 return False  # diagnose() reports the homepage's and sitemaps' 403 or robots.txt
@@ -407,69 +719,27 @@ class _Store:
             raise PrestaShopError(
                 f"no sitemap found at {', '.join(self.listing.tried)}; {homepage}"
             )
-        if self.pages.others:
-            reason = (
-                f"no category or product page ({CATEGORY_SHAPE} or {PRODUCT_SHAPE}) "
-                f"among {count} pages listed"
-            )
-            logger.info("PrestaShop %s: %s; reading the listed pages instead", self.ctx.url, reason)
-            return await self._read_pages(self._custom_pages(), reason)
         if (reason := self.listing.no_page_reason(None)) is not None:
             raise PrestaShopError(reason)
         return self.listing.complete  # the sitemap listed nothing: empty
 
-    async def _page_categories(self) -> bool:
-        """Page every category, or fall back to product pages once the listings
-        look like they won't give a product."""
-        logger.info(
-            "PrestaShop %s: paging %d category listings%s",
-            self.ctx.url,
-            len(self.pages.categories),
-            f" ({self.pages.language})" if self.pages.language else "",
-        )
-        self.ctx.no_item_reason = (
-            f"no category listing answered yet; {len(self.pages.categories)} to page"
-        )
-        for category in self.pages.categories:
-            if not self.emitted and self._refused() >= FALLBACK_AFTER:
-                break
-            await self._read_category(category)
-        if not self.emitted:
-            return await self._fall_back(self.reason())
-        # A homepage's links needn't reach every category, so without a sitemap the
-        # store is never known to be complete
-        return bool(self.listing.roots) and self.listing.complete and not self.incomplete
-
-    def _refused(self) -> int:
-        """Categories whose first page was a 2xx without listing JSON or was
-        disallowed by robots.txt: signs the store doesn't serve listings as JSON.
-        A gone, failed or productless category says nothing either way."""
-        return self.outcomes["not_json"] + self.outcomes["robots"]
-
     async def _fall_back(self, reason: str) -> bool:
-        """Read the language's product pages, else the pages generic would read;
-        ``reason`` says why the listings gave no product."""
+        """Read the sitemap's product pages of the default shape, else the pages
+        generic would read; ``reason`` says why the listings gave no product."""
         logger.info("PrestaShop %s: %s; reading product pages instead", self.ctx.url, reason)
-        if self.pages.products:
+        if self.from_sitemap and self.pages.products:
             return await self._read_pages(self.pages.products, reason, keep=is_product_url)
-        if pages := self._custom_pages():
-            return await self._read_pages(pages, reason)
-        # read_pages without a URL would walk the sitemaps again or, on the homepage
-        # path, probe other platforms and return False, which diagnose() reads as empty
-        if self.listing.roots:
-            where = ", ".join(self.listing.roots)
-        else:
-            where = f"no sitemap found at {', '.join(self.listing.tried)}"
-        raise PrestaShopError(f"{reason}; no product page to read ({where})")
+        return await self._read_pages(self._generic_pages(), reason)
 
-    def _custom_pages(self) -> list[str]:
-        """The listed pages generic would read: those of the product sitemaps when
-        any sitemap read is one, else every one."""
-        if not self.listing.roots:
-            return []
-        sources = list(dict.fromkeys(self.source_of.get(url, "") for url in self.pages.others))
+    def _generic_pages(self) -> list[str]:
+        """The pages generic would read: those of the product sitemaps when any
+        sitemap read is one, else every listed one; without an on-site sitemap page,
+        the homepage's links. Generic follows their links in turn."""
+        if not self.from_sitemap:
+            return self.pages.listed
+        sources = list(dict.fromkeys(self.source_of.get(url, "") for url in self.pages.listed))
         chosen = set(generic._prefer_products(sources))
-        return [url for url in self.pages.others if self.source_of.get(url, "") in chosen]
+        return [url for url in self.pages.listed if self.source_of.get(url, "") in chosen]
 
     async def _read_pages(
         self, urls: list[str], reason: str, keep: Callable[[str], bool] | None = None
@@ -488,6 +758,8 @@ class _Store:
                 listing=self.listing,
                 urls=urls,
                 reason_prefix=reason,
+                # A store whose homepage carries PrestaShop's markers is one
+                hint=not self.homepage.marked,
             )
         except generic.GenericError as exc:
             raise PrestaShopError(str(exc)) from exc
@@ -531,24 +803,37 @@ class _Store:
                     self.source_of[url] = self.listing.source_of.get(loc, "")
         return locs
 
-    async def _read_category(self, category: str) -> None:
-        page = 1
-        while await self._read_page(category, page):
-            page += 1
+    async def _read_category(self, category: str, candidate: bool = False) -> bool:
+        """Page a category; return whether its first page answered listing JSON.
 
-    async def _read_page(self, category: str, page: int) -> bool:
+        A ``candidate`` is a page that may not be a category: until its first page
+        answers listing JSON, any other answer only shows it isn't one.
+        """
+        self.requested.add(_key(category))
+        listings = self.listings
+        page = 1
+        while await self._read_page(category, page, candidate):
+            page += 1
+        return self.listings > listings
+
+    async def _read_page(self, category: str, page: int, candidate: bool = False) -> bool:
         """Emit a listing page's new products; return whether to read the next page."""
         url = listing_url(category, page)
+        probing = candidate and page == 1
         session = self.ctx.session
         robots_before = session.stats.robots_disallowed
         try:
             response = await session.get(url, headers=LISTING_HEADERS)
         except RequestFailed as exc:
             logger.info("PrestaShop %s: category %s failed: %s", self.ctx.url, category, exc)
+            if probing:
+                return self._probe_missed()
             self.incomplete = True
             self._missed(page, "failed")
             return False
         if response is None:
+            if probing:
+                return self._probe_missed()
             if session.stats.robots_disallowed > robots_before:
                 logger.info("PrestaShop %s: robots.txt disallows %s", self.ctx.url, url)
                 self._missed(page, "robots")
@@ -559,23 +844,31 @@ class _Store:
             logger.info(
                 "PrestaShop %s: category %s answered %d", self.ctx.url, url, response.status
             )
+            if probing:
+                return self._probe_missed()
             # A 404 or 410 is a category that no longer exists
             self.incomplete = self.incomplete or response.status not in GONE
             if page == 1:
                 self.statuses[response.status] += 1
             self._missed(page)
             return False
-        return await self._read_listing(response, category, page)
+        return await self._read_listing(response, category, page, probing)
 
-    async def _read_listing(self, response: Response, category: str, page: int) -> bool:
+    async def _read_listing(
+        self, response: Response, category: str, page: int, probing: bool = False
+    ) -> bool:
         data = response.json_or_none()
         if not is_listing(data):
             logger.info(
                 "PrestaShop %s: category %s answered without listing JSON", self.ctx.url, category
             )
+            if probing:
+                return self._probe_missed()
             self.incomplete = True
             self._missed(page, "not_json")
             return False
+        if page == 1:
+            self.listings += 1
         entries = data["products"]
         if not await self._emit_entries(entries, response.url) and page == 1:
             self._missed(page, "no_product")
@@ -606,6 +899,13 @@ class _Store:
         if not self.emitted:
             self.ctx.no_item_reason = self.reason()
 
+    def _probe_missed(self) -> bool:
+        """A candidate whose first page answered no listing JSON: not a category."""
+        self.probe_misses += 1
+        if not self.emitted:
+            self.ctx.no_item_reason = f"{self.reason()}; {PROBING}"
+        return False
+
     async def _emit_entries(self, entries: list[Any], url: str) -> bool:
         """Emit the entries not seen before; return whether any had an ``id_product``."""
         keyed = [(key, entry) for entry in entries if (key := _product_id(entry)) is not None]
@@ -623,10 +923,16 @@ class _Store:
             await self._emit(_item(entry, self.ctx, self.homepage.currency))
         return bool(keyed)
 
+    def _probe_note(self) -> str:
+        return f"{self.probe_misses} other pages requested as listings answered none"
+
     def reason(self) -> str:
-        """Why no category listing gave an item: the categories' outcomes."""
+        """Why no category listing gave an item: the categories' outcomes, then the
+        other pages requested as listings."""
         counts = [(self.outcomes[key], label) for key, label in _OUTCOMES.items()]
         counts[1:1] = [(n, f"answered {status}") for status, n in sorted(self.statuses.items())]
         outcomes = [f"{n} {label}" for n, label in counts if n]
+        if self.probe_misses:
+            outcomes.append(self._probe_note())
         reason = "no category listing gave a product"
         return f"{reason}: {', '.join(outcomes)}" if outcomes else reason

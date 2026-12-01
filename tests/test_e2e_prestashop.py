@@ -1,5 +1,7 @@
 """End-to-end prestashop platform: the real CLI against local PrestaShop-like stores
-whose categories answer listing JSON, answer HTML, or are disallowed by robots.txt.
+whose categories answer listing JSON, answer HTML, or are disallowed by robots.txt,
+and stores whose categories are found only by their listing JSON (custom routes) or
+only on the homepage (a broken sitemap).
 
 Run with: uv run pytest -m e2e
 """
@@ -28,6 +30,14 @@ HOMEPAGE = (
 CATEGORIES = {"/en/3-clothes": [[1, 2], [3, 4]], "/en/6-accessories": [[3, 5], [6, 1]]}
 HTML_CATEGORY = "/en/9-art"
 PRODUCT_IDS = [1, 2, 3, 4, 5, 6]
+# The same categories under id-less custom routes, which the sitemap module lists at
+# priority 0.8 without an image, products at 0.9 with one
+CUSTOM_CATEGORIES = {
+    "/en/clothes": CATEGORIES["/en/3-clothes"],
+    "/en/accessories": CATEGORIES["/en/6-accessories"],
+}
+# A broken sitemap module file: none of these is a category or product page
+BROKEN_PAGES = ["/en/", "/en/index.php?controller=product", "/en/index.php?controller=category"]
 
 
 def _product_path(i):
@@ -77,6 +87,27 @@ def _xml(tag, child, host, paths):
     ).encode()
 
 
+def _gsitemap(host):
+    """The custom-route store's sitemap: categories at 0.8, products at 0.9 with images."""
+    entries = [(p, "0.8", "") for p in CUSTOM_CATEGORIES] + [
+        (
+            _product_path(i),
+            "0.9",
+            f"<image:image><image:loc>http://{host}/{i}.jpg</image:loc></image:image>",
+        )
+        for i in PRODUCT_IDS
+    ]
+    urls = "".join(
+        f"<url><loc>http://{host}{path}</loc><priority>{priority}</priority>{image}</url>"
+        for path, priority, image in entries
+    )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?><urlset '
+        'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+        f'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">{urls}</urlset>'
+    ).encode()
+
+
 def _language_pages(lang):
     categories = [*CATEGORIES, HTML_CATEGORY]
     products = [_product_path(i) for i in PRODUCT_IDS]
@@ -85,8 +116,10 @@ def _language_pages(lang):
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     """One PrestaShop store; ``scenario`` is ``store`` (listing JSON), ``no_json``
-    (every category answers HTML) or ``robots_xhr`` (robots.txt disallows the
-    listings)."""
+    (every category answers HTML), ``robots_xhr`` (robots.txt disallows the
+    listings), ``custom`` (id-less category routes, listing JSON) or ``homepage``
+    (a broken sitemap; the homepage links the categories, which answer listing
+    JSON)."""
 
     scenario = "store"
     hits: list
@@ -110,15 +143,27 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             extra = "Disallow: /*from-xhr\n" if self.scenario == "robots_xhr" else ""
             return self._send(200, f"{ROBOTS}{extra}".encode(), "text/plain")
         if path == "/":
+            if self.scenario == "homepage":
+                links = "".join(f'<a href="{p}">x</a>' for p in CATEGORIES)
+                return self._send(200, HOMEPAGE.replace("<body>", f"<body>{links}").encode())
             return self._send(200, HOMEPAGE.encode())
+        if self.scenario == "custom" and path == "/1_en_0_sitemap.xml":
+            return self._send(200, _gsitemap(host), "text/xml")
+        if self.scenario == "homepage" and path == "/1_en_0_sitemap.xml":
+            return self._send(200, _xml("urlset", "url", host, BROKEN_PAGES), "text/xml")
         if path == "/1_index_sitemap.xml":
             children = ["/1_en_0_sitemap.xml", "/1_fr_0_sitemap.xml"]
             return self._send(200, _xml("sitemapindex", "sitemap", host, children), "text/xml")
         if path in ("/1_en_0_sitemap.xml", "/1_fr_0_sitemap.xml"):
             lang = path.split("_")[1]
             return self._send(200, _xml("urlset", "url", host, _language_pages(lang)), "text/xml")
-        if path in CATEGORIES and "from-xhr" in query and self.scenario == "store":
-            pages = CATEGORIES[path]
+        listings = CUSTOM_CATEGORIES if self.scenario == "custom" else CATEGORIES
+        if (
+            path in listings
+            and "from-xhr" in query
+            and self.scenario in ("store", "custom", "homepage")
+        ):
+            pages = listings[path]
             page = int(query.get("page", ["1"])[0])
             body = _listing(pages[page - 1], page, len(pages), host)
             return self._send(200, body, "application/json")
@@ -255,3 +300,36 @@ def test_cli_says_one_store_read_product_pages(tmp_path, stores):
     assert entries[url]["hint"] == "products came from product pages, not the category listings"
     assert "Products came from product pages." in result.stdout
     assert {i["source"] for i in items} == {"product_page"}
+
+
+def test_cli_finds_custom_route_and_homepage_only_categories(tmp_path, stores):
+    started = {s: stores(s) for s in ("custom", "homepage")}
+    urls = {s: url for s, (url, _) in started.items()}
+    hits = {s: log for s, (_, log) in started.items()}
+    result, entries, items = _scrape(tmp_path / "found", list(urls.values()))
+    actual = {
+        s: tuple(entries[u][k] for k in ("status", "items", "complete", "products_from"))
+        for s, u in urls.items()
+    }
+    # Neither source shows every category was found
+    assert actual == {
+        "custom": ("ok", len(PRODUCT_IDS), False, None),
+        "homepage": ("ok", len(PRODUCT_IDS), False, None),
+    }, result.stdout + result.stderr
+    for scenario, url in urls.items():
+        listed = _items_of(items, url)
+        assert [i["id_product"] for i in listed] == PRODUCT_IDS
+        assert {i["source"] for i in listed} == {"category_listing"}
+        assert not [h for h in hits[scenario] if h.endswith(".html")]
+    # The custom routes' categories are found by their listing, in sitemap order
+    assert [h for h in hits["custom"] if "from-xhr" in h] == [
+        f"{category}?page={page}&from-xhr"
+        for category, pages in CUSTOM_CATEGORIES.items()
+        for page in range(1, len(pages) + 1)
+    ]
+    # The homepage's categories are paged before the sitemap is read
+    homepage_hits = hits["homepage"]
+    assert homepage_hits.index("/en/3-clothes?page=1&from-xhr") < homepage_hits.index(
+        "/1_index_sitemap.xml"
+    )
+    assert not [h for h in homepage_hits if "index.php" in h]

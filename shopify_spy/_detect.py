@@ -75,7 +75,7 @@ MARKERS: dict[str, tuple[re.Pattern[str], ...]] = {
     # ground truth they matched all 15 PrestaShop homepages and no other class's
     "prestashop": (
         prestashop.PRESTASHOP_VAR,
-        re.compile(r"\bvar\s+static_token\s*="),
+        prestashop.STATIC_TOKEN_VAR,
     ),
 }
 # Any page embedding a file hosted by the platform carries these, so they count only

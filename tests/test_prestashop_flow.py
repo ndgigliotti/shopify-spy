@@ -177,7 +177,14 @@ def prestashop_logs(caplog):
         (f"{STORE}/index.php?id_category=3&controller=category", False, False),
         (f"{STORE}/en/", False, False),
         (f"{STORE}/cochecitos-180", False, False),
-        (f"{STORE}/shop/clothes/1-tee.html", False, False),
+        # Nested category paths, as URL modules write them
+        (f"{STORE}/shop/clothes/1-tee.html", False, True),
+        (f"{STORE}/cochecitos/paseo/sillas-ligeras/1234-silla-x.html", False, True),
+        (f"{STORE}/es/cochecitos/paseo/sillas-ligeras/1234-silla-x.html", False, True),
+        # 1.6's CMS route
+        (f"{STORE}/en/content/1-delivery.html", False, False),
+        (f"{STORE}/content/1-delivery.html", False, False),
+        (f"{STORE}/en/sunglasses/ray-ban/new-arrivals/", False, False),
         ("http://[::1", False, False),
     ],
 )
@@ -586,15 +593,14 @@ def test_robots_txt_disallowing_a_category_skips_it():
     assert result.stores[0].status == "ok"
 
 
-def test_no_listing_gives_a_product_and_no_product_page_is_listed_is_an_error():
+def test_no_listing_or_listed_page_gives_a_product_is_an_error_led_by_the_listings():
     pages = {CLOTHES: [listing()], ACCESSORIES: [(403, "")], ART: [html()]}
     _, result, _ = scrape_ps(store(pages), retries=0)
     [s] = result.stores
     assert s.status == "error"
-    assert message(s) == (
+    assert message(s).startswith(
         "PrestaShopError: no category listing gave a product: 1 answered JSON with no "
-        "product, 1 answered 403, 1 answered without listing JSON; no product page to "
-        f"read ({INDEX})"
+        "product, 1 answered 403, 1 answered without listing JSON; no schema.org Product"
     )
 
 
@@ -824,14 +830,19 @@ def test_fallback_without_default_product_urls_reads_the_other_pages():
     assert s.complete is True  # a page without a Product isn't a missed product
 
 
-def test_fallback_with_no_page_at_all_names_no_product_page():
-    _, result, _ = scrape_ps(store({CLOTHES: [html()], ACCESSORIES: [html()]}))
-    [s] = result.stores
-    assert s.status == "error"
-    assert message(s) == (
-        "PrestaShopError: no category listing gave a product: 2 answered without "
-        f"listing JSON; no product page to read ({INDEX})"
+def test_fallback_without_product_pages_reads_the_category_pages_and_their_links():
+    routes = store({CLOTHES: [html()], ACCESSORIES: [html()]})
+    routes[CLOTHES] = (
+        200,
+        f'<html><a href="{PRODUCT_1}">x</a></html>',
+        {"Content-Type": "text/html"},
     )
+    with_product_pages(routes, PRODUCT_1)
+    items, result, fetcher = scrape_ps(routes)
+    [s] = result.stores
+    assert_from_product_pages(items, s, 1)
+    assert [i["html_url"] for i in items] == [PRODUCT_1]
+    assert fetcher.count(CLOTHES) == 1
 
 
 def test_bail_during_the_fallback_reports_the_listing_reason():
@@ -866,9 +877,8 @@ def test_without_a_sitemap_html_homepage_categories_read_its_product_links():
     routes = {HOME: home}
     add_listings(routes, {CLOTHES: [html()], ACCESSORIES: [html()]})
     with_product_pages(routes, PRODUCT_1)
-    items, result, fetcher = scrape_ps(routes)
+    items, result, _ = scrape_ps(routes)
     assert_from_product_pages(items, result.stores[0], 1, status="partial")
-    assert f"{STORE}/en/content/1-about" not in requested(fetcher)
 
 
 def test_without_a_sitemap_or_homepage_product_link_the_fallback_is_an_error():
@@ -879,7 +889,7 @@ def test_without_a_sitemap_or_homepage_product_link_the_fallback_is_an_error():
     assert s.status == "error"
     assert message(s).startswith(
         "PrestaShopError: no category listing gave a product: 1 answered without listing "
-        f"JSON; no product page to read (no sitemap found at {INDEX}, {STORE}/sitemap.xml"
+        "JSON; no schema.org Product"
     )
     for path in ("/products.json", "/wp-json/", "/graphql"):
         assert not [u for u in requested(fetcher) if path in u]
@@ -933,16 +943,20 @@ def custom_route_store():
     return with_product_pages(routes, tee, parka), [tee, parka], [shirts, coats]
 
 
-def test_custom_routes_read_the_product_sitemap_like_generic():
+def test_custom_routes_probe_the_category_sitemap_then_read_the_product_sitemap_like_generic():
     routes, products_, categories = custom_route_store()
     items, result, fetcher = scrape_ps(routes)
+    # The category sitemap's pages answer HTML: not categories, and not partial
     assert_from_product_pages(items, result.stores[0], 2)
+    assert [r.url for r in listing_requests(fetcher)] == [listing_url(u, 1) for u in categories]
     for url in categories:
         assert fetcher.count(url) == 0
     _, _, generic_fetcher = scrape(custom_route_store()[0], platform="generic")
 
     def pages(f):
-        return [u for u in requested(f) if not u.endswith(".xml") and u != HOME]
+        return [
+            u for u in requested(f) if not u.endswith(".xml") and u != HOME and "from-xhr" not in u
+        ]
 
     assert pages(fetcher) == pages(generic_fetcher) == products_
 
@@ -960,16 +974,317 @@ def test_other_pages_without_product_data_name_both_shapes():
     )
 
 
-def test_custom_routes_ignore_the_homepage_categories():
-    about = f"{STORE}/en/content/1-about"
-    routes = store({CLOTHES: [html()]}, home=homepage(links=[CLOTHES]))
-    routes[EN_SITEMAP] = cdata_urlset(about)
-    routes[about] = html()
-    _, result, fetcher = scrape_ps(routes)
-    assert listing_requests(fetcher) == []
+def test_sitemap_without_either_shape_pages_the_homepage_categories(caplog):
+    caplog.set_level(logging.INFO, logger="shopify_spy")
+    # A broken module sitemap: the language's home and two index.php controller pages
+    junk = [f"{STORE}/en/", f"{STORE}/en/index.php?controller=product", f"{STORE}/en/index.php"]
+    home = homepage(links=[CLOTHES, ACCESSORIES, "/fr/3-vetements", "/en/content/1-about"])
+    routes = store(overlapping(), home=home)
+    routes[EN_SITEMAP] = cdata_urlset(*junk)
+    items, result, fetcher = scrape_ps(routes)
+    assert [i["id_product"] for i in items] == [1, 2, 3, 4, 5]
+    assert {i["source"] for i in items} == {"category_listing"}
+    assert not [u for u in requested(fetcher) if "/fr/" in u or "about" in u or "index.php" in u]
+    [s] = result.stores
+    # The sitemap lists no category, so the homepage's needn't be all of them
+    assert (s.status, s.complete, s.products_from) == ("partial", False, None)
+    assert any("from the homepage" in m for m in prestashop_logs(caplog))
+
+
+def test_homepage_categories_without_listing_json_fall_back_to_the_sitemap_pages():
+    page = f"{STORE}/carrito-x-1234.html"
+    routes = store({CLOTHES: [html()]}, home=homepage(links=[CLOTHES, PRODUCT_1]))
+    routes[EN_SITEMAP] = cdata_urlset(page)
+    with_product_pages(routes, page, PRODUCT_1)
+    items, result, fetcher = scrape_ps(routes)
+    assert_from_product_pages(items, result.stores[0], 1)
+    assert [i["html_url"] for i in items] == [page]
+    assert fetcher.count(listing_url(CLOTHES, 1)) == 1
+    assert fetcher.count(PRODUCT_1) == 0
+
+
+# --- Discovery order: homepage categories, then the sitemap's ---
+
+
+def test_homepage_categories_are_paged_before_the_sitemap_is_read(caplog):
+    caplog.set_level(logging.INFO, logger="shopify_spy")
+    routes = store(overlapping(), home=homepage(links=[ACCESSORIES]))
+    items, result, fetcher = scrape_ps(routes)
+    urls = requested(fetcher)
+    assert urls.index(listing_url(ACCESSORIES, 2)) < urls.index(INDEX)
+    assert [r.url for r in listing_requests(fetcher)] == [
+        listing_url(ACCESSORIES, 1),
+        listing_url(ACCESSORIES, 2),
+        listing_url(CLOTHES, 1),
+        listing_url(CLOTHES, 2),
+    ]
+    assert [i["id_product"] for i in items] == [2, 4, 5, 1, 3]
+    [s] = result.stores
+    # The sitemap's categories were all read too
+    assert (s.status, s.complete) == ("ok", True)
+    logs = prestashop_logs(caplog)
+    assert any("paging 1 category listings (en) from the homepage" in m for m in logs)
+    assert any("paging 1 category listings (en) from the sitemap" in m for m in logs)
+
+
+def test_three_refused_homepage_categories_dont_stop_the_sitemap_categories():
+    odd = [category(i, f"x{i}") for i in range(10, 14)]
+    pages = {CLOTHES: [listing(entry(1))]} | {url: [html()] for url in odd}
+    routes = store(pages, home=homepage(links=odd))
+    routes[EN_SITEMAP] = cdata_urlset(CLOTHES)
+    items, _, fetcher = scrape_ps(routes)
+    assert [i["id_product"] for i in items] == [1]
+    assert fetcher.count(listing_url(odd[3], 1)) == 0
+
+
+def off_site_sitemap_store(pages, links):
+    """A store whose only sitemap index lists another shop's files."""
+    routes = {
+        ROBOTS: (200, "User-agent: *\n"),
+        INDEX: cdata_index("https://other.test/1_fr_0_sitemap.xml"),
+        HOME: homepage(links=links),
+    }
+    add_listings(routes, pages)
+    return routes
+
+
+def test_a_sitemap_of_another_domain_pages_the_homepage_categories():
+    items, result, _ = scrape_ps(off_site_sitemap_store(overlapping(), [CLOTHES, ACCESSORIES]))
+    assert [i["id_product"] for i in items] == [1, 2, 3, 4, 5]
+    [s] = result.stores
+    assert (s.status, s.complete, s.products_from) == ("partial", False, None)
+
+
+def test_a_sitemap_of_another_domain_without_listing_json_reads_the_homepage_links():
+    def routes():
+        routes = off_site_sitemap_store({CLOTHES: [html()]}, [CLOTHES, PRODUCT_1])
+        page = f'<html><a href="{PRODUCT_2}">x</a></html>'
+        routes[CLOTHES] = (200, page, {"Content-Type": "text/html"})
+        return with_product_pages(routes, PRODUCT_1, PRODUCT_2)
+
+    items, result, _ = scrape_ps(routes())
+    generic_items, _, _ = scrape(routes(), platform="generic")
+    assert_from_product_pages(items, result.stores[0], 2, status="partial")
+    # The links are followed as generic follows them: no fewer products
+    assert {i["html_url"] for i in items} == {i["html_url"] for i in generic_items}
+
+
+# --- Probing custom-route categories ---
+
+IMAGE_NS = 'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"'
+
+
+def gsitemap(*entries):
+    """A sitemap module file of ``(loc, priority, image)`` entries."""
+    urls = "".join(
+        f"<url><loc><![CDATA[{loc}]]></loc><priority>{priority}</priority>"
+        + (f"<image:image><image:loc>{loc}.jpg</image:loc></image:image>" if image else "")
+        + "</url>"
+        for loc, priority, image in entries
+    )
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" {IMAGE_NS}>{urls}</urlset>'
+    )
+    return 200, body, {"Content-Type": "application/xml"}
+
+
+CHOCOLATES = f"{STORE}/en/chocolates"
+COFFEE = f"{STORE}/en/specialty-coffee-beans"
+
+
+def test_id_less_categories_at_the_category_priority_are_found_by_their_listing(caplog):
+    caplog.set_level(logging.INFO, logger="shopify_spy")
+    # Id-less routes: two products whose slugs start with a number look like
+    # default-shape categories, and the CMS page is at 0.7
+    box, calendar = f"{STORE}/en/4-coffee-box", f"{STORE}/en/2025-calendar"
+    bar, delivery = f"{STORE}/en/dark-bar", f"{STORE}/en/delivery"
+    entries = [
+        (box, "0.9", True),
+        (CHOCOLATES, "0.8", False),
+        (calendar, "0.7", False),
+        (bar, "0.9", True),
+        (COFFEE, "0.80", False),
+        (delivery, "0.7", False),
+    ]
+    pages = {
+        box: [html()],
+        calendar: [(404, "")],
+        CHOCOLATES: [listing(entry(1), entry(2), pages=2), listing(entry(3), page=2, pages=2)],
+        COFFEE: [listing(entry(2), entry(4))],
+    }
+    routes = store(pages)
+    routes[EN_SITEMAP] = gsitemap(*entries)
+    items, result, fetcher = scrape_ps(routes)
+    assert [i["id_product"] for i in items] == [1, 2, 3, 4]
+    assert {i["source"] for i in items} == {"category_listing"}
+    assert [r.url for r in listing_requests(fetcher)] == [
+        listing_url(box, 1),
+        listing_url(calendar, 1),
+        listing_url(CHOCOLATES, 1),
+        listing_url(CHOCOLATES, 2),
+        listing_url(COFFEE, 1),
+    ]
+    assert not [u for u in requested(fetcher) if u in (bar, delivery, box, calendar)]
+    [s] = result.stores
+    # Probing can't show every category was found
+    assert (s.status, s.complete, s.products_from) == ("partial", False, None)
+    assert any("answered listing JSON; paging the 1 other" in m for m in prestashop_logs(caplog))
+
+
+# Slug-id categories and products nested under their category path, as a URL
+# module writes them, plus a product of the default one-segment shape
+STROLLERS, CHAIRS = f"{STORE}/cochecitos-180", f"{STORE}/sillas-181"
+NESTED = f"{STORE}/cochecitos/paseo/ligeras/1234-silla-x.html"
+FLAT = f"{STORE}/1240-carrito-y.html"
+
+
+def slug_id_store(stroller_pages, chair_pages, extra=()):
+    entries = [
+        (STROLLERS, "0.8", False),
+        (CHAIRS, "0.8", False),
+        *[(url, "0.8", False) for url in extra],
+        (NESTED, "0.9", True),
+        (FLAT, "0.9", True),
+    ]
+    routes = store({STROLLERS: stroller_pages, CHAIRS: chair_pages})
+    routes[EN_SITEMAP] = gsitemap(*entries)
+    return routes
+
+
+def test_slug_id_categories_are_found_by_their_listing():
+    routes = slug_id_store([listing(entry(1))], [listing(entry(2))])
+    items, result, fetcher = scrape_ps(routes)
+    assert [i["id_product"] for i in items] == [1, 2]
+    assert [r.url for r in listing_requests(fetcher)] == [
+        listing_url(STROLLERS, 1),
+        listing_url(CHAIRS, 1),
+    ]
+    assert fetcher.count(NESTED) == fetcher.count(FLAT) == 0
+    assert result.stores[0].status == "partial"
+
+
+def test_probing_is_bounded_and_nested_product_pages_are_the_fallback():
+    extra = [f"{STORE}/coches-{i}" for i in range(190, 195)]
+    routes = slug_id_store([html()], [(404, "")], extra=extra)
+    with_product_pages(routes, NESTED, FLAT)
+    items, result, fetcher = scrape_ps(routes)
+    assert len(listing_requests(fetcher)) == 5
+    # Pages that turn out not to be categories make the store neither partial nor
+    # read from fewer product pages
+    assert_from_product_pages(items, result.stores[0], 2)
+    assert sorted(i["html_url"] for i in items) == sorted([NESTED, FLAT])
+    assert result.stores[0].complete is True
+
+
+def test_probes_that_answer_no_listing_are_named_in_the_error():
+    routes = slug_id_store([html()], [html()])
+    with_product_pages(routes, NESTED, FLAT, spec=html())
+    _, result, _ = scrape_ps(routes)
     [s] = result.stores
     assert s.status == "error"
     assert message(s).startswith(
-        f"PrestaShopError: no category or product page ({CATEGORY_SHAPE} or "
-        f"{PRODUCT_SHAPE}) among 1 pages listed"
+        f"PrestaShopError: no category page ({CATEGORY_SHAPE}) among 4 pages listed; "
+        "2 other pages requested as listings answered none; no schema.org Product"
     )
+
+
+def test_category_sitemap_pages_are_found_by_their_listing():
+    index = f"{STORE}/sitemap.xml"
+    cats, prods = f"{index}?type=category", f"{index}?type=product"
+    reflex, lenses = f"{STORE}/reflex", f"{STORE}/lenses"
+    routes = {
+        ROBOTS: (200, f"User-agent: *\nSitemap: {index}\n"),
+        index: cdata_index(prods, cats),
+        prods: cdata_urlset(f"{STORE}/camera-x"),
+        cats: cdata_urlset(reflex, lenses),
+        HOME: homepage(),
+    }
+    add_listings(routes, {reflex: [listing(entry(1))], lenses: [listing(entry(2))]})
+    items, result, fetcher = scrape_ps(routes)
+    assert [i["id_product"] for i in items] == [1, 2]
+    assert fetcher.count(f"{STORE}/camera-x") == 0
+    assert result.stores[0].status == "partial"
+
+
+def menu_homepage(menu, others):
+    data = {"currency": {"iso_code": "EUR"}, "language": {"iso_code": "en"}}
+    nav = "".join(f'<li><a href="{url}">x</a>' for url in menu)
+    rest = "".join(f'<a href="{url}">x</a>' for url in others)
+    body = (
+        f"<html><head><script>var prestashop = {json.dumps(data)};</script></head><body>"
+        f'<div id="_desktop_top_menu"><ul class="top-menu">{nav}</ul></div>'
+        f"<footer>{rest}</footer></body></html>"
+    )
+    return 200, body, {"Content-Type": "text/html"}
+
+
+def test_homepage_menu_links_are_found_by_their_listing_without_a_sitemap():
+    about = f"{STORE}/en/about-us"
+    home = menu_homepage([CHOCOLATES, f"{STORE}/en/", COFFEE], [about, f"{STORE}/en/login"])
+    routes = {HOME: home}
+    add_listings(routes, {CHOCOLATES: [listing(entry(1))], COFFEE: [listing(entry(2))]})
+    items, result, fetcher = scrape_ps(routes)
+    assert [i["id_product"] for i in items] == [1, 2]
+    assert [r.url for r in listing_requests(fetcher)] == [
+        listing_url(CHOCOLATES, 1),
+        listing_url(COFFEE, 1),
+    ]
+    assert about not in requested(fetcher)
+    assert result.stores[0].status == "partial"
+
+
+def test_bail_while_probing_says_so():
+    async def hang(request):
+        await asyncio.sleep(5)
+
+    routes = slug_id_store([hang], [listing(entry(1))])
+    _, result, _ = scrape_ps(routes, bail=0.3)
+    [s] = result.stores
+    assert s.finish_reason == "bail"
+    assert "requesting other pages as listings" in s.errors[0]
+
+
+# --- PrestaShop 1.6 and multi-domain sitemaps ---
+
+
+def test_a_1_6_homepage_requests_no_listing(caplog):
+    caplog.set_level(logging.INFO, logger="shopify_spy")
+    legacy = (200, "<html><script>var static_token = '';</script></html>", {})
+    routes = store({CLOTHES: [listing(entry(1))]}, extra=[PRODUCT_1], home=legacy)
+    with_product_pages(routes, PRODUCT_1)
+    items, result, fetcher = scrape_ps(routes)
+    assert_from_product_pages(items, result.stores[0], 1)
+    assert listing_requests(fetcher) == []
+    assert any("PrestaShop 1.6 homepage" in m for m in prestashop_logs(caplog))
+
+
+def test_multi_domain_module_sitemaps_read_the_stores_own_language_file():
+    own = f"{STORE}/1_en_www.shop.test_0_sitemap.xml"
+    other = f"{STORE}/1_en_www.shop-other.test_0_sitemap.xml"
+    french = f"{STORE}/1_fr_www.shop.test_0_sitemap.xml"
+    routes = store({CLOTHES: [listing(entry(1))]})
+    routes[INDEX] = cdata_index(other, own, french)
+    routes[own] = routes.pop(EN_SITEMAP)
+    items, result, fetcher = scrape_ps(routes)
+    assert len(items) == 1
+    assert fetcher.count(other) == fetcher.count(french) == 0
+    assert result.stores[0].complete is True
+
+
+def test_choose_sitemaps_drops_other_domains_module_files():
+    own, other = f"{STORE}/1_en_shop.test_0_sitemap.xml", f"{STORE}/1_en_x.test_0_sitemap.xml"
+    assert choose_sitemaps([other, own], "en", {"shop.test"}) == [own]
+    assert choose_sitemaps([other, own], "en") == [other, own]
+
+
+def test_read_homepage_menu_links_and_version():
+    _, body, _ = menu_homepage(["/en/chocolates"], ["/en/about-us"])
+    home = read_homepage(body, HOME)
+    assert home.links == [CHOCOLATES, f"{STORE}/en/about-us"]
+    assert home.menu == [CHOCOLATES]
+    assert (home.marked, home.legacy) == (True, False)
+    legacy = read_homepage("<nav><a href='/x'>x</a></nav><script>var static_token = '';", HOME)
+    assert legacy.menu == [f"{STORE}/x"]
+    assert (legacy.marked, legacy.legacy) == (True, True)
+    assert read_homepage("<html></html>", HOME).marked is False
