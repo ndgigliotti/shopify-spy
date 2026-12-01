@@ -28,7 +28,7 @@ Read the hint first: it is specific to the store and usually names the fix.
 | `rate_limited` | 429s. Retry later, once, not in a loop; with throttling on and, if it repeats, a higher `--min-delay`. Never lower the delay or turn throttling off. |
 | `unavailable` | 5xx errors, often an outage. Retry later, once. |
 | `tls_error` | The certificate failed verification. Behind a company proxy, the user can point `SSL_CERT_FILE` at its CA. `--insecure` (`verify_tls=False`) turns checking off; ask the user first. |
-| `no_response` | DNS, connection or proxy failure. Check the URL resolves. If a proxy is in use, the hint says to check it; the user fixes the proxy variable, never you. |
+| `no_response` | DNS, connection or proxy failure. Check the URL resolves. If a proxy is in use, the hint says to check it; the user fixes the proxy variable or proxy file, never you. With a proxy list, every proxy having failed (bad credentials, unreachable) ends the remaining stores here; the log names each benched line. |
 | `error` | Read `errors` or the log file. Common: a Magento or BigCommerce GraphQL answer without products, a BigCommerce theme without a Storefront API token (try `generic`), or a generic store without schema.org Product data, which can't be read. |
 | `stopped` | Interrupted or closed early before any item. Run it again if that wasn't intended. |
 | `invalid_url` | The status file skipped a malformed line in `--url-file`. Fix the line. |
