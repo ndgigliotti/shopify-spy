@@ -911,3 +911,18 @@ def test_other_pages_without_product_data_name_both_shapes():
         f"PrestaShopError: no category or product page ({CATEGORY_SHAPE} or "
         f"{PRODUCT_SHAPE}) among 1 pages listed; no schema.org Product"
     )
+
+
+def test_custom_routes_ignore_the_homepage_categories():
+    about = f"{STORE}/en/content/1-about"
+    routes = store({CLOTHES: [html()]}, home=homepage(links=[CLOTHES]))
+    routes[EN_SITEMAP] = cdata_urlset(about)
+    routes[about] = html()
+    _, result, fetcher = scrape_ps(routes)
+    assert listing_requests(fetcher) == []
+    [s] = result.stores
+    assert s.status == "error"
+    assert message(s).startswith(
+        f"PrestaShopError: no category or product page ({CATEGORY_SHAPE} or "
+        f"{PRODUCT_SHAPE}) among 1 pages listed"
+    )
