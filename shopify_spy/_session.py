@@ -892,19 +892,19 @@ class StoreSession:
         return None if proxy.stopped else ProxyStep.SWITCH
 
     def _swap_with_proxy(
-        self, url: str, kind: RequestKind, sent: Identity, status: int, challenge: bool
+        self, url: str, kind: RequestKind, sent: Identity, profile_too: bool
     ) -> None:
-        """Switch the proxy and, after a 403 or a challenge, the browser profile with
-        it, so the retry differs in both address and fingerprint. A 429 switches the
-        proxy alone: rate limits are counted per address nearly everywhere. The
-        profile stays too when the transport sends none (a plain ``user_agent``),
-        none is left, or a concurrent refusal already swapped it.
+        """Switch the proxy and, with ``profile_too`` (a 403 or a challenge), the
+        browser profile with it, so the retry differs in both address and fingerprint.
+        A 429 switches the proxy alone: rate limits are counted per address nearly
+        everywhere. The profile stays too when the transport brings its own identity
+        (a real browser: the retry policy's ``rotate_on`` is empty, though the pool
+        still rotates), the pool doesn't rotate (a plain ``user_agent``), none is
+        left, or a concurrent refusal already swapped it.
 
         The new profile isn't put on trial: the switched-to proxy's trial tests this
         refusal, and once it fails, later refusals switch the profile alone."""
-        if not self._swap_proxy(url):
-            return
-        if status == 429 and not challenge:
+        if not self._swap_proxy(url) or not profile_too:
             return
         if self.retry.rotate_on and self.identity.current == sent:
             self._swap_identity(url, kind, trial=False)
@@ -1108,7 +1108,8 @@ class StoreSession:
         ):
             return response
         if proxy_step is ProxyStep.SWITCH:
-            self._swap_with_proxy(url, kind, identity, response.status, challenge)
+            profile_too = response.status != 429 or challenge
+            self._swap_with_proxy(url, kind, identity, profile_too)
         elif swap:
             self._swap_identity(url, kind)
         return _Retry(retry_after, rate_limited, str(response.status))

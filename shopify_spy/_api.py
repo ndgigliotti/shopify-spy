@@ -622,8 +622,8 @@ _SCRAPE_DOC = """
             also moves it to the next profile (see ``rotate``). A proxy that
             refuses its credentials (407) or can't be reached is benched for the
             rest of the run, as is one whose requests time out (or a store bails
-            on) for two stores, and its stores move on; once every proxy is benched, stores end
-            ``no_response`` with the proxy hint. ``StoreResult.proxy`` is the
+            on) for two stores, and its stores move on; once every proxy is
+            benched, stores end ``no_response`` with the proxy hint. ``StoreResult.proxy`` is the
             last proxy's ``scheme://host:port``, ``proxy_line`` its 1-based
             place in the list (the number errors and logs give) and
             ``proxy_changes`` the store's switches. Credentials and session ids
@@ -650,20 +650,20 @@ _SCRAPE_DOC = """
             the retry still waits its backoff and counts against ``retries``; once a
             switched-to identity is refused too, the store stops switching; a host's
             refusals are remembered for the run, so no store switches to an identity
-            it refused. Challenge pages (Cloudflare's ``cf-mitigated: challenge``),
-            401s and ``*.myshopify.com`` refusals never switch, and a challenge page
-            isn't retried. Each switch is logged at INFO and counted in
-            ``StoreResult.identity_changes``. With ``proxies``, a refusal moves the
-            store to the next proxy (or ``{{session}}`` id), counted in
-            ``StoreResult.proxy_changes``. A 429 changes only the proxy, since
-            rate limits are counted per address; a 403 or a challenge page on a
-            page or API request, which can also be about the profile, moves the
-            store to the next profile in the same step (not with a
-            ``user_agent`` or no profile left), and a challenge is then retried.
-            Once the switched-to proxy is
-            refused too, later refusals switch only the profile, as without a
-            list. False keeps one identity, proxy and session per store (a
-            benched proxy is still left).
+            it refused. 401s and ``*.myshopify.com`` refusals never switch, and
+            without ``proxies`` neither do challenge pages (Cloudflare's
+            ``cf-mitigated: challenge``), which aren't retried. Each switch is
+            logged at INFO and counted in ``StoreResult.identity_changes``. With
+            ``proxies``, a refusal moves the store to the next proxy (or
+            ``{{session}}`` id), counted in ``StoreResult.proxy_changes``. A 429
+            changes only the proxy, since rate limits are counted per address; a
+            403 or a challenge page on a page or API request, which can also be
+            about the profile, moves the store to the next profile in the same
+            step (not with a ``user_agent`` or no profile left), and a challenge
+            is then retried. That switch is tested on the proxy, not the profile:
+            once the switched-to proxy is refused too, later refusals switch only
+            the profile, as without a list. False keeps one identity, proxy and
+            session per store (a benched proxy is still left).
         max_concurrent_stores: Stores scraped at once (default {max_concurrent_stores};
             None = no limit).
         throttle, throttle_start_delay, throttle_max_delay, throttle_min_delay,
