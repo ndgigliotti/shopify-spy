@@ -1005,6 +1005,7 @@ def _print_settings(stores: int, config: Config, output_dir: Path) -> None:
     console.print(f"  Platform: {config.scrape.platform.value}")
     if config.scrape.platform in (Platform.shopify, Platform.auto):
         console.print(f"  Products: {config.scrape.products}")
+    if config.scrape.platform in (Platform.shopify, Platform.auto, Platform.wix):
         console.print(f"  Collections: {config.scrape.collections}")
     console.print(f"  Images: {config.scrape.images}")
     console.print(f"  Format: {config.output.format}")
@@ -1266,13 +1267,14 @@ def _display_status(store: StoreResult) -> str:
 def _store_hints(stores: list[StoreResult]) -> list[str]:
     """``StoreResult.hint`` of each store that failed or produced nothing, with its host.
 
-    A store's products_from hint is left out once it has items, since the summary
-    already shows where they came from, even when the store then failed.
+    A Shopify store's products_from hint is left out once it has items, since the
+    summary already shows where they came from, even when the store then failed.
     """
     return [
         f"{escape(_host(s.input_url))}: {escape(s.hint)}"
         for s in stores
-        if s.hint is not None and (s.items == 0 or (s.failed and s.products_from is None))
+        if s.hint is not None
+        and (s.items == 0 or (s.failed and (s.products_from is None or s.platform != "shopify")))
     ]
 
 

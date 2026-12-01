@@ -1637,6 +1637,18 @@ def test_summary_hints_skip_products_from_hint_of_errored_store_with_items():
     assert not any("products came from" in h for h in summary_hints([store], Config()))
 
 
+def test_summary_hints_keep_challenge_hint_of_errored_wix_store_with_items():
+    store = dataclasses.replace(
+        _failed_store("store.com", StoreStatus.error),
+        platform="wix",
+        items=50,
+        products_from="product pages",
+        challenge="managed",
+    )
+    assert store.hint is not None
+    assert summary_hints([store], Config()) == [f"store.com: {store.hint}"]
+
+
 def test_mixed_run_prints_failed_store_hint(cli):
     routes = merge(shop("ok.com", 2), {"https://woo.com/wp-json/": {"namespaces": ["wc/store/v1"]}})
     run = cli(routes, "https://ok.com", "https://woo.com")
@@ -1767,6 +1779,14 @@ def test_auto_banner_shows_products_and_collections(cli):
     assert "Platform: auto" in run.stdout
     assert "Products: True" in run.stdout
     assert "Collections: False" in run.stdout
+
+
+def test_wix_banner_shows_collections_but_not_products(cli):
+    run = cli(shop("store.com", 1), "--platform", "wix", "--collections", "store.com")
+
+    assert "Platform: wix" in run.stdout
+    assert "Collections: True" in run.stdout
+    assert "Products:" not in run.stdout
 
 
 def test_summary_hints_keep_status_hint_for_not_detected_store():
