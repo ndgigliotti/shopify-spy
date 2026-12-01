@@ -687,6 +687,24 @@ def test_product_urls_without_a_category_read_the_product_pages():
     assert listing_requests(fetcher) == []
 
 
+def test_an_empty_sitemap_falls_back_to_the_homepage_links_as_partial():
+    routes = with_product_pages(store({}, home=homepage(links=[PRODUCT_1])), PRODUCT_1)
+    items, result, _ = scrape_ps(routes)
+    [s] = result.stores
+    assert_from_product_pages(items, s, 1, status="partial")
+    assert s.complete is False
+
+
+def test_unreadable_sitemaps_are_named_when_the_homepage_links_give_nothing():
+    routes = store({}, home=homepage(links=[PRODUCT_1]))
+    routes[EN_SITEMAP] = (200, "not xml")
+    with_product_pages(routes, PRODUCT_1, spec=html())
+    _, result, _ = scrape_ps(routes)
+    [s] = result.stores
+    assert s.status == "error"
+    assert f"; unreadable sitemaps: {EN_SITEMAP}" in message(s)
+
+
 def test_product_urls_without_a_category_or_product_data_is_an_error():
     routes = with_product_pages(store({}, extra=[PRODUCT_1]), PRODUCT_1, spec=html())
     _, result, _ = scrape_ps(routes)

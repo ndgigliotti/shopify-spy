@@ -705,6 +705,8 @@ class _Store:
                 )
             if self.probe_misses:
                 reason = f"{reason}; {self._probe_note()}"
+        if not self.from_sitemap and self.listing.unread:
+            reason = f"{reason}; unreadable sitemaps: {', '.join(self.listing.unread)}"
         return await self._fall_back(reason)
 
     async def _nothing_listed(self) -> bool:
@@ -748,7 +750,7 @@ class _Store:
         give none fails with ``reason`` first."""
         self.ctx.no_item_reason = reason
         try:
-            return await generic.read_pages(
+            complete = await generic.read_pages(
                 self.ctx,
                 self._emit_page_item,
                 platform="prestashop",
@@ -763,6 +765,9 @@ class _Store:
             )
         except generic.GenericError as exc:
             raise PrestaShopError(str(exc)) from exc
+        # The homepage's links, read when the sitemap gave no page, needn't reach
+        # every product
+        return complete and self.from_sitemap
 
     async def _emit_page_item(self, item: dict[str, Any]) -> None:
         # Set before the first item is handed off, so it survives the StopStore that
