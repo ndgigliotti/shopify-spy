@@ -119,5 +119,5 @@ dev = [
     "xlsxwriter>=3.0",
     "openpyxl>=3.1",
     "trustme>=1.2.1",
-    "kingfisher-bin>=2.20.0",
+    "kingfisher-bin==2.20.0",  # keep in step with .pre-commit-config.yaml
 ]

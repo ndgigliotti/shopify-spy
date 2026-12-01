@@ -917,7 +917,7 @@ provides-extras = ["excel"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "kingfisher-bin", specifier = ">=2.20.0" },
+    { name = "kingfisher-bin", specifier = "==2.20.0" },
     { name = "openpyxl", specifier = ">=3.1" },
     { name = "pre-commit", specifier = ">=4.0" },
     { name = "pytest", specifier = ">=8.0" },

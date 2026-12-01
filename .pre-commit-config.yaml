@@ -21,6 +21,7 @@ repos:
       - id: kingfisher
         name: kingfisher (staged secrets)
         language: python
+        # Same pin as the dev group in pyproject.toml, which CI runs.
         additional_dependencies: [kingfisher-bin==2.20.0]
         entry: >-
           kingfisher scan . --staged --no-validate --no-update-check --quiet
