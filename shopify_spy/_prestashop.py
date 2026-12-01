@@ -186,18 +186,26 @@ def choose_sitemaps(
     by an alias the module didn't name its files for)."""
     named = [(source, _module_name(source)) for source in sources]
     if sites is not None:
-        own = [
-            (source, name)
-            for source, name in named
-            if name is None or name[1] is None or _site(name[1].lower()) in sites
-        ]
-        if any(name is not None and name[1] is not None for _, name in own):
-            named = own
+        named = _of_sites(named, sites)
     languages = [name[0] for _, name in named if name is not None]
     if not languages:
         return [source for source, _ in named]
     chosen = language if language in languages else languages[0]
     return [source for source, name in named if name is None or name[0] == chosen]
+
+
+_Named = list[tuple[str, tuple[str, str | None] | None]]
+
+
+def _of_sites(named: _Named, sites: set[str]) -> _Named:
+    """``named`` without the module files named for a domain outside ``sites``,
+    unless none is named for one inside it."""
+    own = [
+        (source, name)
+        for source, name in named
+        if name is None or name[1] is None or _site(name[1].lower()) in sites
+    ]
+    return own if any(name is not None and name[1] is not None for _, name in own) else named
 
 
 def _module_name(source: str) -> tuple[str, str | None] | None:
@@ -661,9 +669,9 @@ class _Store:
         menu = set(self.homepage.menu)
         return [url for url in others if url in menu] or others
 
-    async def _probe(self) -> None:
-        """Request up to ``PROBES`` candidates as listings, a source at a time in
-        turn; once one answers listing JSON, page the rest of its source."""
+    def _probe_order(self) -> list[tuple[str, list[str], str]]:
+        """Up to ``PROBES`` candidates, a source at a time in turn, each with its
+        source's name and pages."""
         # A page several sources list is probed for the first, but stays in each
         # source's rest
         seen: set[str] = set()
@@ -675,7 +683,12 @@ class _Store:
         order: list[tuple[str, list[str], str]] = []
         for i in range(PROBES):
             order += [(name, urls, own[i]) for name, urls, own in firsts if i < len(own)]
-        order = order[:PROBES]
+        return order[:PROBES]
+
+    async def _probe(self) -> None:
+        """Request up to ``PROBES`` candidates as listings, a source at a time in
+        turn; once one answers listing JSON, page the rest of its source."""
+        order = self._probe_order()
         if not order:
             return
         self.probed = True
