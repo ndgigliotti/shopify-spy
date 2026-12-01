@@ -54,7 +54,6 @@ __all__ = [
     "PRODUCT_SHAPE",
     "PrestaShopError",
     "image_urls",
-    "is_category_url",
     "is_product_url",
     "run",
 ]
@@ -112,12 +111,6 @@ def _is_product(segments: list[str]) -> bool:
     if not segments or len(segments) > 3 or not _PRODUCT_SEGMENT.match(segments[-1]):
         return False
     return len(segments) < 3 or bool(_LANGUAGE.match(segments[0]))
-
-
-def is_category_url(url: str) -> bool:
-    """Whether ``url`` is a category page of the default route: ``/{id}-{slug}``,
-    after an optional language segment."""
-    return (segments := _segments(url)) is not None and _is_category(segments)
 
 
 def is_product_url(url: str) -> bool:

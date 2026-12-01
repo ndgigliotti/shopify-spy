@@ -13,7 +13,6 @@ from shopify_spy._prestashop import (
     PRODUCT_SHAPE,
     choose_sitemaps,
     image_urls,
-    is_category_url,
     is_product_url,
     listing_url,
     read_homepage,
@@ -183,7 +182,7 @@ def prestashop_logs(caplog):
     ],
 )
 def test_url_shapes(url, is_cat, is_prod):
-    assert is_category_url(url) is is_cat
+    assert (url in sort_pages([url], None).categories) is is_cat
     assert is_product_url(url) is is_prod
 
 
