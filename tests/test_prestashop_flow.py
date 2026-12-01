@@ -519,6 +519,20 @@ def test_without_a_sitemap_or_homepage_category_it_is_an_error():
         assert not [u for u in requested(fetcher) if path in u]
 
 
+@pytest.mark.parametrize(
+    ("routes", "status"),
+    [
+        ({HOME: (403, "")}, "forbidden"),
+        ({ROBOTS: (200, "User-agent: *\nDisallow: /\n")}, "robots_blocked"),
+    ],
+)
+def test_a_store_that_refuses_the_homepage_and_sitemaps_reports_the_refusal(routes, status):
+    _, result, _ = scrape_ps(routes)
+    [s] = result.stores
+    assert s.status == status
+    assert s.errors == []
+
+
 # --- Completeness ---
 
 

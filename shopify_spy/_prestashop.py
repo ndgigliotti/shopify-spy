@@ -403,6 +403,8 @@ class _Store:
                 f"no category page ({CATEGORY_SHAPE}) among {count} pages listed"
             )
         if not self.listing.roots:
+            if not (self.listing.answered or self.homepage_read):
+                return False  # diagnose() reports the homepage's and sitemaps' 403 or robots.txt
             raise PrestaShopError(f"no sitemap found at {', '.join(self.listing.tried)}")
         if self.pages.others:
             reason = (
