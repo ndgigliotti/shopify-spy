@@ -19,7 +19,7 @@ Read the hint first: it is specific to the store and usually names the fix.
 | `code` | What to do |
 |---|---|
 | `ok` | Nothing; items were scraped. |
-| `partial` | Items were kept, but part of the catalog couldn't be read. Use them, tell the user the catalog may be incomplete, and say why if the log says. A later run may get the rest. |
+| `partial` | Items were kept, but part of the catalog couldn't be read. Use them, tell the user the catalog may be incomplete, and say why (the hint, `stop_note` or the log). A later run may get the rest. A generic store whose `stop_note` says it stopped after 100 pages without a new product won't give more with a larger `--limit` or `--bail`. |
 | `empty` | The store answered but listed no products. Check the URL is the store itself, not a page on another site. |
 | `timed_out` | No item within `--bail` seconds (30 by default). For a slow or large store, retry with a larger `--bail` (`bail=` in the library), or name the platform to skip detection. |
 | `forbidden` | The store refused (403), also after one retry as another browser profile, or answered with a bot challenge. Report it; don't try to get around it. |
@@ -42,7 +42,7 @@ Read the hint first: it is specific to the store and usually names the fix.
   says why (often `forbidden` or `timed_out`). If you or the user know the
   platform, name it; `detection_note` says what detection saw.
 - **`detection` is `not_detected`:** the store was read as `generic`, one
-  request per product page. If it runs on a platform with its own adapter,
+  request per product page, found from its sitemaps or by following links. If it runs on a platform with its own adapter,
   name it; it reads far more in far fewer requests.
 - **Generic or Squarespace store failed with no Product data:** the pages are
   built in the browser or have no schema.org data. There is no other route;

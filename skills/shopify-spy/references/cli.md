@@ -37,7 +37,8 @@ spy scrape --platform shopify --collections https://www.example.com
 # A store whose platform you know: skip detection
 spy scrape --platform woocommerce https://www.example.com
 
-# Any other store, from its product pages: one request per product, so sample
+# Any other store, from its product pages (listed in its sitemaps, or found by
+# following links): one request per product, so sample
 spy scrape --platform generic --limit 50 https://www.example.com
 ```
 

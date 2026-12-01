@@ -67,7 +67,10 @@ store's hint or `detection: failed` says to.
   API: many products per request, with variants and stock.
 - `generic` (any other store) and `squarespace` read product pages, one
   request per product, so a big catalog takes hours. Sample with `--limit N`
-  (`max_items_per_store=N`) unless the user wants everything.
+  (`max_items_per_store=N`) unless the user wants everything. `generic` reads
+  the pages its sitemaps list, and follows same-site links when they give
+  nothing; it stops after 100 pages without a new product and ends `partial`,
+  with `stop_note` saying what it left unread.
 - A store with no platform detected is read as `generic`.
 - `--collections` and `--no-products` apply to Shopify stores only.
 
