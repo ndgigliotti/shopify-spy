@@ -73,11 +73,13 @@ def test_squarespace_store_live():
     assert "/p/" in item["html_url"]
 
 
-# The stores that answered the catalog API in the #147 live check. The API is
-# undocumented, so this canary is the first sign of a change; it is paced to
-# the live-check budget: 3 s between requests, no retry, one browser profile.
+# The stores that answered the catalog API in the #147 live check, plus a GBP store
+# served from Wix's own front end rather than Cloudflare. The API is undocumented,
+# so this canary is the first sign of a change; it is paced to the live-check
+# budget: 3 s between requests, no retry, one browser profile.
 @pytest.mark.parametrize(
-    "store", ["www.liliarnold.com", "www.coalandcanary.com", "www.izzywheels.com"]
+    "store",
+    ["www.liliarnold.com", "www.coalandcanary.com", "www.izzywheels.com", "www.gaystheword.co.uk"],
 )
 def test_wix_store_live(store):
     url = f"https://{store}"
