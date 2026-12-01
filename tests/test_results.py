@@ -231,3 +231,70 @@ def test_proxy_hint_is_unchanged_by_a_list(by_status, hint):
         proxy_changes=2,
     )
     assert result.hint == hint
+
+
+# --- Stop notes -----------------------------------------------------------------------
+
+DROUGHT = "stopped after 100 pages without a new product; 40 listed pages unread"
+DEAD = "dropped 1 URL shape after 12 pages without a Product: /products/{slug}"
+
+
+def test_stop_note_defaults_to_none():
+    assert _result(StoreStatus.ok, False).stop_note is None
+
+
+def test_stop_note_is_the_hint_of_a_partial_store():
+    result = _auto_result(StoreStatus.partial, items=3, detection=None, stop_note=DROUGHT)
+    assert result.hint == DROUGHT
+
+
+def test_partial_not_detected_store_with_items_gets_its_stop_note_alone():
+    result = _auto_result(StoreStatus.partial, items=3, stop_note=DROUGHT)
+    assert result.hint == DROUGHT
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "hint"),
+    [
+        ({"suggested_platform": "woocommerce"}, "looks like WooCommerce"),
+        ({"via_proxy": True, "status": StoreStatus.no_response}, "requests went through"),
+        (
+            {"query_disallowed": True, "status": StoreStatus.robots_blocked},
+            "the store's robots.txt disallows URLs with query strings",
+        ),
+        ({"products_from": "acme.myshopify.com"}, "products came from acme.myshopify.com"),
+        (
+            {"detection": "failed", "status": StoreStatus.forbidden},
+            "platform detection reached no verdict",
+        ),
+        (
+            {"detection": "detected", "platform": "magento", "status": StoreStatus.not_found},
+            "platform detection chose Magento",
+        ),
+    ],
+)
+def test_earlier_hints_win_over_the_stop_note(kwargs, hint):
+    result = _auto_result(
+        **{"status": StoreStatus.error, "detection": None, **kwargs}, stop_note=DEAD
+    )
+    assert result.hint.startswith(hint)
+    assert DEAD not in result.hint
+
+
+def test_not_detected_hint_gets_the_stop_note_appended():
+    result = _auto_result(StoreStatus.error, stop_note=DEAD)
+    assert result.hint == f"{NOT_DETECTED_HINT}; {DEAD}"
+
+
+def test_not_detected_hint_with_a_note_gets_the_stop_note_appended():
+    note = "the WooCommerce probe was refused (403)"
+    result = _auto_result(StoreStatus.error, detection_note=note, stop_note=DEAD)
+    assert result.hint == (
+        f"{NOT_DETECTED_HINT} ({note}); name its platform if you know it; {DEAD}"
+    )
+
+
+def test_not_detected_bail_hint_gets_the_stop_note_appended():
+    result = _auto_result(StoreStatus.error, finish_reason="bail", stop_note=DEAD)
+    assert result.hint.startswith("no platform detected; read as a generic store, then")
+    assert result.hint.endswith(f"; {DEAD}")

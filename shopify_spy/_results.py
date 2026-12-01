@@ -134,6 +134,10 @@ class StoreResult:
     # verdict or a failure), else None. It doesn't count against the chosen adapter's
     # bail, which starts over when detection ends
     detection_seconds: float | None = None
+    # Why the adapter stopped short of the listed pages or what it dropped, such as a
+    # generic store's "stopped after 100 pages without a new product; 40 listed pages
+    # unread"; None when it read everything it found
+    stop_note: str | None = None
     # The kind of Cloudflare challenge the store answered with, from the page: the
     # challenge script's "non-interactive", "managed" or "interactive", "turnstile"
     # for a page embedding a Turnstile widget, or "unknown"; None without a challenge
@@ -171,7 +175,20 @@ class StoreResult:
         got_past = self.challenged_homepage_only and self.detection != "failed"
         if self.challenge is not None and self.failed and not got_past:
             return challenge_hint(self)
-        return detection_hint(self)
+        return fallback_hint(self)
+
+
+def fallback_hint(store: StoreResult) -> str | None:
+    """The hint when no earlier rule applies: the detection hint or the stop note.
+
+    A ``not_detected`` hint gets the stop note appended, since under the default
+    ``auto`` it answers for every generic store with no items, so a generic store's
+    note would otherwise never show.
+    """
+    detected = detection_hint(store)
+    if detected and store.stop_note and store.detection == "not_detected":
+        return f"{detected}; {store.stop_note}"
+    return detected or store.stop_note
 
 
 _CHALLENGE_NAMES = {
