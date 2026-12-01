@@ -5,8 +5,9 @@ per installed app; the Wix Stores app's is the token the site's own store pages 
 to ``/_api/wix-ecommerce-storefront-web/api``. The adapter takes that token and pages
 ``catalog.products`` 100 at a time by offset, sending the token as the
 ``Authorization`` header. The API is Wix's own and undocumented, so the query asks
-only for public catalog fields, each checked live. A rejected token (401 or 403)
-fetches the tokens again once, as tokens expire.
+only for public catalog fields, each checked live. A rejected token (a 401, or
+after the first page a 403 that isn't a challenge) fetches the tokens again once, as
+tokens expire.
 
 When the API fails outright, refuses with a 403 or a challenge (not a 429), or lists
 no products on its first page, the product pages that ``/store-products-sitemap.xml``
@@ -99,7 +100,6 @@ class _Failure(Exception):
     def __init__(self, outcome: str, message: str, status: int | None = None) -> None:
         super().__init__(message)
         self.outcome = outcome
-        self.message = message
         self.status = status  # the answer's HTTP status, if there was one
 
 
@@ -188,13 +188,13 @@ async def _first_failure(ctx: StoreContext, emit: Emit, failure: _Failure) -> bo
     """End a store whose tokens or first catalog page failed: a 429 is left to
     diagnose(), anything else reads the product pages."""
     if failure.outcome == _LIMITED:
-        logger.info("Wix %s: rate limited: %s", ctx.url, failure.message)
+        logger.info("Wix %s: rate limited: %s", ctx.url, failure)
         return False
     if failure.outcome == _UNEXPECTED:
-        raise WixError(failure.message)
+        raise WixError(str(failure))
     # A 503 challenge isn't one: with no page read, diagnose() would call it unavailable
     refused = failure.outcome == _REFUSED and failure.status == 403
-    return await _fallback(ctx, emit, failure.message, refused=refused)
+    return await _fallback(ctx, emit, str(failure), refused=refused)
 
 
 async def _fallback(
@@ -269,7 +269,7 @@ def _sitemap_outcome(
 async def _categories(ctx: StoreContext, site: str, instance: str) -> dict[str, str] | None:
     """Every category's name by id, or None after logging why they couldn't be read:
     the names are extras, so their failure doesn't fail the store."""
-    api = f"{site}{API_PATH}"
+    api = _api(site)
     names: dict[str, str] = {}
     offset = 0
     while True:
@@ -277,7 +277,7 @@ async def _categories(ctx: StoreContext, site: str, instance: str) -> dict[str, 
         try:
             batch, total = await _category_page(ctx, api, instance, offset)
         except _Failure as failure:
-            logger.warning("Wix %s: no category names: %s", where, failure.message)
+            logger.warning("Wix %s: no category names: %s", where, failure)
             return None
         for category in batch:
             id_, name = category.get("id"), category.get("name")
@@ -315,6 +315,10 @@ async def _category_page(
     return dicts(page["list"]), page.get("totalCount")
 
 
+def _api(site: str) -> str:
+    return f"{site}{API_PATH}"
+
+
 def _headers(instance: str) -> dict[str, str]:
     return {
         "Authorization": instance,
@@ -337,13 +341,16 @@ class _Pager:
         self.ctx = ctx
         self.emit = emit
         self.site = site
-        self.api = f"{site}{API_PATH}"
         self.instance = instance
         self.categories = categories  # names by id, with collections
         self.offset = 0
         self.page = 1
         self.refreshed = False  # the token was refreshed since the last good page
         self.seen: set[Any] = set()  # product ids emitted
+
+    @property
+    def api(self) -> str:
+        return _api(self.site)
 
     @property
     def where(self) -> str:
@@ -357,8 +364,8 @@ class _Pager:
                 if self.page == 1:
                     return await _first_failure(self.ctx, self.emit, failure)
                 if failure.outcome == _UNEXPECTED:
-                    raise WixError(failure.message) from None
-                logger.warning("Wix stopped at %s: %s", self.where, failure.message)
+                    raise WixError(str(failure)) from None
+                logger.warning("Wix stopped at %s: %s", self.where, failure)
                 return False
             if done is not None:
                 return done
@@ -404,7 +411,7 @@ class _Pager:
         except _Failure as failure:
             # A 429 on the refresh is still the host asking to slow down
             outcome = _LIMITED if failure.outcome == _LIMITED else _FAILED
-            raise _Failure(outcome, f"{rejected}; fetching a new one: {failure.message}") from None
+            raise _Failure(outcome, f"{rejected}; fetching a new one: {failure}") from None
         except WixError as exc:
             raise _Failure(_FAILED, f"{rejected}; fetching a new one: {exc}") from None
         if instance == self.instance:

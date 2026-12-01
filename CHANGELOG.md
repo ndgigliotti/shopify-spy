@@ -11,9 +11,10 @@
   Otherwise one homepage request is read for Shopify, WooCommerce, Magento,
   BigCommerce, Squarespace and Wix markers (BigCommerce reuses it for its token),
   and the WooCommerce Store API and Magento's GraphQL `storeConfig` are probed only
-  when the markers are missing or conflict. Behind a homepage that is refused,
-  challenged or fails while `/products.json` answered, Wix's visitor-token
-  endpoint (`/_api/v1/access-tokens`) is probed too. Every detection request obeys
+  when the markers are missing or conflict. Wix's visitor-token endpoint
+  (`/_api/v1/access-tokens`) is probed when Wix's markers are among several
+  platforms', and behind a homepage that is refused, challenged or fails while
+  `/products.json` answered. Every detection request obeys
   robots.txt, retries and the throttle. A homepage request that is blocked,
   refused, rate limited or unanswered gives the store its usual status (a
   `/products.json` refusal alone moves on to the homepage). Detection has its own
