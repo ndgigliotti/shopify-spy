@@ -34,6 +34,13 @@
   own. A store that fails after detection gets a hint naming the platform chosen
   and that time, and after a `bail` suggests raising it or naming the platform
   ([#41](https://github.com/ndgigliotti/shopify-spy/issues/41)).
+- An [Agent Skill](docs/install.md#agent-skill) at `skills/shopify-spy/` that
+  teaches coding agents the workflow, gotchas and politeness rules for every
+  platform. Install it with `spy skill install [--global]`, which copies the skill
+  bundled in the package to `.agents/skills/` and `.claude/skills/`, with
+  `gh skill install` or `npx skills add` pinned to the release tag, or as a
+  Claude Code plugin from the repository's marketplace. `spy skill show` prints
+  its `SKILL.md` ([#77](https://github.com/ndgigliotti/shopify-spy/issues/77)).
 - A `detection_seconds` key in each store's status-file row, after `detection`:
   how long detection took, rounded to 0.1 s, or `null` when the platform was given
   or detection didn't end on its own (`--bail`, a shutdown or an error cut it

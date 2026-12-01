@@ -57,6 +57,8 @@ from shopify_spy._results import (
     StoreStatus,
     fallback_hint,
 )
+from shopify_spy._skill import SkillInstallError, bundled_skill_dir
+from shopify_spy._skill import install as install_skill
 from shopify_spy._utils import (
     blank_to_none,
     is_valid_url,
@@ -714,6 +716,70 @@ def init(
 
     created = create_default_config(target)
     console.print(f"[green]Created config file: {escape(str(created))}[/green]")
+
+
+skill_app = typer.Typer(
+    cls=_HelpGroup,
+    help=(
+        "Install the shopify-spy agent skill, which teaches coding agents that read "
+        ".agents/skills or .claude/skills how to use shopify-spy."
+    ),
+    no_args_is_help=True,
+    context_settings=CONTEXT_SETTINGS,
+)
+app.add_typer(skill_app, name="skill")
+
+
+@skill_app.command("install", cls=_HelpCommand)
+def skill_install(
+    global_: Annotated[
+        bool,
+        typer.Option(
+            "--global",
+            help="Install under the home directory instead, for every project.",
+        ),
+    ] = False,
+) -> None:
+    """Copy the skill to ./.agents/skills/shopify-spy and ./.claude/skills/shopify-spy,
+    replacing a previous install. Exits 1, writing nothing, when either path holds
+    something else."""
+    from importlib.metadata import version
+
+    try:
+        installed = install_skill(Path.home() if global_ else Path.cwd())
+    except (SkillInstallError, FileNotFoundError) as exc:
+        _fail(str(exc), 1)
+    installed_version = version("shopify-spy")
+    for path in installed.paths:
+        console.print(
+            f"Installed the shopify-spy skill ({installed_version}) to {escape(str(path))}",
+            soft_wrap=True,
+        )
+    for alias, path in installed.aliases.items():
+        console.print(
+            f"{escape(str(alias))} is the same directory as {escape(str(path))}, "
+            "so the skill was written once",
+            soft_wrap=True,
+        )
+    for leftover in installed.leftovers:
+        err_console.print(
+            f"[yellow]Warning: could not remove the staging directory "
+            f"{escape(str(leftover))}; delete it by hand.[/yellow]",
+            soft_wrap=True,
+        )
+
+
+@skill_app.command("show", cls=_HelpCommand)
+def skill_show() -> None:
+    """Print the skill's SKILL.md."""
+    try:
+        data = (bundled_skill_dir() / "SKILL.md").read_bytes()
+    except OSError as exc:
+        _fail(str(exc), 1)
+    # Bytes, not text: no newline translation, so the output is the file on every OS
+    stream = typer.get_binary_stream("stdout")
+    stream.write(data)
+    stream.flush()
 
 
 def apply_cli_overrides(
