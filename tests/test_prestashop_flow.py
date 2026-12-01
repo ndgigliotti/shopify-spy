@@ -518,6 +518,7 @@ def test_without_a_sitemap_or_homepage_category_it_is_an_error():
     [s] = result.stores
     assert s.status == "error"
     assert f"no sitemap found at {INDEX}, {STORE}/sitemap.xml" in s.errors[0]
+    assert "; its homepage links no category or product page" in s.errors[0]
     for path in ("/products.json", "/wp-json/", "/graphql"):
         assert not [u for u in requested(fetcher) if path in u]
 
@@ -534,6 +535,14 @@ def test_a_store_that_refuses_the_homepage_and_sitemaps_reports_the_refusal(rout
     [s] = result.stores
     assert s.status == status
     assert s.errors == []
+
+
+def test_without_a_sitemap_an_unread_homepage_is_named():
+    html_sitemap = (200, "<html>not a sitemap</html>", {"Content-Type": "text/html"})
+    _, result, _ = scrape_ps({HOME: (500, ""), INDEX: html_sitemap})
+    [s] = result.stores
+    assert s.status == "error"
+    assert "xmlsitemap.php; its homepage wasn't read" in s.errors[0]
 
 
 # --- Completeness ---

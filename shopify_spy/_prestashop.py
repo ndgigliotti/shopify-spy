@@ -405,7 +405,14 @@ class _Store:
         if not self.listing.roots:
             if not (self.listing.answered or self.homepage_read):
                 return False  # diagnose() reports the homepage's and sitemaps' 403 or robots.txt
-            raise PrestaShopError(f"no sitemap found at {', '.join(self.listing.tried)}")
+            homepage = (
+                "its homepage links no category or product page"
+                if self.homepage_read
+                else "its homepage wasn't read"
+            )
+            raise PrestaShopError(
+                f"no sitemap found at {', '.join(self.listing.tried)}; {homepage}"
+            )
         if self.pages.others:
             reason = (
                 f"no category or product page ({CATEGORY_SHAPE} or {PRODUCT_SHAPE}) "
