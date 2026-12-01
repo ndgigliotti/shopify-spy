@@ -718,13 +718,13 @@ def test_proxy_kept_out_of_option_reprs():
 # --- Proxy lists ---
 
 LINE_0 = "http://u:s3cret@p0.test:8000"
-LINE_1 = "http://u:s3cret@p1.test:8000"
+LINE_1 = "http://u:s3cret@p1.test:8000"  # kingfisher:ignore
 DEAD_PROXY = "http://127.0.0.1:9"
 
 
 def test_bad_proxies_entry_raises_without_its_credentials():
     with pytest.raises(ValueError, match="proxies line 2") as info:
-        spy.scrape("a.com", proxies=[LINE_0, "ftp://u:s3cret@127.0.0.1:1"])
+        spy.scrape("a.com", proxies=[LINE_0, "ftp://u:s3cret@127.0.0.1:1"])  # kingfisher:ignore
     assert "s3cret" not in str(info.value)
 
 

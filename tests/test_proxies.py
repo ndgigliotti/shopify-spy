@@ -45,13 +45,19 @@ def test_url_lines_are_kept_as_given(scheme):
         ("user:pass@gw.example:8080", "http://user:pass@gw.example:8080"),
         ("gw.example:8080", "http://gw.example:8080"),
         ("[::1]:8080", "http://[::1]:8080"),
-        ("http://user:pass@[2001:db8::1]:8080", "http://user:pass@[2001:db8::1]:8080"),
+        (
+            "http://user:pass@[2001:db8::1]:8080",  # kingfisher:ignore
+            "http://user:pass@[2001:db8::1]:8080",  # kingfisher:ignore
+        ),
         ("gw.example:8080:user:pass", "http://user:pass@gw.example:8080"),
         ("gw.example:8080:user:pa:ss", "http://user:pa%3Ass@gw.example:8080"),
         ("gw.example:8080:us r:p/w#1", "http://us%20r:p%2Fw%231@gw.example:8080"),
         ("gw.example:8080:user:p@ss", "http://user:p%40ss@gw.example:8080"),
         ("user:123:4@gw.example:5", "http://user:123:4@gw.example:5"),
-        ("login:password@10.0.0.1:3128;", "http://login:password@10.0.0.1:3128"),
+        (
+            "login:password@10.0.0.1:3128;",  # kingfisher:ignore
+            "http://login:password@10.0.0.1:3128",  # kingfisher:ignore
+        ),
         ("socks5://login:password@host:1080", "socks5://login:password@host:1080"),
         ("  gw.example:8080  ", "http://gw.example:8080"),
     ],
@@ -97,7 +103,13 @@ def test_only_one_trailing_semicolon_is_stripped():
         parse_one("a.example:1;;")
 
 
-@pytest.mark.parametrize("line", ["http://{session}:p@gw:1", "http://u-{session}:p-{session}@gw:1"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "http://{session}:p@gw:1",  # kingfisher:ignore
+        "http://u-{session}:p-{session}@gw:1",  # kingfisher:ignore
+    ],
+)
 def test_session_placeholder_in_credentials(line):
     proxy = parse_one(line)
     assert proxy.has_session
@@ -216,7 +228,7 @@ def make_pool(*lines: str) -> ProxyPool:
 
 
 THREE = ("127.0.0.1:8001", "127.0.0.1:8002", "127.0.0.1:8003")
-SESSION_LINE = "http://user-session-{session}:s3cret@127.0.0.1:8009"
+SESSION_LINE = "http://user-session-{session}:s3cret@127.0.0.1:8009"  # kingfisher:ignore
 
 
 def test_empty_pool_is_rejected():
@@ -257,7 +269,7 @@ def test_next_live_wraps_and_never_returns_its_own_line():
 
 
 def test_bench_is_idempotent_and_logs_once_without_credentials(caplog):
-    pool = make_pool("http://u1ser:s3cret@127.0.0.1:8001", "127.0.0.1:8002")
+    pool = make_pool("http://u1ser:s3cret@127.0.0.1:8001", "127.0.0.1:8002")  # kingfisher:ignore
     with caplog.at_level(logging.DEBUG, logger="shopify_spy"):
         pool.bench(pool.lines[0], REFUSED_CREDENTIALS)
         pool.bench(pool.lines[0], UNREACHABLE)

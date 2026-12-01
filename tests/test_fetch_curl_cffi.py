@@ -953,14 +953,14 @@ def test_request_proxy_errors_show_only_the_label():
     )
     assert "user-session" not in message and "ab12cd34" not in message and "p/w" not in message
     assert "socks5://127.0.0.1:1080" in message
-    fixed = "http://user:hunter2@127.0.0.1:9"
+    fixed = "http://user:hunter2@127.0.0.1:9"  # kingfisher:ignore
     error = _curl_error(f"curl: (7) via {fixed}", 7)
     message = str(_fetch._map_curl_error(error, received=False, raw=False, proxy=fixed))
     assert "http://user:***@127.0.0.1:9" in message
 
 
 async def test_request_proxy_credentials_stay_out_of_errors(server, clean_proxy_env):
-    proxy = "http://user-session-ab12cd34:pw@127.0.0.1:9"
+    proxy = "http://user-session-ab12cd34:pw@127.0.0.1:9"  # kingfisher:ignore
     async with CurlCffiFetcher() as fetcher:
         with pytest.raises(FetchProxyUnreachable) as info:
             await fetcher.fetch(make_request(f"{server.url}/ok", proxy=proxy))

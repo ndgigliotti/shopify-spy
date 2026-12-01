@@ -331,12 +331,15 @@ def test_proxy_list_defaults_to_none():
     ("yaml_text", "locs"),
     [
         (
-            "network:\n  proxies: [1, {gw: 'http://u1ser:s3cret@h:1'}]\n",
+            "network:\n  proxies: [1, {gw: 'http://u1ser:s3cret@h:1'}]\n",  # kingfisher:ignore
             {("network", "proxies", 0), ("network", "proxies", 1)},
         ),
-        ("network:\n  proxies: http://u1ser:s3cret@h:1\n", {("network", "proxies")}),
+        (
+            "network:\n  proxies: http://u1ser:s3cret@h:1\n",  # kingfisher:ignore
+            {("network", "proxies")},
+        ),
         ("network:\n  - proxies: [http://u1ser:s3cret@h:1]\n", {("network",)}),
-        ("- network: {proxies: [http://u1ser:s3cret@h:1]}\n", {()}),
+        ("- network: {proxies: [http://u1ser:s3cret@h:1]}\n", {()}),  # kingfisher:ignore
     ],
 )
 def test_bad_network_proxies_error_hides_credentials(tmp_path, yaml_text, locs):

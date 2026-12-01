@@ -1774,9 +1774,9 @@ async def test_rotate_on_kind_leaves_its_robots_fetch_rotating(status):
 
 # --- Proxy lists ----------------------------------------------------------------------
 
-P0 = "http://user0:s3cret0@p0.test:8000"
+P0 = "http://user0:s3cret0@p0.test:8000"  # kingfisher:ignore
 P1 = "http://user1:s3cret1@p1.test:8001"
-P2 = "http://user2:s3cret2@p2.test:8002"
+P2 = "http://user2:s3cret2@p2.test:8002"  # kingfisher:ignore
 CHALLENGE = (403, "", {"cf-mitigated": "challenge"})
 SESSION_ID = re.compile(r"[a-z0-9]{8}")
 
@@ -2046,8 +2046,8 @@ async def test_2xx_challenge_on_both_lines_stops_the_proxy_trial():
     assert session.proxy.stopped
 
 
-S0 = "http://user-session-{session}:s3cret0@s0.test:7000"
-S1 = "http://user-session-{session}:s3cret1@s1.test:7001"
+S0 = "http://user-session-{session}:s3cret0@s0.test:7000"  # kingfisher:ignore
+S1 = "http://user-session-{session}:s3cret1@s1.test:7001"  # kingfisher:ignore
 
 
 def session_id(request):
@@ -2224,7 +2224,7 @@ async def test_two_hanging_stores_bench_their_only_line():
 
 @pytest.mark.parametrize(
     ("line", "benched"),
-    [("https://u:s3cret@p0.test:8443", {0: "TLS failed"}), (P0, {})],
+    [("https://u:s3cret@p0.test:8443", {0: "TLS failed"}), (P0, {})],  # kingfisher:ignore
 )
 async def test_tls_errors_from_two_stores_bench_only_an_https_line(line, benched):
     pool = proxy_pool(line, P1)

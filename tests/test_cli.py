@@ -510,7 +510,7 @@ def test_proxy_flag_reaches_library(cli, monkeypatch):
 
 
 USER = "u1ser"
-PASSWORD = "s3cret"  # ggignore: dummy proxy password
+PASSWORD = "s3cret"
 
 
 def _proxy_file(tmp_path, *lines: str) -> Path:
