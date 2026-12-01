@@ -270,7 +270,7 @@ With `--platform prestashop`, an item's shape depends on where it was read from,
 - **`html_url`** is `canonical_url`, else `url`.
 - **Images:** `image_urls` lists the widest `cover` size (else `cover.large`), then each `images` entry's widest not already listed.
 
-**From product pages** (`"source": "product_page"`): when no category listing gives a product, or the sitemap lists no category of PrestaShop's default shape, each item is the page's schema.org `Product` or `ProductGroup` node, exactly as a [generic item](#generic-items) is, with `"platform": "prestashop"` and `source` added (see [PrestaShop](platforms.md#prestashop)).
+**From product pages** (`"source": "product_page"`): when no category listing gives a product, or the homepage is PrestaShop 1.6's, each item is the page's schema.org `Product` or `ProductGroup` node, exactly as a [generic item](#generic-items) is, with `"platform": "prestashop"` and `source` added (see [PrestaShop](platforms.md#prestashop)).
 
 ## Images
 

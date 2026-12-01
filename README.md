@@ -126,7 +126,7 @@ By default (`--platform auto`) each store's platform is detected before it is sc
 | Magento | storefront GraphQL `products` query at `/graphql` | No authentication required; default store view |
 | BigCommerce | Storefront GraphQL `site.products` at `/graphql`, with the public API token from the homepage | Stencil storefronts whose theme exposes the token, and headless ones whose page names its `mybigcommerce.com` endpoint; default currency |
 | Squarespace | product pages from the sitemap, schema.org `Product` JSON-LD or microdata; with `--ignore-robots`, collection pages' `?format=json` | Squarespace's robots.txt disallows `?format=json`, so product pages are read by default, one request per product |
-| PrestaShop | each category's listing as JSON (`?page=N&from-xhr`), categories from the sitemap; product pages' structured data as a fallback | PrestaShop 1.7 and 8; 1.6 and stores whose listings don't answer JSON are read from product pages, one request per product |
+| PrestaShop | each category's listing as JSON (`?page=N&from-xhr`), categories from the homepage and sitemap; product pages' structured data as a fallback | PrestaShop 1.7 and 8; 1.6 and stores whose listings don't answer JSON are read from product pages, one request per product |
 | Generic | product pages from the sitemaps and same-site links, schema.org `Product` JSON-LD or microdata | Best-effort fallback; one request per page |
 
 [Platforms](https://github.com/ndgigliotti/shopify-spy/blob/v0.7.0/docs/platforms.md) compares what each one returns and where it stops.

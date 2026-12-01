@@ -48,7 +48,7 @@ Read the hint first: it is specific to the store and usually names the fix.
   built in the browser or have no schema.org data. There is no other route;
   say so rather than reaching for another tool.
 - **PrestaShop `products_from` is `product pages`:** no category listing
-  answered JSON with a product (or the sitemap uses custom routes), so product
+  answered JSON with a product (or the store runs PrestaShop 1.6), so product
   pages were read instead, one request per product, as `generic` reads them.
   The items are fine; a big catalog takes longer, so sample with `--limit`.
 - **Magento `robots_blocked`:** many Magento stores disallow URLs with query
