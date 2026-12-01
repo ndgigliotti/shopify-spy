@@ -359,16 +359,19 @@ def _squarespace(item: dict[str, Any]) -> ItemSummary:
 
 def wix_price(data: dict[str, Any]) -> tuple[Decimal | None, Decimal | None]:
     """A Wix product's or ``productItems`` entry's selling price (``discountedPrice``
-    when below ``price``) and its compare-at price (``comparePrice`` when non-zero and
-    above the selling price), or Nones."""
+    when below ``price``) and its compare-at price, or Nones.
+
+    The compare-at price is the higher of ``comparePrice`` and, while discounted, the
+    regular ``price``, when above the selling price.
+    """
     price = _decimal(data.get("price"))
     discounted = _decimal(data.get("discountedPrice"))
+    compares = [_decimal(data.get("comparePrice"))]
     if _finite(discounted) and (not _finite(price) or discounted < price):
+        compares.append(price)
         price = discounted
-    compare = _decimal(data.get("comparePrice"))
-    if not (_finite(price) and _finite(compare) and compare > price):
-        compare = None
-    return price, compare
+    above = [c for c in compares if _finite(price) and _finite(c) and c > price]
+    return price, max(above, default=None)
 
 
 def _finite(value: Decimal | None) -> TypeGuard[Decimal]:

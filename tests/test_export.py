@@ -1740,10 +1740,12 @@ def test_csv_wix_catalog_rows(tmp_path):
 @pytest.mark.parametrize(
     ("prices", "price", "compare_at"),
     [
-        ({"price": 20.0, "discountedPrice": 15.0, "comparePrice": 0.0}, "15.0", ""),
+        # While discounted, the regular price is the compare-at price
+        ({"price": 20.0, "discountedPrice": 15.0, "comparePrice": 0.0}, "15.0", "20.0"),
+        ({"price": 20.0, "discountedPrice": 15.0, "comparePrice": 30.0}, "15.0", "30.0"),
         ({"price": 20.0, "discountedPrice": 20.0, "comparePrice": 30.0}, "20.0", "30.0"),
         # A compare-at price at or below the selling price isn't one
-        ({"price": 20.0, "discountedPrice": 15.0, "comparePrice": 15.0}, "15.0", ""),
+        ({"price": 20.0, "discountedPrice": 20.0, "comparePrice": 15.0}, "20.0", ""),
         ({"price": 20.0, "discountedPrice": 25.0, "comparePrice": 0}, "20.0", ""),
         ({"price": None, "discountedPrice": 12.0, "comparePrice": None}, "12.0", ""),
     ],
