@@ -113,10 +113,12 @@ class _Proxy(_ForwardingProxy):
     def do_GET(self):  # noqa: N802
         target = urllib.parse.urlsplit(self.path)
         self.seen.append((target.port, target.path, self.headers.get("Proxy-Authorization")))
-        if self.mode in ("407", "403"):
+        if self.mode in ("407", "403", "429"):
             self.send_response(int(self.mode))
             if self.mode == "407":
                 self.send_header("Proxy-Authenticate", 'Basic realm="proxy"')
+            if self.mode == "429":
+                self.send_header("Retry-After", "0")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -276,6 +278,34 @@ def test_proxy_refused_by_the_store_switches_proxy_and_profile(tmp_path, stores,
         in log_text
     )
     assert "Switching browser profile for 127.0.0.1: " in log_text
+
+
+def test_proxy_rate_limited_by_the_store_switches_proxy_only(tmp_path, stores, proxies):
+    """(b2) A 429 through the first proxy moves the store to the next proxy and keeps
+    its browser profile: a rate limit is counted per address."""
+    url, _ = stores()
+    limited, _ = proxies("429")
+    forwarding, _ = proxies()
+    # The 429 slows the store's host for a few seconds, which mustn't trip the bail
+    _, entries, log_text = _scrape(
+        tmp_path,
+        [url],
+        [_proxy_line(limited), _proxy_line(forwarding)],
+        "--platform",
+        "shopify",
+        bail=20,
+    )
+    assert _proxy_fields(entries[url]) == {
+        "status": "ok",
+        "proxy_line": 2,
+        "proxy_changes": 1,
+        "identity_changes": 0,
+    }
+    assert (
+        f"Switching proxy for 127.0.0.1: line 1 -> line 2 (http://127.0.0.1:{forwarding})"
+        in log_text
+    )
+    assert "Switching browser profile" not in log_text
 
 
 def test_closed_port_is_benched_for_the_next(tmp_path, stores, proxies):

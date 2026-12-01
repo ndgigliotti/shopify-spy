@@ -614,11 +614,11 @@ _SCRAPE_DOC = """
             in ``urls``. A ``{{session}}`` in an item's username or password is
             replaced with a random id per store, so one gateway gives each store
             its own address. A 403, 429 or challenge page moves the store to the
-            next proxy, or to a fresh ``{{session}}`` id, and to the next profile
-            in the same step (see ``rotate``). A proxy that refuses its credentials (407) or
-            can't be reached is benched for the rest of the run, as is one whose
-            requests time out (or a store bails on) for two stores, and its
-            stores move on; once every proxy is benched, stores end
+            next proxy, or to a fresh ``{{session}}`` id; a 403 or challenge page
+            also moves it to the next profile (see ``rotate``). A proxy that
+            refuses its credentials (407) or can't be reached is benched for the
+            rest of the run, as is one whose requests time out (or a store bails
+            on) for two stores, and its stores move on; once every proxy is benched, stores end
             ``no_response`` with the proxy hint. ``StoreResult.proxy`` is the
             last proxy's ``scheme://host:port``, ``proxy_line`` its 1-based
             place in the list (the number errors and logs give) and
@@ -651,10 +651,12 @@ _SCRAPE_DOC = """
             isn't retried. Each switch is logged at INFO and counted in
             ``StoreResult.identity_changes``. With ``proxies``, a refusal moves the
             store to the next proxy (or ``{{session}}`` id), counted in
-            ``StoreResult.proxy_changes``, and to the next profile in the same
-            step, so the retry differs in both (the proxy alone with a
-            ``user_agent`` or no profile left); a challenge page on a page or API
-            request does that too and is retried. Once the switched-to proxy is
+            ``StoreResult.proxy_changes``. A 429 changes only the proxy, since
+            rate limits are counted per address; a 403 or a challenge page on a
+            page or API request, which can also be about the profile, moves the
+            store to the next profile in the same step (not with a
+            ``user_agent`` or no profile left), and a challenge is then retried.
+            Once the switched-to proxy is
             refused too, later refusals switch only the profile, as without a
             list. False keeps one identity, proxy and session per store (a
             benched proxy is still left).

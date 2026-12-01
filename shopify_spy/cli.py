@@ -458,7 +458,7 @@ def scrape(
             "--rotate/--no-rotate",
             help="After a 403 or 429, retry with another browser profile, once per "
             "refusal and only after the usual backoff; with --proxy-file, a refusal "
-            "also moves the store to the next proxy in the same step. "
+            "also moves the store to the next proxy, and a 429 changes only the proxy. "
             "--no-rotate keeps one identity and proxy for the whole run "
             f"(default: {_on_off(_DEFAULTS.network.rotate)}).",
             rich_help_panel=NETWORK_PANEL,

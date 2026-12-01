@@ -44,10 +44,12 @@
   several proxies, one per store for its run, assigned round-robin. Lines may be
   URLs, `user:pass@host:port`, `host:port` or `host:port:user:pass`, with `#`
   comments and Proxy-Seller's trailing `;`; a `{session}` in a line's credentials
-  gives each store its own session id on a rotating gateway. A 403, 429 or
-  challenge page moves the store to the next proxy or a fresh session and to
-  another browser profile in the same step; once a switched-to proxy is refused
-  too, later refusals switch only the profile. `--no-rotate` turns both off. A proxy that refuses its credentials (407), can't be reached or times
+  gives each store its own session id on a rotating gateway. A 429 moves the
+  store to the next proxy or a fresh session, since rate limits are counted per
+  address; a 403 or challenge page, which can also be about the browser profile,
+  moves it to another profile in the same step. Once a switched-to proxy is
+  refused too, later refusals switch only the profile. `--no-rotate` turns both
+  off. A proxy that refuses its credentials (407), can't be reached or times
   out for two stores is benched for the run. Pacing, robots.txt and concurrency
   stay per store host, so a list never raises the request rate to a store.
   `StoreResult` and the status file gain `proxy` (`scheme://host:port`, no
