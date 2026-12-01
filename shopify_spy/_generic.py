@@ -82,10 +82,11 @@ async def read_pages(
 
     A caller that already drained ``listing`` passes the pages to read as ``urls``
     (walking the sitemaps again would find them all deduped); ``keep`` then only
-    marks them as product pages. With ``urls`` and no item, it always raises
-    GenericError: the caller read the listing, and the pages' 2xx would make
-    diagnose() say empty. ``reason_prefix`` starts the reason the store has no
-    item, both the raised one and ``ctx.no_item_reason``.
+    marks them as product pages. With ``urls`` and no item, it raises GenericError
+    (the caller read the listing, and the pages' 2xx would make diagnose() say
+    empty) unless no URL could be checked and the listing gives no reason, which
+    returns ``listing.complete`` as an empty store. ``reason_prefix`` starts the
+    reason the store has no item, both the raised one and ``ctx.no_item_reason``.
     """
     if keep is not None and product_shape is None:
         raise ValueError("read_pages needs product_shape with keep")
