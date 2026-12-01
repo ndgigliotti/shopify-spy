@@ -436,6 +436,19 @@ wheels = [
 ]
 
 [[package]]
+name = "kingfisher-bin"
+version = "2.20.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d0/8c/15e23b40f17e0289695faa690e6d7fdccd35f9f25ad85136ffa2eb8d6ec5/kingfisher_bin-2.20.0-py3-none-macosx_10_9_x86_64.whl", hash = "sha256:c3c071dbae6012d52cc531d5634a8b987ef66f8aac3f5f9b15b77882925b6d60", size = 22377666, upload-time = "2026-11-22T01:17:02.406Z" },
+    { url = "https://files.pythonhosted.org/packages/b2/03/bd607e7eb553e58842b40adceb37ab6f7aee16cad2c1a143fe1d21e6e93a/kingfisher_bin-2.20.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:d3f9041014f24e4bdef2f2b06233ca36621dcbde7962dcdc69846e274397dc80", size = 19913741, upload-time = "2026-11-22T01:17:05.192Z" },
+    { url = "https://files.pythonhosted.org/packages/84/a8/16144194404abd369371a1adaaa52cf7b80f809c6d040a3b90d1b4a69d0b/kingfisher_bin-2.20.0-py3-none-manylinux_2_17_aarch64.musllinux_1_2_aarch64.whl", hash = "sha256:e5c98fd46fac8f56df05932c8cf1082d017d19b59a10624e9c916243c01a1671", size = 22817621, upload-time = "2026-11-22T01:17:08.462Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/7b/03fe5a442076d58b2e9451573421f3aa32939cb3f96382d87ad6f0271b46/kingfisher_bin-2.20.0-py3-none-manylinux_2_17_x86_64.musllinux_1_2_x86_64.whl", hash = "sha256:2a748e6154ca6df9b37b1e5dab9a799b161c421adcc40b399a8213ce9935d570", size = 24300282, upload-time = "2026-11-22T01:17:11.631Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/25/449a143b62b40e77d7e360ed68e668f3b3cc7a42aa563e73c2c308ead8eb/kingfisher_bin-2.20.0-py3-none-win_amd64.whl", hash = "sha256:fb6918a82ce83e7d829f8291b70a2cb8d863d625bcbd432725f5e2e1286c3e4e", size = 43767646, upload-time = "2026-11-22T01:17:15.236Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/ec/2d061a9f35216bac0e46bb27c46da14ded83d1b6085ce80294e5cf34999c/kingfisher_bin-2.20.0-py3-none-win_arm64.whl", hash = "sha256:3f11b283edd1bde1de0e742c8f24a8721ed77af6c648de8d8241a5d945f143bb", size = 41173266, upload-time = "2026-11-22T01:17:19.106Z" },
+]
+
+[[package]]
 name = "markdown-it-py"
 version = "4.0.0"
 source = { registry = "https://pypi.org/simple" }
@@ -876,6 +889,7 @@ excel = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "kingfisher-bin" },
     { name = "openpyxl" },
     { name = "pre-commit" },
     { name = "pytest" },
@@ -903,6 +917,7 @@ provides-extras = ["excel"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "kingfisher-bin", specifier = ">=2.20.0" },
     { name = "openpyxl", specifier = ">=3.1" },
     { name = "pre-commit", specifier = ">=4.0" },
     { name = "pytest", specifier = ">=8.0" },
