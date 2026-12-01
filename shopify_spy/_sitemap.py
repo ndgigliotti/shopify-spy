@@ -11,6 +11,7 @@ import io
 import logging
 import zlib
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 
 from defusedxml import ElementTree
 from defusedxml.common import DefusedXmlException
@@ -29,12 +30,28 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
+@dataclass(frozen=True, slots=True)
+class UrlEntry:
+    """A ``<url>`` or ``<sitemap>`` entry: its loc, its ``<priority>`` text and
+    whether it lists an ``<image:image>``."""
+
+    loc: str
+    priority: str | None = None
+    image: bool = False
+
+
 def parse(body: bytes) -> tuple[str | None, list[str]]:
     """Parse a sitemap document; return (root type, [loc, ...]).
 
     The root type is "sitemapindex", "urlset" or None if the body isn't a sitemap.
     Gzipped bodies are detected by their magic bytes.
     """
+    root, entries = parse_entries(body)
+    return root, [entry.loc for entry in entries]
+
+
+def parse_entries(body: bytes) -> tuple[str | None, list[UrlEntry]]:
+    """``parse``, with each entry's priority and image flag."""
     if body[:2] == b"\x1f\x8b":
         try:
             body = decompress(body, zlib.MAX_WBITS | 16, MAX_SITEMAP_SIZE)
@@ -45,8 +62,11 @@ def parse(body: bytes) -> tuple[str | None, list[str]]:
         logger.warning("Sitemap larger than %d bytes ignored", MAX_SITEMAP_SIZE)
         return None, []
     root_type: str | None = None
-    locs: list[str] = []
+    entries: list[UrlEntry] = []
     path: list[str] = []  # local names of the open elements
+    loc: str | None = None
+    priority: str | None = None
+    image = False
     try:
         for event, elem in ElementTree.iterparse(io.BytesIO(body), events=("start", "end")):
             name = _local(elem.tag)
@@ -56,13 +76,23 @@ def parse(body: bytes) -> tuple[str | None, list[str]]:
                 path.append(name)
                 continue
             path.pop()
+            parent = path[-1:]
             # Only a <loc> directly under <url>/<sitemap> is a page; extensions such
             # as <image:image><image:loc> nest deeper
-            if name == "loc" and elem.text and path[-1:] in (["url"], ["sitemap"]):
-                locs.append(elem.text.strip())
+            if name == "loc" and elem.text and parent in (["url"], ["sitemap"]):
+                loc = elem.text.strip()
+            elif name == "priority" and elem.text and parent == ["url"]:
+                priority = elem.text.strip()
+            elif name == "image" and parent == ["url"]:
+                image = True
+            elif name in ("url", "sitemap") and loc is not None:
+                entries.append(UrlEntry(loc, priority, image))
+                loc, priority, image = None, None, False
     except (ElementTree.ParseError, DefusedXmlException) as exc:
         logger.warning("Unparseable sitemap: %s", exc)
-    return root_type or None, locs
+    if loc is not None:  # a truncated sitemap's last entry
+        entries.append(UrlEntry(loc, priority, image))
+    return root_type or None, entries
 
 
 class SitemapWalk:
@@ -72,7 +102,8 @@ class SitemapWalk:
     ``root_ok`` becomes True once the top-level sitemap has been read; ``unread``
     lists the child sitemaps that failed, answered an error status or didn't parse.
     ``follow(child_url)`` decides which child sitemaps of an index are read.
-    ``kind`` is the request kind for every sitemap fetched.
+    ``kind`` is the request kind for every sitemap fetched. ``on_entry(sitemap_url,
+    entry)`` sees each page entry before its loc is yielded.
     """
 
     def __init__(
@@ -81,9 +112,11 @@ class SitemapWalk:
         sitemap_url: str,
         follow: Callable[[str], bool] | None = None,
         kind: RequestKind = STORE,
+        on_entry: Callable[[str, UrlEntry], None] | None = None,
     ) -> None:
         self.session = session
         self.kind = kind
+        self.on_entry = on_entry
         self.sitemap_url = sitemap_url
         self.follow = follow or (lambda url: True)
         self.root_ok = False
@@ -101,22 +134,24 @@ class SitemapWalk:
         response = await self._fetch(url, depth)
         if response is None:
             return
-        root, locs = parse(response.body)
+        root, entries = parse_entries(response.body)
         if depth == 0:
             self.hosts.add(hostname(response.url))
             self.root_ok = root is not None
         elif root is None:
             self._failed(url, depth)
         if root == "sitemapindex":
-            for loc in locs:
+            for loc in (entry.loc for entry in entries):
                 if hostname(loc) not in self.hosts:
                     logger.info("Skipping off-host child sitemap %s", loc)
                 elif self.follow(loc):
                     async for page in self._walk(loc, depth + 1):
                         yield page
         elif root == "urlset":
-            for loc in locs:
-                yield loc
+            for entry in entries:
+                if self.on_entry is not None:
+                    self.on_entry(url, entry)
+                yield entry.loc
 
     async def _fetch(self, url: str, depth: int) -> Response | None:
         """The sitemap's 2xx response, else None (a failed child sitemap is recorded)."""
@@ -142,6 +177,7 @@ def iter_locs(
     sitemap_url: str,
     follow: Callable[[str], bool] | None = None,
     kind: RequestKind = STORE,
+    on_entry: Callable[[str, UrlEntry], None] | None = None,
 ) -> SitemapWalk:
     """Walk a sitemap: ``async for loc in iter_locs(session, url)``."""
-    return SitemapWalk(session, sitemap_url, follow, kind)
+    return SitemapWalk(session, sitemap_url, follow, kind, on_entry)
