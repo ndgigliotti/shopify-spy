@@ -631,6 +631,20 @@ def test_bail_while_paging_reports_the_category_outcomes():
     assert "no category listing gave a product: 1 answered without listing JSON" in s.errors[0]
 
 
+def test_bail_while_paging_the_sitemap_keeps_the_homepage_outcomes():
+    async def hang(request):
+        await asyncio.sleep(5)
+
+    pages = {CLOTHES: [html()], ACCESSORIES: [hang]}
+    _, result, _ = scrape_ps(store(pages, home=homepage(links=[CLOTHES])), bail=0.3)
+    [s] = result.stores
+    assert s.finish_reason == "bail"
+    assert (
+        "no category listing gave a product: 1 answered without listing JSON; "
+        "1 more to page from the sitemap"
+    ) in s.errors[0]
+
+
 def test_bail_while_reading_sitemaps_says_so():
     async def hang(request):
         await asyncio.sleep(5)

@@ -591,7 +591,11 @@ class _Store:
             where,
         )
         if not self.emitted:
-            self.ctx.no_item_reason = f"no category listing answered yet; {len(todo)} to page"
+            self.ctx.no_item_reason = (
+                f"{self.reason()}; {len(todo)} more to page from {where}"
+                if self.outcomes or self.statuses
+                else f"no category listing answered yet; {len(todo)} to page"
+            )
         refused = self._refused()
         for category in todo:
             if not self.emitted and self._refused() - refused >= FALLBACK_AFTER:
