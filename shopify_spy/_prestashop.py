@@ -287,17 +287,28 @@ class _Homepage:
     language: str | None = None
     links: list[str] = field(default_factory=list)
     menu: list[str] = field(default_factory=list)
-    marked: bool = False  # var prestashop or var static_token
-    legacy: bool = False  # var static_token without var prestashop
+    prestashop_var: bool = False
+    static_token: bool = False
+
+    @property
+    def marked(self) -> bool:
+        return self.prestashop_var or self.static_token
+
+    @property
+    def legacy(self) -> bool:
+        """1.6's: ``var static_token`` without ``var prestashop``."""
+        return self.static_token and not self.prestashop_var
 
 
 def read_homepage(text: str, url: str) -> _Homepage:
     """The homepage's currency, language, on-site links and version."""
     links, menu = _links(text, url)
-    homepage = _Homepage(links=links, menu=menu)
-    var = PRESTASHOP_VAR.search(text) is not None
-    homepage.marked = var or STATIC_TOKEN_VAR.search(text) is not None
-    homepage.legacy = homepage.marked and not var
+    homepage = _Homepage(
+        links=links,
+        menu=menu,
+        prestashop_var=PRESTASHOP_VAR.search(text) is not None,
+        static_token=STATIC_TOKEN_VAR.search(text) is not None,
+    )
     data = _prestashop_var(text)
     if data is None:
         return homepage
