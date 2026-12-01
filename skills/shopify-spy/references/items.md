@@ -143,5 +143,5 @@ product's range on each of its rows. `compare_at_price` is set only when
 jq -r 'select(.available) | [.store, .title, .variant_title, .sku, .price, .currency] | @tsv'
 ```
 
-More: [Output](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/output.md#unified-schema),
+More: [Output](https://github.com/ndgigliotti/shopify-spy/blob/v0.7.0/docs/output.md#unified-schema),
 which also covers each platform's native fields.
