@@ -57,6 +57,18 @@ def test_parse_entries_reads_priority_and_images():
     ]
 
 
+def test_parse_entries_starts_each_entry_afresh_after_one_without_loc():
+    image = 'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"'
+    body = (
+        f'<?xml version="1.0" encoding="UTF-8"?><urlset {NS} {image}>'
+        "<url><priority>0.9</priority>"
+        "<image:image><image:loc>https://a.test/1.jpg</image:loc></image:image></url>"
+        "<url><loc>https://a.test/en/chocolates</loc></url>"
+        "</urlset>"
+    ).encode()
+    assert parse_entries(body) == ("urlset", [UrlEntry("https://a.test/en/chocolates")])
+
+
 def test_parse_keeps_the_last_entry_of_a_truncated_sitemap():
     body = f"<urlset {NS}><url><loc>https://a.test/x</loc></url><url><loc>https://a.test/y</loc>"
     assert parse(body.encode()) == ("urlset", ["https://a.test/x", "https://a.test/y"])

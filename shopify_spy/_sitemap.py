@@ -85,8 +85,9 @@ def parse_entries(body: bytes) -> tuple[str | None, list[UrlEntry]]:
                 priority = elem.text.strip()
             elif name == "image" and parent == ["url"]:
                 image = True
-            elif name in ("url", "sitemap") and loc is not None:
-                entries.append(UrlEntry(loc, priority, image))
+            elif name in ("url", "sitemap"):
+                if loc is not None:
+                    entries.append(UrlEntry(loc, priority, image))
                 loc, priority, image = None, None, False
     except (ElementTree.ParseError, DefusedXmlException) as exc:
         logger.warning("Unparseable sitemap: %s", exc)
@@ -141,11 +142,11 @@ class SitemapWalk:
         elif root is None:
             self._failed(url, depth)
         if root == "sitemapindex":
-            for loc in (entry.loc for entry in entries):
-                if hostname(loc) not in self.hosts:
-                    logger.info("Skipping off-host child sitemap %s", loc)
-                elif self.follow(loc):
-                    async for page in self._walk(loc, depth + 1):
+            for entry in entries:
+                if hostname(entry.loc) not in self.hosts:
+                    logger.info("Skipping off-host child sitemap %s", entry.loc)
+                elif self.follow(entry.loc):
+                    async for page in self._walk(entry.loc, depth + 1):
                         yield page
         elif root == "urlset":
             for entry in entries:
