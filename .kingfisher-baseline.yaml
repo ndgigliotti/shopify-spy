@@ -280,6 +280,42 @@ repositories:
     first_seen_at: 2026-12-01T01:54:42.474276767+00:00
     last_updated_at: 2026-12-01T01:54:42.474276767+00:00
   - path: tests/test_api.py
+    fingerprint: '2625387878147185784'
+    rule_id: betterleaks.generic-credential-uri
+    line: 720
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_api.py
+    fingerprint: '3839356681501065888'
+    rule_id: betterleaks.generic-credential-uri
+    line: 720
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_api.py
+    fingerprint: '1296273280617511986'
+    rule_id: betterleaks.generic-credential-uri
+    line: 721
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_api.py
+    fingerprint: '2710684287397268512'
+    rule_id: betterleaks.generic-credential-uri
+    line: 721
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_api.py
+    fingerprint: '12399360488974899217'
+    rule_id: betterleaks.generic-credential-uri
+    line: 727
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_api.py
+    fingerprint: '17988204982436555698'
+    rule_id: betterleaks.generic-credential-uri
+    line: 727
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_api.py
     fingerprint: '18297132431592587587'
     rule_id: betterleaks.generic-credential-uri
     line: 727
@@ -351,6 +387,12 @@ repositories:
     line: 781
     first_seen_at: 2026-12-01T01:54:42.474276767+00:00
     last_updated_at: 2026-12-01T01:54:42.474276767+00:00
+  - path: tests/test_api.py
+    fingerprint: '7036459131738974219'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1039
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
   - path: tests/test_cli.py
     fingerprint: '11297450950152698943'
     rule_id: betterleaks.generic-credential-uri
@@ -501,6 +543,12 @@ repositories:
     line: 485
     first_seen_at: 2026-12-01T01:54:42.474276767+00:00
     last_updated_at: 2026-12-01T01:54:42.474276767+00:00
+  - path: tests/test_cli.py
+    fingerprint: '6120071856251344996'
+    rule_id: betterleaks.generic-credential-uri
+    line: 486
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
   - path: tests/test_cli.py
     fingerprint: '10442822828683711384'
     rule_id: betterleaks.generic-credential-uri
@@ -771,6 +819,30 @@ repositories:
     line: 779
     first_seen_at: 2026-12-01T01:54:42.474276767+00:00
     last_updated_at: 2026-12-01T01:54:42.474276767+00:00
+  - path: tests/test_cli.py
+    fingerprint: '13429565118265108097'
+    rule_id: betterleaks.generic-credential-uri
+    line: 924
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_cli.py
+    fingerprint: '17439732507884397057'
+    rule_id: betterleaks.generic-credential-uri
+    line: 941
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_cli.py
+    fingerprint: '4391110819733807911'
+    rule_id: betterleaks.generic-credential-uri
+    line: 945
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_cli.py
+    fingerprint: '5619202957251583445'
+    rule_id: betterleaks.generic-credential-uri
+    line: 945
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
   - path: tests/test_config.py
     fingerprint: '9765360209039460803'
     rule_id: betterleaks.generic-credential-uri
@@ -1299,6 +1371,120 @@ repositories:
     line: 307
     first_seen_at: 2026-12-01T01:54:42.474276767+00:00
     last_updated_at: 2026-12-01T01:54:42.474276767+00:00
+  - path: tests/test_config.py
+    fingerprint: '8269092681588695351'
+    rule_id: betterleaks.generic-credential-uri
+    line: 332
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '8418628946784337886'
+    rule_id: betterleaks.generic-credential-uri
+    line: 333
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '11504381264162271765'
+    rule_id: betterleaks.generic-credential-uri
+    line: 334
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '13003888529124353194'
+    rule_id: betterleaks.generic-credential-uri
+    line: 334
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '183313955989655767'
+    rule_id: betterleaks.generic-credential-uri
+    line: 335
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '11600720820992175697'
+    rule_id: betterleaks.generic-credential-uri
+    line: 336
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '16723358234362177272'
+    rule_id: betterleaks.generic-credential-uri
+    line: 336
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '14746175388027682088'
+    rule_id: betterleaks.generic-credential-uri
+    line: 337
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '15050188129257274787'
+    rule_id: betterleaks.generic-credential-uri
+    line: 337
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '2124636266913853928'
+    rule_id: betterleaks.generic-credential-uri
+    line: 337
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '2760927607328182986'
+    rule_id: betterleaks.generic-credential-uri
+    line: 337
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '15606656820007414815'
+    rule_id: betterleaks.generic-credential-uri
+    line: 338
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '2356282072508077414'
+    rule_id: betterleaks.generic-credential-uri
+    line: 338
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '3302737644062511950'
+    rule_id: betterleaks.generic-credential-uri
+    line: 338
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '1465458902678700198'
+    rule_id: betterleaks.generic-credential-uri
+    line: 339
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '8501988876967180594'
+    rule_id: betterleaks.generic-credential-uri
+    line: 339
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '16869353145294996238'
+    rule_id: betterleaks.generic-credential-uri
+    line: 355
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '9738180765486581232'
+    rule_id: betterleaks.generic-credential-uri
+    line: 356
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_config.py
+    fingerprint: '11982104289993383884'
+    rule_id: betterleaks.generic-credential-uri
+    line: 357
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
   - path: tests/test_fetch.py
     fingerprint: '8077817131705477481'
     rule_id: betterleaks.generic-credential-uri
@@ -1611,3 +1797,387 @@ repositories:
     line: 818
     first_seen_at: 2026-12-01T01:54:42.474276767+00:00
     last_updated_at: 2026-12-01T01:54:42.474276767+00:00
+  - path: tests/test_fetch_curl_cffi.py
+    fingerprint: '11067716895679172844'
+    rule_id: betterleaks.generic-credential-uri
+    line: 826
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_fetch_curl_cffi.py
+    fingerprint: '6056733816752295369'
+    rule_id: betterleaks.generic-credential-uri
+    line: 826
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_fetch_curl_cffi.py
+    fingerprint: '12854964892483362503'
+    rule_id: betterleaks.generic-credential-uri
+    line: 945
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_fetch_curl_cffi.py
+    fingerprint: '16241231211617052623'
+    rule_id: betterleaks.generic-credential-uri
+    line: 952
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_fetch_curl_cffi.py
+    fingerprint: '15202430457386394013'
+    rule_id: betterleaks.generic-credential-uri
+    line: 955
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_fetch_curl_cffi.py
+    fingerprint: '11228988219641690575'
+    rule_id: betterleaks.generic-credential-uri
+    line: 956
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_fetch_curl_cffi.py
+    fingerprint: '11494310252712851428'
+    rule_id: betterleaks.generic-credential-uri
+    line: 962
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_fetch_curl_cffi.py
+    fingerprint: '16201355988044086405'
+    rule_id: betterleaks.generic-credential-uri
+    line: 963
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '15617507855076085616'
+    rule_id: betterleaks.generic-credential-uri
+    line: 33
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '4034422794919766674'
+    rule_id: betterleaks.generic-credential-uri
+    line: 33
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '11372671292745614002'
+    rule_id: betterleaks.generic-credential-uri
+    line: 37
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '10032187412923478311'
+    rule_id: betterleaks.generic-credential-uri
+    line: 48
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '18356561781620037087'
+    rule_id: betterleaks.generic-credential-uri
+    line: 48
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '10105779722803312798'
+    rule_id: betterleaks.generic-credential-uri
+    line: 52
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '15345997807605081538'
+    rule_id: betterleaks.generic-credential-uri
+    line: 54
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '5286317208746524931'
+    rule_id: betterleaks.generic-credential-uri
+    line: 83
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '3294045910605691634'
+    rule_id: betterleaks.generic-credential-uri
+    line: 98
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '12111904951225792829'
+    rule_id: betterleaks.generic-credential-uri
+    line: 100
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '13466010536525408184'
+    rule_id: betterleaks.generic-credential-uri
+    line: 214
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '4772139473022983787'
+    rule_id: betterleaks.generic-credential-uri
+    line: 218
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '8371052632341472480'
+    rule_id: betterleaks.generic-credential-uri
+    line: 219
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '352174324441706115'
+    rule_id: betterleaks.generic-credential-uri
+    line: 255
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '5292454457560227686'
+    rule_id: betterleaks.generic-credential-uri
+    line: 259
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_proxies.py
+    fingerprint: '3797897279647689180'
+    rule_id: betterleaks.generic-credential-uri
+    line: 260
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '8922409542336484592'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1713
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '5121330600013523330'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1714
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '17080844999727192624'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1715
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '15263494011792958908'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1716
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '2142883293855241478'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1717
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '3969007386816544587'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1718
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '3277623888609404709'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1733
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '15790949566467856104'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1734
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '1450596952962513913'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1735
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '18151862231063898738'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1777
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '11535624065583862924'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1778
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '5792698418270367058'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1779
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '2842425739328817267'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1908
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '4914858475836345658'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1909
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '8629559815864365969'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1911
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '18017403254107648300'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1912
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '13634737936468920429'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1920
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '1101792602803736370'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1921
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '2458207859234907833'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1929
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '8101741658156121635'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1929
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '14285795672215166542'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1930
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '17040777107615803595'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1930
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '53452320625619569'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1946
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '17465672140899949334'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1947
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '2555740613541900081'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1978
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '15740282398136854808'
+    rule_id: betterleaks.generic-credential-uri
+    line: 1979
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '15951991696257441495'
+    rule_id: betterleaks.generic-credential-uri
+    line: 2005
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '674188534194994222'
+    rule_id: betterleaks.generic-credential-uri
+    line: 2006
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '18178100667823194957'
+    rule_id: betterleaks.generic-credential-uri
+    line: 2049
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '341139308031866184'
+    rule_id: betterleaks.generic-credential-uri
+    line: 2050
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '14279339445098841005'
+    rule_id: betterleaks.generic-credential-uri
+    line: 2074
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '10766745287204493510'
+    rule_id: betterleaks.generic-credential-uri
+    line: 2077
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '8786418997768702450'
+    rule_id: betterleaks.generic-credential-uri
+    line: 2086
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '17215678499339120708'
+    rule_id: betterleaks.generic-credential-uri
+    line: 2095
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '9446263153546665130'
+    rule_id: betterleaks.generic-credential-uri
+    line: 2095
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '11363567067260244307'
+    rule_id: betterleaks.generic-credential-uri
+    line: 2107
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '17925331252987891419'
+    rule_id: betterleaks.generic-credential-uri
+    line: 2124
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '8992534335796332754'
+    rule_id: betterleaks.generic-credential-uri
+    line: 2156
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '17025452767044040987'
+    rule_id: betterleaks.generic-credential-uri
+    line: 2183
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
+  - path: tests/test_session.py
+    fingerprint: '326806276587212395'
+    rule_id: betterleaks.generic-credential-uri
+    line: 2227
+    first_seen_at: 2026-12-01T04:26:20.708093036+00:00
+    last_updated_at: 2026-12-01T04:26:20.708093036+00:00
