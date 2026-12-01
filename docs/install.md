@@ -26,14 +26,14 @@ To use it as a Python library (`import shopify_spy`), the package has to be in t
 uv add shopify-spy
 
 # A one-off script, no project or virtual environment needed
-uv run --with 'shopify-spy>=0.6' python script.py
+uv run --with 'shopify-spy>=0.7' python script.py
 ```
 
 A script can also declare the dependency itself ([inline script metadata](https://packaging.python.org/en/latest/specifications/inline-script-metadata/)), so `uv run script.py` works from any directory:
 
 ```python
 # /// script
-# dependencies = ["shopify-spy>=0.6"]
+# dependencies = ["shopify-spy>=0.7"]
 # ///
 import shopify_spy as spy
 ```
@@ -88,13 +88,13 @@ Shopify Spy has an [Agent Skill](https://agentskills.io/specification) that teac
 With [gh](https://cli.github.com/) 2.90 or later, where `gh skill` is a preview. `--agent` picks the agent whose directory it writes (non-interactively the default is `github-copilot`, which uses `.agents/skills/`), `--scope user` installs under the home directory, and `gh skill update` updates it later:
 
 ```bash
-gh skill install ndgigliotti/shopify-spy shopify-spy@v0.6.1 --agent claude-code
+gh skill install ndgigliotti/shopify-spy shopify-spy@v0.7.0 --agent claude-code
 ```
 
 With Node, through the [skills](https://github.com/vercel-labs/skills) CLI, which asks which agents to install for. `--skill shopify-spy` names the skill, so it doesn't also offer the repository's own release skill:
 
 ```bash
-npx skills add ndgigliotti/shopify-spy@v0.6.1 --skill shopify-spy
+npx skills add ndgigliotti/shopify-spy@v0.7.0 --skill shopify-spy
 ```
 
 In Claude Code, as a plugin. The marketplace pins the plugin to the release tag:

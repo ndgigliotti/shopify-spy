@@ -35,7 +35,7 @@ from tests.test_bigcommerce_flow import REJECTED, GraphQL
 from tests.test_bigcommerce_flow import homepage as bc_homepage
 from tests.test_bigcommerce_flow import page as bc_page
 from tests.test_magento_flow import page as mg_page
-from tests.test_session import make_session
+from tests.test_session import P0, P1, by_line, line_of, make_session, proxy_pool
 from tests.test_squarespace_flow import store as sq_store
 from tests.test_woocommerce_flow import page as woo_page
 
@@ -1191,6 +1191,35 @@ async def test_cancelled_homepage_joins_only_its_own_counts():
         await task
     # The in-flight homepage's 503 joins; the /products.json 404 doesn't
     assert session.stats.by_status == {503: 1}
+
+
+async def test_homepage_refused_on_every_proxy_leaves_the_probes_the_first_route():
+    after = f"{STORE}/after"
+    session, fetcher = make_session(
+        {
+            bulk_url(1): (404, ""),
+            HOME: (403, ""),
+            STORE_API_PROBE: (404, ""),
+            after: by_line((403, ""), (200, "ok")),
+        },
+        store_url=STORE,
+        proxy=proxy_pool(P0, P1).assign(0),
+    )
+    ctx = StoreContext(session=session, url=STORE)
+    await _detect.detect(ctx)
+    homepage = [line_of(r) for r in fetcher.requests if r.url == HOME]
+    probes = [line_of(r) for r in fetcher.requests if r.url == STORE_API_PROBE]
+    assert homepage == [0, 1, 1]  # the proxy switch, then the profile's
+    assert probes == [0]
+    proxy = session.proxy
+    assert proxy.current.line.line == 1
+    assert not proxy.stopped
+    assert proxy.snapshot().on_trial is None
+    # The homepage's switch stays counted, and the adapter's first refusal may switch
+    assert session.proxy.changes == 1
+    assert (await session.get(after)).status == 200
+    assert [line_of(r) for r in fetcher.requests if r.url == after] == [0, 1]
+    assert session.proxy.changes == 2
 
 
 # --- Generic link following under auto ---

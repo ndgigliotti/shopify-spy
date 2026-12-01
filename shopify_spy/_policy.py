@@ -343,8 +343,10 @@ class IdentityPool:
         if sent == self._on_trial:
             self.stopped = True
 
-    def rotate(self, exclude: Collection[str] = ()) -> bool:
-        """Switch to the next profile not in ``exclude``; False if none is left."""
+    def rotate(self, exclude: Collection[str] = (), trial: bool = True) -> bool:
+        """Switch to the next profile not in ``exclude``; False if none is left.
+        ``trial=False`` doesn't put the new profile on trial: a switch made together
+        with a proxy switch, whose trial tests that refusal instead."""
         if not self.rotates:
             return False
         profiles = self.profiles
@@ -354,7 +356,7 @@ class IdentityPool:
             if profiles[index] not in exclude:
                 self._index = index
                 self.current = Identity(user_agent=None, impersonate=profiles[index])
-                self._on_trial = self.current
+                self._on_trial = self.current if trial else None
                 return True
         return False
 

@@ -715,6 +715,264 @@ def test_proxy_kept_out_of_option_reprs():
     assert "secret" not in repr(RunConfig(proxy=url))
 
 
+# --- Proxy lists ---
+
+LINE_0 = "http://u:s3cret@p0.test:8000"
+LINE_1 = "http://u:s3cret@p1.test:8000"
+DEAD_PROXY = "http://127.0.0.1:9"
+
+
+def test_bad_proxies_entry_raises_without_its_credentials():
+    with pytest.raises(ValueError, match="proxies line 2") as info:
+        spy.scrape("a.com", proxies=[LINE_0, "ftp://u:s3cret@127.0.0.1:1"])
+    assert "s3cret" not in str(info.value)
+
+
+@pytest.mark.parametrize("value", [LINE_0, LINE_0.encode()])
+def test_proxies_as_a_string_raises_type_error_without_echoing_it(value):
+    with pytest.raises(TypeError, match="proxies must be a list of URL strings") as info:
+        spy.scrape("a.com", proxies=value)
+    assert "s3cret" not in str(info.value)
+
+
+def test_non_string_proxies_item_raises_type_error_without_echoing_the_list():
+    with pytest.raises(TypeError, match="proxies must hold URL strings, got int") as info:
+        spy.scrape("a.com", proxies=[LINE_0, 8080])
+    assert "s3cret" not in str(info.value)
+
+
+def test_proxy_and_proxies_cant_be_combined():
+    with pytest.raises(ValueError, match="proxy and proxies can't be combined") as info:
+        spy.scrape("a.com", proxy=LINE_0, proxies=[LINE_1])
+    assert "s3cret" not in str(info.value)
+
+
+def test_empty_proxies_raises():
+    with pytest.raises(ValueError, match="proxies: no proxies"):
+        spy.scrape("a.com", proxies=[])
+
+
+def test_proxies_replace_a_bad_environment_proxy(clean_proxy_env):
+    clean_proxy_env.setenv("HTTPS_PROXY", "socks4://h:1")
+    spy.scrape("a.com", proxies=[LINE_0])  # nothing runs until iteration
+
+
+def test_proxies_kept_out_of_option_reprs():
+    from shopify_spy._api import ScrapeOptions
+    from shopify_spy._proxies import parse_proxy_lines
+    from shopify_spy._runner import RunConfig
+
+    assert "s3cret" not in repr(ScrapeOptions(proxies=[LINE_0]))
+    assert "s3cret" not in repr(RunConfig(proxies=parse_proxy_lines([LINE_0], "proxies")))
+
+
+def _by_proxy(routes):
+    """A route that answers by the proxy line the request went through."""
+
+    def respond(request):
+        return routes[request.proxy]
+
+    return respond
+
+
+def test_stores_are_spread_round_robin_and_keep_their_proxy():
+    stores = [f"https://s{i}.test" for i in range(5)]
+    routes = {bulk_url(1, s): products(1) for s in stores}
+    fetcher = FakeFetcher(routes)
+    run = spy.scrape(stores, fetcher_factory=lambda: fetcher, proxies=[LINE_0, LINE_1], **FAST)
+    assert len(list(run)) == 5
+    for i, (store, result) in enumerate(zip(stores, run.result.stores, strict=True)):
+        sent = {r.proxy for r in fetcher.requests if r.url.startswith(store)}
+        assert sent == {[LINE_0, LINE_1][i % 2]}
+        assert (result.status, result.proxy_line, result.proxy_changes) == ("ok", i % 2 + 1, 0)
+        assert result.proxy == f"http://p{i % 2}.test:8000"
+        assert not result.via_proxy  # a custom transport may ignore the list
+
+
+def test_proxy_line_counts_blank_and_comment_lines():
+    run = spy.scrape(
+        STORE,
+        fetcher_factory=fake(ok_routes()),
+        proxies=["# exit nodes", "", LINE_0],
+        **FAST,
+    )
+    list(run)
+    [store] = run.result.stores
+    assert (store.proxy, store.proxy_line) == ("http://p0.test:8000", 3)
+
+
+def test_a_refused_store_moves_to_the_next_proxy():
+    routes = {bulk_url(1): _by_proxy({LINE_0: (403, ""), LINE_1: products(2)})}
+    run = spy.scrape(STORE, fetcher_factory=fake(routes), proxies=[LINE_0, LINE_1], **FAST)
+    assert len(list(run)) == 2
+    [store] = run.result.stores
+    assert (store.status, store.proxy_line, store.proxy_changes) == ("ok", 2, 1)
+    assert store.identity_changes == 1
+
+
+@pytest.mark.parametrize("proxy", [None, "socks5://h:1080"])
+def test_no_proxy_fields_without_a_list(proxy):
+    _, result, _ = scrape(ok_routes(), "shop.test", proxy=proxy)
+    [store] = result.stores
+    assert (store.proxy, store.proxy_line, store.proxy_changes) == (None, None, 0)
+
+
+def test_never_started_store_has_no_proxy_fields():
+    from shopify_spy._runner import StoreState
+
+    store = StoreState(input_url=STORE, url=STORE).result("shopify")
+    assert (store.proxy, store.proxy_line, store.proxy_changes) == (None, None, 0)
+
+
+class _StallingFetcher(FakeFetcher):
+    """Every request through ``stalled`` waits forever (a proxy that never answers)."""
+
+    def __init__(self, routes, stalled):
+        super().__init__(routes)
+        self.stalled = stalled
+
+    async def fetch(self, request):
+        if request.proxy == self.stalled:
+            await asyncio.Event().wait()
+        return await super().fetch(request)
+
+
+def test_bail_stalls_from_two_stores_bench_the_proxy(caplog):
+    stores = [f"https://s{i}.test" for i in range(5)]
+    fetcher = _StallingFetcher({bulk_url(1, s): products(1) for s in stores}, stalled=LINE_0)
+    caplog.set_level("DEBUG", logger="shopify_spy")
+    run = spy.scrape(
+        stores,
+        fetcher_factory=lambda: fetcher,
+        proxies=[LINE_0, LINE_1],
+        bail=0.5,
+        max_concurrent_stores=1,
+        **FAST,
+    )
+    assert len(list(run)) == 3
+    results = run.result.stores
+    assert [s.status for s in results] == ["timed_out", "ok", "timed_out", "ok", "ok"]
+    assert [s.proxy_line for s in results] == [1, 2, 1, 2, 2]
+    assert results[4].proxy_changes == 0  # assigned past the benched line
+    assert not [r for r in fetcher.requests if r.url.startswith(stores[4]) and r.proxy == LINE_0]
+    benches = [r for r in caplog.records if r.message.startswith("Benched the proxy")]
+    assert [r.message for r in benches] == [
+        "Benched the proxy on line 1 (http://p0.test:8000) for the rest of the run: timed out"
+    ]
+    assert "s3cret" not in caplog.text
+
+
+def test_one_bailed_store_doesnt_bench_its_proxy(caplog):
+    stores = [f"https://s{i}.test" for i in range(3)]
+    fetcher = _StallingFetcher({bulk_url(1, s): products(1) for s in stores}, stalled=LINE_0)
+    caplog.set_level("WARNING", logger="shopify_spy")
+    run = spy.scrape(
+        stores,
+        fetcher_factory=lambda: fetcher,
+        proxies=[LINE_0, LINE_1, LINE_1.replace("p1", "p2")],
+        bail=0.5,
+        max_concurrent_stores=1,
+        **FAST,
+    )
+    list(run)
+    assert [s.status for s in run.result.stores] == ["timed_out", "ok", "ok"]
+    assert "Benched" not in caplog.text
+
+
+def test_a_bail_with_no_stalled_request_counts_for_no_line(caplog):
+    stores = [f"https://s{i}.test" for i in range(3)]
+
+    async def busy(request):
+        await asyncio.sleep(0.2)  # each in flight for less than half the bail
+        return 503, ""
+
+    fetcher = FakeFetcher({bulk_url(1, s): busy for s in stores})
+    caplog.set_level("WARNING", logger="shopify_spy")
+    run = spy.scrape(
+        stores,
+        fetcher_factory=lambda: fetcher,
+        proxies=[LINE_0],
+        bail=0.5,
+        retries=10,
+        max_concurrent_stores=1,
+        **FAST,
+    )
+    list(run)
+    assert [s.finish_reason for s in run.result.stores] == ["bail"] * 3
+    assert "Benched" not in caplog.text
+    assert {s.proxy_line for s in run.result.stores} == {1}
+
+
+async def test_a_bail_during_a_shutdown_counts_for_no_line(caplog):
+    stores = [f"https://s{i}.test" for i in range(2)]
+    fetcher = _StallingFetcher({}, stalled=LINE_0)
+    caplog.set_level("WARNING", logger="shopify_spy")
+    run = spy.scrape_async(
+        stores, fetcher_factory=lambda: fetcher, proxies=[LINE_0], bail=0.5, **FAST
+    )
+    loop = asyncio.get_running_loop()
+    loop.call_later(0.2, run.request_shutdown)
+    async with asyncio.timeout(5):
+        assert [item async for item in run] == []
+    assert [s.finish_reason for s in run.result.stores] == ["bail", "bail"]
+    assert "Benched" not in caplog.text
+
+
+def test_default_transport_skips_dns_with_a_proxy_list(clean_proxy_env):
+    calls = []
+
+    async def stub(url):
+        calls.append(url)
+        return []
+
+    fetcher = FakeFetcher(ok_routes())
+    clean_proxy_env.setattr(_address, "resolve", stub)
+    clean_proxy_env.setattr(_runner, "CurlCffiFetcher", lambda *a, **kw: fetcher)
+    run = spy.scrape(STORE, proxies=[LINE_0], **FAST)
+    list(run)
+    assert calls == []
+    assert {r.proxy for r in fetcher.requests} == {LINE_0}
+    assert run.result.stores[0].via_proxy
+
+
+def _list_run(proxies, caplog):
+    caplog.set_level("DEBUG", logger="shopify_spy")
+    run = spy.scrape(
+        STORE, platform="shopify", proxies=proxies, retries=0, bail=None, throttle=False
+    )
+    with pytest.raises(spy.ScrapeFailed) as info:
+        list(run)
+    [store] = run.result.stores
+    assert (store.status, store.via_proxy) == ("no_response", True)
+    assert "secret" not in repr(run.result)
+    assert "secret" not in str(info.value)
+    assert "secret" not in caplog.text
+    assert "Using 2 proxies, one per store" in caplog.text
+    return store
+
+
+def test_every_proxy_refusing_credentials_gives_the_407_hint(
+    clean_proxy_env, recording_proxy, caplog
+):
+    first, second = recording_proxy(reject_connect=True), recording_proxy(reject_connect=True)
+    proxies = [f"http://u:secret@127.0.0.1:{p.port}" for p in (first, second)]
+    store = _list_run(proxies, caplog)
+    assert store.hint == "the proxy refused its credentials (407); check the proxy URL"
+    assert first.records and second.records
+    assert store.proxy_changes == 1
+
+
+def test_a_407_then_an_unreachable_proxy_gives_the_reachability_hint(
+    clean_proxy_env, recording_proxy, caplog
+):
+    first = recording_proxy(reject_connect=True)
+    proxies = [f"http://u:secret@127.0.0.1:{first.port}", DEAD_PROXY]
+    store = _list_run(proxies, caplog)
+    assert store.hint == "requests went through a proxy; check that it is reachable"
+    assert first.records
+    assert (store.proxy, store.proxy_line) == (DEAD_PROXY, 2)
+
+
 # --- Impersonation ---
 
 

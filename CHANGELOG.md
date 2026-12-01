@@ -46,6 +46,23 @@
   or detection didn't end on its own (`--bail`, a shutdown or an error cut it
   short), so a script needn't read it from the hint
   ([#153](https://github.com/ndgigliotti/shopify-spy/issues/153)).
+- Proxy lists: `--proxy-file FILE` (`network.proxy_file` or `network.proxies` in
+  the config file, `proxies=[...]` in the library) spreads a run's stores over
+  several proxies, one per store for its run, assigned round-robin. Lines may be
+  URLs, `user:pass@host:port`, `host:port` or `host:port:user:pass`, with `#`
+  comments and Proxy-Seller's trailing `;`; a `{session}` in a line's credentials
+  gives each store its own session id on a rotating gateway. A 429 moves the
+  store to the next proxy or a fresh session, since rate limits are counted per
+  address; a 403 or challenge page, which can also be about the browser profile,
+  moves it to another profile in the same step. Once a switched-to proxy is
+  refused too, later refusals switch only the profile. `--no-rotate` turns both
+  off. A proxy that refuses its credentials (407), can't be reached or times
+  out for two stores is benched for the run. Pacing, robots.txt and concurrency
+  stay per store host, so a list never raises the request rate to a store.
+  `StoreResult` and the status file gain `proxy` (`scheme://host:port`, no
+  credentials), `proxy_line` and `proxy_changes`; credentials and session ids
+  never appear in logs, errors or output
+  ([Proxy lists](docs/cli.md#proxy-lists), [#156](https://github.com/ndgigliotti/shopify-spy/issues/156)).
 - Generic stores follow same-site links. A listed page without a Product, such
   as a category page, has its links read, and a store without a usable sitemap, or
   whose listed pages give no item, is read from its homepage's links (with

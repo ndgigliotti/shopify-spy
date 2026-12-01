@@ -12,7 +12,7 @@ description: >-
 license: MIT
 compatibility: Needs network access, and Python 3.11+ with uv (or an installed shopify-spy package).
 metadata:
-  version: "0.6.1"
+  version: "0.7.0"
 ---
 
 # shopify-spy
@@ -25,7 +25,7 @@ library. Nothing needs installing first:
 
 ```bash
 uvx shopify-spy scrape --peek https://www.example.com   # one item as JSONL, writes nothing
-uv run --with 'shopify-spy>=0.6' python script.py       # a library script
+uv run --with 'shopify-spy>=0.7' python script.py       # a library script
 ```
 
 Run the CLI as `uvx shopify-spy ...` (or `uvx --from shopify-spy spy ...`),
@@ -98,7 +98,15 @@ in a script or in a config file: it would land in the transcript. Requests
 already honor `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`; if the
 user wants a proxy with credentials, they set the variable themselves before
 starting the agent, with `/`, `?` and `#` in the credentials percent-encoded.
-See [Proxies](https://github.com/ndgigliotti/shopify-spy/blob/v0.6.1/docs/cli.md#proxies).
+
+A proxy list (`--proxy-file FILE`, `proxies=[...]` in the library) spreads the
+stores over several proxies and retries a refused store through another one.
+It keeps the same pace per store, but it is opt-in persistence against a store
+that refused: use one only when the user asks for it. The user writes the file;
+pass its path and never read, print or copy it, since it holds credentials.
+The status file's `proxy`, `proxy_line` and `proxy_changes` say which proxy
+each store ended on.
+See [Proxies](https://github.com/ndgigliotti/shopify-spy/blob/v0.7.0/docs/cli.md#proxies).
 
 ## References
 

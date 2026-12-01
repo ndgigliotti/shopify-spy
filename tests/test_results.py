@@ -1,5 +1,6 @@
 """Diagnosis edge cases that are awkward to reach through a real scrape."""
 
+import dataclasses
 from collections import Counter
 
 import pytest
@@ -202,6 +203,34 @@ def test_failed_detection_hint(finish_reason, lead):
 def test_proxy_hint_wins_over_not_detected_hint():
     result = _auto_result(StoreStatus.no_response, via_proxy=True)
     assert result.hint.startswith("requests went through a proxy")
+
+
+def test_proxy_fields_default_to_no_list():
+    result = _result(StoreStatus.ok, via_proxy=False)
+    assert (result.proxy, result.proxy_line, result.proxy_changes) == (None, None, 0)
+
+
+def test_proxy_fields_follow_identity_changes():
+    names = [f.name for f in dataclasses.fields(StoreResult)]
+    at = names.index("identity_changes")
+    assert names[at + 1 : at + 4] == ["proxy", "proxy_line", "proxy_changes"]
+
+
+@pytest.mark.parametrize(
+    ("by_status", "hint"),
+    [
+        ({407: 1}, "the proxy refused its credentials (407); check the proxy URL"),
+        ({}, "requests went through a proxy; check that it is reachable"),
+    ],
+)
+def test_proxy_hint_is_unchanged_by_a_list(by_status, hint):
+    result = dataclasses.replace(
+        _result(StoreStatus.no_response, True, by_status),
+        proxy="http://p0.test:8000",
+        proxy_line=3,
+        proxy_changes=2,
+    )
+    assert result.hint == hint
 
 
 # --- Stop notes -----------------------------------------------------------------------
