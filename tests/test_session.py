@@ -1813,7 +1813,7 @@ async def test_stores_are_spread_over_the_list_by_input_position():
 
 
 @pytest.mark.parametrize("status", [403, 429])
-async def test_refusal_switches_the_proxy_before_the_profile(status, caplog):
+async def test_refusal_switches_the_proxy_and_the_profile_together(status, caplog):
     caplog.set_level("INFO", logger="shopify_spy")
     session, fetcher = proxied(
         {f"{STORE}/p": by_line((status, ""), (200, "ok"))},
@@ -1821,19 +1821,46 @@ async def test_refusal_switches_the_proxy_before_the_profile(status, caplog):
     )
     assert (await get(session, f"{STORE}/p")).status == 200
     assert lines_sent(fetcher) == [0, 1]
-    assert profiles_sent(fetcher) == ["chrome", "chrome"]
-    assert (session.proxy.changes, session.stats.identity_changes) == (1, 0)
+    assert profiles_sent(fetcher) == ["chrome", "safari"]
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 1)
+    # The refusal may have been about the address, so the host doesn't rule chrome out
     assert session.registry.refused_identities(STORE) == set()
     assert "Switching proxy for shop.test: line 1 -> line 2 (http://p1.test:8001)" in caplog.text
+    assert "Switching browser profile for shop.test: chrome -> safari" in caplog.text
+
+
+async def test_refusal_switches_the_proxy_alone_with_no_profile_left():
+    session, fetcher = proxied(
+        {f"{STORE}/p": by_line((403, ""), (200, "ok"))},
+        identity=IdentityPool(profiles=("chrome", "safari")),
+    )
+    session.registry.refused_identities(STORE).add("safari")
+    assert (await get(session, f"{STORE}/p")).status == 200
+    assert lines_sent(fetcher) == [0, 1]
+    assert profiles_sent(fetcher) == ["chrome", "chrome"]
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 0)
+
+
+async def test_refusal_switches_the_proxy_alone_with_a_custom_user_agent():
+    session, fetcher = proxied(
+        {f"{STORE}/p": by_line((403, ""), (200, "ok"))},
+        identity=IdentityPool(user_agent="TestAgent/1.0"),
+    )
+    assert (await get(session, f"{STORE}/p")).status == 200
+    assert lines_sent(fetcher) == [0, 1]
+    assert {r.identity.user_agent for r in fetcher.requests} == {"TestAgent/1.0"}
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 0)
 
 
 async def test_refusal_switches_the_proxy_on_a_transport_without_rotation():
     session, fetcher = proxied(
         {f"{STORE}/p": by_line((403, ""), (200, "ok"))},
         retry=RetryPolicy(retries=2, backoff=False, rotate_on=frozenset()),
+        identity=IdentityPool(profiles=PROFILES),
     )
     assert (await get(session, f"{STORE}/p")).status == 200
     assert lines_sent(fetcher) == [0, 1]
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 0)
 
 
 async def test_proxy_switch_on_a_429_still_waits_out_its_retry_after():
@@ -1871,8 +1898,9 @@ async def test_concurrent_refusals_of_one_proxy_switch_it_once(refusal):
     for url in urls:
         assert lines_sent(fetcher, url) == [0, 1]
     assert session.proxy.changes == 1
-    assert session.stats.identity_changes == 0
-    assert set(profiles_sent(fetcher)) == {"chrome"}
+    assert session.stats.identity_changes == 1
+    for url in urls:
+        assert profiles_sent(fetcher, url) == ["chrome", "safari"]
     assert session.registry.refused_identities(STORE) == set()
 
 
@@ -1880,14 +1908,17 @@ async def test_concurrent_refusals_of_one_proxy_switch_it_once(refusal):
     ("status", "expected"), [(403, StoreStatus.forbidden), (429, StoreStatus.rate_limited)]
 )
 async def test_refused_on_the_switched_proxy_switches_the_profile_then_ends(status, expected):
+    """The combined switch's proxy is refused before it answered: the proxy stays,
+    and the profile switches alone, on trial as without a list."""
     session, fetcher = proxied(
         {f"{STORE}/p": (status, "")}, identity=IdentityPool(profiles=PROFILES)
     )
     assert (await get(session, f"{STORE}/p")).status == status
     assert lines_sent(fetcher) == [0, 1, 1]
-    assert profiles_sent(fetcher) == ["chrome", "chrome", "safari"]
-    assert (session.proxy.changes, session.stats.identity_changes) == (1, 1)
+    assert profiles_sent(fetcher) == ["chrome", "safari", "firefox"]
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 2)
     assert session.proxy.stopped
+    assert session.identity.stopped
     stats = session.stats
     assert (
         diagnose(items=0, errored=False, truncated=False, finish_reason="finished", stats=stats)
@@ -1901,15 +1932,16 @@ async def test_challenge_switches_the_proxy_and_is_retried():
     )
     assert (await get(session, f"{STORE}/p")).status == 200
     assert lines_sent(fetcher) == [0, 1]
-    assert (session.proxy.changes, session.stats.identity_changes) == (1, 0)
+    assert profiles_sent(fetcher) == ["chrome", "safari"]
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 1)
 
 
-async def test_challenge_on_every_proxy_never_switches_the_profile():
+async def test_challenge_on_every_proxy_switches_the_profile_only_with_the_proxy():
     session, fetcher = proxied({f"{STORE}/p": CHALLENGE}, identity=IdentityPool(profiles=PROFILES))
     assert (await get(session, f"{STORE}/p")).status == 403
     assert lines_sent(fetcher) == [0, 1]
-    assert profiles_sent(fetcher) == ["chrome", "chrome"]
-    assert (session.proxy.changes, session.stats.identity_changes) == (1, 0)
+    assert profiles_sent(fetcher) == ["chrome", "safari"]
+    assert (session.proxy.changes, session.stats.identity_changes) == (1, 1)
     assert session.registry.refused_identities(STORE) == set()
 
 

@@ -806,7 +806,8 @@ class StoreSession:
     ) -> bool:
         """Record what a response says about the identity it was sent with; return
         whether to swap the store's identity before the retry. ``proxy_took``: the
-        proxy list answers this refusal, so it says nothing about the profile."""
+        proxy list answers this refusal (``_swap_with_proxy`` switches the profile
+        along with it), so it puts no profile on trial or on the host's refused list."""
         if status < 400 or status == 404:
             self.identity.answered(sent)
             return False
@@ -819,11 +820,12 @@ class StoreSession:
         # A concurrent refusal of the same identity may have swapped it already
         return self.identity.rotates and self.identity.current == sent
 
-    def _swap_identity(self, url: str, kind: RequestKind) -> None:
+    def _swap_identity(self, url: str, kind: RequestKind, trial: bool = True) -> None:
         """Swap the store's identity for one the host hasn't refused this run. The
         retry still waits its backoff and counts against the retries."""
         before = self.identity.current
-        if not self.identity.rotate(self.registry.refused_identities(url, kind.slot)):
+        refused = self.registry.refused_identities(url, kind.slot)
+        if not self.identity.rotate(refused, trial=trial):
             return
         self.stats.identity_changes += 1
         after = self.identity.current
@@ -869,13 +871,26 @@ class StoreSession:
         # Refusing the switched-to route stops the proxy test; the profile gets this one
         return None if proxy.stopped else ProxyStep.SWITCH
 
-    def _swap_proxy(self, url: str) -> None:
-        """Switch the store to a fresh gateway session or the next live proxy line. The
-        retry still waits its backoff and counts against the retries."""
+    def _swap_with_proxy(self, url: str, kind: RequestKind, sent: Identity) -> None:
+        """Switch the proxy and, so the retry differs in both address and fingerprint,
+        the browser profile with it, unless the transport sends no profile (a plain
+        ``user_agent``), none is left, or a concurrent refusal already swapped it.
+
+        The new profile isn't put on trial: the switched-to proxy's trial tests this
+        refusal, and once it fails, later refusals switch the profile alone."""
+        if not self._swap_proxy(url):
+            return
+        if self.retry.rotate_on and self.identity.current == sent:
+            self._swap_identity(url, kind, trial=False)
+
+    def _swap_proxy(self, url: str) -> bool:
+        """Switch the store to a fresh gateway session or the next live proxy line;
+        False if there was nothing to switch to. The retry still waits its backoff and
+        counts against the retries."""
         assert self.proxy is not None
         before = self.proxy.current.line
         if not self.proxy.rotate():
-            return
+            return False
         after = self.proxy.current.line
         if after == before:
             logger.info("Switching proxy session for %s on line %d", hostname(url), after.line)
@@ -887,6 +902,7 @@ class StoreSession:
                 after.line,
                 after.label,
             )
+        return True
 
     def _route(self, url: str, kind: RequestKind, stats: StoreStats) -> ProxyRoute | None:
         """The proxy route for the next send, moved off a benched line; raises
@@ -1066,7 +1082,7 @@ class StoreSession:
         ):
             return response
         if proxy_step is ProxyStep.SWITCH:
-            self._swap_proxy(url)
+            self._swap_with_proxy(url, kind, identity)
         elif swap:
             self._swap_identity(url, kind)
         return _Retry(retry_after, rate_limited, str(response.status))

@@ -256,9 +256,9 @@ def test_407_proxy_is_benched_for_the_next(tmp_path, stores, proxies):
         assert PASSWORD not in text
 
 
-def test_proxy_refused_by_the_store_switches_proxy_not_profile(tmp_path, stores, proxies):
-    """(b) A 403 through the first proxy moves the store to the next proxy; its browser
-    profile isn't changed."""
+def test_proxy_refused_by_the_store_switches_proxy_and_profile(tmp_path, stores, proxies):
+    """(b) A 403 through the first proxy moves the store to the next proxy and switches
+    its browser profile in the same step."""
     url, _ = stores()
     refused, _ = proxies("403")
     forwarding, _ = proxies()
@@ -269,12 +269,13 @@ def test_proxy_refused_by_the_store_switches_proxy_not_profile(tmp_path, stores,
         "status": "ok",
         "proxy_line": 2,
         "proxy_changes": 1,
-        "identity_changes": 0,
+        "identity_changes": 1,
     }
     assert (
         f"Switching proxy for 127.0.0.1: line 1 -> line 2 (http://127.0.0.1:{forwarding})"
         in log_text
     )
+    assert "Switching browser profile for 127.0.0.1: " in log_text
 
 
 def test_closed_port_is_benched_for_the_next(tmp_path, stores, proxies):
@@ -350,7 +351,7 @@ def test_session_ids_stay_off_every_output(tmp_path, stores, proxies):
         "status": "ok",
         "proxy_line": 2,
         "proxy_changes": 1,
-        "identity_changes": 0,
+        "identity_changes": 1,
     }
     assert "Switching proxy session for 127.0.0.1 on line 2" in log_text
 
@@ -388,7 +389,7 @@ def test_pacing_holds_across_two_proxies(tmp_path, stores, proxies):
         "status": "ok",
         "proxy_line": 2,
         "proxy_changes": 1,
-        "identity_changes": 0,
+        "identity_changes": 1,
     }
     assert entries[url]["items"] == PRODUCT_PAGES
     assert any(path.startswith("/products/") for _, path, _ in tagged)

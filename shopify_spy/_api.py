@@ -614,8 +614,8 @@ _SCRAPE_DOC = """
             in ``urls``. A ``{{session}}`` in an item's username or password is
             replaced with a random id per store, so one gateway gives each store
             its own address. A 403, 429 or challenge page moves the store to the
-            next proxy, or to a fresh ``{{session}}`` id, before ``rotate``
-            tries another profile. A proxy that refuses its credentials (407) or
+            next proxy, or to a fresh ``{{session}}`` id, and to the next profile
+            in the same step (see ``rotate``). A proxy that refuses its credentials (407) or
             can't be reached is benched for the rest of the run, as is one whose
             requests time out (or a store bails on) for two stores, and its
             stores move on; once every proxy is benched, stores end
@@ -649,12 +649,15 @@ _SCRAPE_DOC = """
             it refused. Challenge pages (Cloudflare's ``cf-mitigated: challenge``),
             401s and ``*.myshopify.com`` refusals never switch, and a challenge page
             isn't retried. Each switch is logged at INFO and counted in
-            ``StoreResult.identity_changes``. With ``proxies``, a refusal first
-            moves the store to the next proxy (or ``{{session}}`` id), counted in
-            ``StoreResult.proxy_changes``, and a challenge page on a page or API
-            request does that too and is retried; once the switched-to proxy is
-            refused too, the next refusal switches the profile. False keeps one
-            identity, proxy and session per store (a benched proxy is still left).
+            ``StoreResult.identity_changes``. With ``proxies``, a refusal moves the
+            store to the next proxy (or ``{{session}}`` id), counted in
+            ``StoreResult.proxy_changes``, and to the next profile in the same
+            step, so the retry differs in both (the proxy alone with a
+            ``user_agent`` or no profile left); a challenge page on a page or API
+            request does that too and is retried. Once the switched-to proxy is
+            refused too, later refusals switch only the profile, as without a
+            list. False keeps one identity, proxy and session per store (a
+            benched proxy is still left).
         max_concurrent_stores: Stores scraped at once (default {max_concurrent_stores};
             None = no limit).
         throttle, throttle_start_delay, throttle_max_delay, throttle_min_delay,

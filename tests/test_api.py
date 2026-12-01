@@ -807,7 +807,7 @@ def test_a_refused_store_moves_to_the_next_proxy():
     assert len(list(run)) == 2
     [store] = run.result.stores
     assert (store.status, store.proxy_line, store.proxy_changes) == ("ok", 2, 1)
-    assert store.identity_changes == 0
+    assert store.identity_changes == 1
 
 
 @pytest.mark.parametrize("proxy", [None, "socks5://h:1080"])

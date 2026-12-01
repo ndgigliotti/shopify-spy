@@ -75,7 +75,7 @@ def test_piped_scrape_help_content():
         "switches the store to the next of chrome, safari, firefox (default: chrome)",
         "Fixed User-Agent header, never swapped; turns impersonation off",
         "--no-rotate keeps one identity and proxy for the whole run (default: on)",
-        "with --proxy-file, a refusal first moves the store to the next proxy",
+        "with --proxy-file, a refusal also moves the store to the next proxy in the same step",
         "{session} in a line gets a per-store id",
         "squarespace reads a Squarespace store's product pages",
         "generic is for any other store (Wix, custom sites)",
