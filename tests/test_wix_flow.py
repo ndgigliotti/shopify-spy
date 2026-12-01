@@ -330,6 +330,16 @@ def test_token_429_is_rate_limited(answer):
     assert posts(fetcher) == []
 
 
+def test_token_refresh_429_is_rate_limited():
+    catalog = Catalog({0: page(3)}, expired={"test-instance-1"})
+    tokens = Seq([wix_tokens("test-instance-1"), (429, "")])
+    items, result, fetcher, _ = scrape_wix(catalog, tokens=tokens, retries=0)
+    assert fetcher.count(TOKENS) == 2
+    assert items == []
+    assert result.stores[0].status == "rate_limited"
+    assert fetcher.count(PRODUCTS_SITEMAP) == fetcher.count(SITEMAP) == 0
+
+
 def test_first_page_429_is_rate_limited():
     _, result, fetcher, _ = scrape_wix({0: (429, "")}, retries=0)
     assert result.stores[0].status == "rate_limited"
@@ -546,6 +556,16 @@ def test_failure_after_page_one_is_partial(later):
     _, result, _, catalog = scrape_wix({0: page(100, 0, 150), 100: later}, retries=0)
     assert catalog.offsets == [0, 100]
     assert result.stores[0].status == "partial"
+
+
+@pytest.mark.parametrize("later", [(418, ""), (400, {})], ids=["418", "400-without-errors"])
+def test_unexpected_answer_after_page_one_is_an_error(later):
+    items, result, _, catalog = scrape_wix({0: page(100, 0, 150), 100: later}, retries=0)
+    assert catalog.offsets == [0, 100]
+    assert len(items) == 100
+    store = result.stores[0]
+    assert store.status == "error"
+    assert f"HTTP {later[0]}" in store.errors[0]
 
 
 def test_repeated_page_stops():
