@@ -814,8 +814,9 @@ async def test_proxy_credentials_reach_the_proxy(
 
 
 async def test_proxy_credentials_stay_out_of_errors(server, clean_proxy_env):
+    proxy = "http://user:hunter2@127.0.0.1:9"  # kingfisher:ignore
     with pytest.raises(FetchConnectionError) as info:
-        await fetch(f"{server.url}/ok", proxy="http://user:hunter2@127.0.0.1:9")
+        await fetch(f"{server.url}/ok", proxy=proxy)
     assert "hunter2" not in str(info.value)
 
 

@@ -482,7 +482,8 @@ def test_proxy_flag_overrides_config_proxy():
 
 
 def test_invalid_proxy_flag_is_a_clean_redacted_error(cli):
-    run = cli(None, "shop.test", "--proxy", "ftp://u:secret@h:1", "--peek", output=False)
+    proxy = "ftp://u:secret@h:1"  # kingfisher:ignore
+    run = cli(None, "shop.test", "--proxy", proxy, "--peek", output=False)
     assert run.exit_code == 1
     assert "Error: proxy must be" in run.stderr
     assert "Traceback" not in run.stderr + run.stdout
@@ -776,7 +777,7 @@ def test_is_valid_url_accepts(url):
         "https://sto\x00re.com",
         "https://.",
         "https://@store.com",
-        "https://user:pass@store.com",
+        "https://user:pass@store.com",  # kingfisher:ignore
         "https://store.com\\",
         "https://[fe80::1%25eth0]",
     ],
