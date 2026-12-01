@@ -245,6 +245,9 @@ def test_image_urls_widest_cover_first_then_other_images():
         "https://img.test/l.jpg"
     ]
     assert image_urls({"cover": "x", "images": "y"}) == []
+    zoom = {"url": "https://img.test/zoom.jpg", "width": 1200}
+    cover = entry(1)["cover"] | {"bySize": entry(1)["cover"]["bySize"] | {"zoom": zoom}}
+    assert image_urls({"cover": cover}) == ["https://img.test/zoom.jpg"]
 
 
 # --- Sitemap and language ---
