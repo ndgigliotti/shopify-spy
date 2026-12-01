@@ -107,9 +107,18 @@ class StoreResult:
     images_failed: int = 0
     # Browser profile switches after a 403 or 429
     identity_changes: int = 0
+    # With a proxy list (proxies=), the scheme://host:port of the proxy the store last
+    # used, without credentials or session id; None without a list, --proxy included
+    proxy: str | None = None
+    # The 1-based line of that proxy in the file or list, blank and comment lines
+    # counted, so it can be found when several lines share a host
+    proxy_line: int | None = None
+    # Proxy or gateway-session switches from the list, after a refusal or a bench
+    proxy_changes: int = 0
     errors: list[str] = field(default_factory=list)
     duration: float = 0.0
-    via_proxy: bool = False  # requests went through a proxy (proxy= or the environment)
+    # Requests went through a proxy (proxy=, proxies= or the environment)
+    via_proxy: bool = False
     # Origins whose robots.txt couldn't be fetched (no answer, or a 5xx or 429 with no
     # rules in its body), so their rules weren't applied
     robots_unreachable: list[str] = field(default_factory=list)
