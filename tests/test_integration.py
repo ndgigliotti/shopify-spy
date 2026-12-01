@@ -71,3 +71,27 @@ def test_squarespace_store_live():
     assert item["source"] == "product_page"
     assert item["store"] == "hester-demo.squarespace.com"
     assert "/p/" in item["html_url"]
+
+
+@pytest.mark.parametrize(
+    "url", ["https://www.mollybracken.com", "https://www.conceptstorephoto.fr", "https://surf.inc"]
+)
+def test_prestashop_store_live(url):
+    # PrestaShop 1.7/8 stores whose homepage links default-shape categories that
+    # answer listing JSON
+    result = spy.scrape(
+        url,
+        platform="prestashop",
+        max_items_per_store=2,
+        throttle_min_delay=2,
+        retries=0,
+        rotate=False,
+    ).collect()
+    (store,) = result.stores
+    assert store.status == "ok"
+    assert result.items
+    for item in result.items:
+        assert item["platform"] == "prestashop"
+        assert item["source"] == "category_listing"
+        assert item["name"]
+        assert spy.summarize(item).min_price is not None
