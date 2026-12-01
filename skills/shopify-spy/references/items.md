@@ -115,6 +115,23 @@ The shape depends on `.source`.
 jq 'select(.platform == "squarespace") | {source, name: (.name // .title), html_url}'
 ```
 
+## PrestaShop
+
+The shape depends on `.source`.
+
+- `category_listing`: the product entry from a category's listing JSON.
+  `.id_product`, `.name`, `.reference`, `.price_amount` and
+  `.regular_price_amount` (numbers), `.currency` (from the homepage, or null),
+  `.category_name` (the product's default category), `.manufacturer_name`,
+  `.description_short` (HTML), and `.main_variants[]` (color or texture
+  combinations, without prices or stock). No stock, GTINs or ratings.
+- `product_page` (when no listing answers JSON): the same schema.org node as a
+  Generic item, with `platform` `prestashop`.
+
+```bash
+jq 'select(.platform == "prestashop") | {source, name, price_amount, currency, html_url}'
+```
+
 ## Unified schema
 
 `--schema unified`, `--format csv`, `--format xlsx` or `schema="unified"` give

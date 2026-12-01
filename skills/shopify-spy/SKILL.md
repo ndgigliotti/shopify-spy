@@ -3,8 +3,8 @@ name: shopify-spy
 description: >-
   Scrape product, price, variant, stock, image and collection data from online
   stores with the shopify-spy CLI or Python library: Shopify, WooCommerce,
-  Magento, BigCommerce, Squarespace, and any other store whose product pages
-  carry schema.org Product data (Wix, PrestaShop, custom sites). Use it for
+  Magento, BigCommerce, Squarespace, PrestaShop, and any other store whose
+  product pages carry schema.org Product data (Wix, custom sites). Use it for
   catalog dumps, price lists and price comparison, competitor or assortment
   monitoring, product feeds, downloading product images, or turning a store's
   catalog into JSONL, CSV, Excel or a pandas table. It reads public JSON and
@@ -60,11 +60,14 @@ look. Don't parse the CLI's terminal output; read its status file instead.
 Leave `--platform` out (`auto`, the default; `platform="auto"` in the library)
 and each store's platform is detected before it is scraped, so one run can mix
 platforms. Naming one skips detection: `shopify`, `woocommerce`, `magento`,
-`bigcommerce`, `squarespace` or `generic`. Name it when you know it, or when a
+`bigcommerce`, `squarespace`, `prestashop` or `generic`. Name it when you know it, or when a
 store's hint or `detection: failed` says to.
 
 - `shopify`, `woocommerce`, `magento` and `bigcommerce` read the platform's own
   API: many products per request, with variants and stock.
+- `prestashop` pages each category's listing as JSON, many products per
+  request but without stock, and falls back to product pages when no listing
+  answers JSON. A product is emitted once, with its default `category_name`.
 - `generic` (any other store) and `squarespace` read product pages, one
   request per product, so a big catalog takes hours. Sample with `--limit N`
   (`max_items_per_store=N`) unless the user wants everything. `generic` reads
