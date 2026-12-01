@@ -30,6 +30,13 @@
   ([PrestaShop](docs/platforms.md#prestashop),
   [#146](https://github.com/ndgigliotti/shopify-spy/issues/146)).
 
+### Fixed
+
+- A child sitemap that several sitemap indexes list (a store whose robots.txt
+  names per-language indexes and a combined `/sitemap.xml`) is read once and no
+  longer counted as unreadable, which made a `generic` or `prestashop` store
+  partial though every sitemap was read.
+
 ## 0.7.0
 
 ### Added

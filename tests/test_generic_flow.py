@@ -330,6 +330,20 @@ def test_unreadable_product_robots_sitemap_is_partial():
     assert result.stores[0].status == "partial"
 
 
+def test_a_child_sitemap_two_indexes_list_is_read_once_and_complete():
+    routes = {
+        ROBOTS: (200, "Sitemap: /a.xml\nSitemap: /b.xml\n"),
+        f"{STORE}/a.xml": sitemapindex(f"{STORE}/products.xml"),
+        f"{STORE}/b.xml": sitemapindex(f"{STORE}/products.xml"),
+        **store(1, sitemap_url=f"{STORE}/products.xml"),
+    }
+    items, result, fetcher = scrape_ld(routes)
+    assert len(items) == 1
+    assert fetcher.count(f"{STORE}/products.xml") == 1
+    assert result.stores[0].status == "ok"
+    assert result.stores[0].complete
+
+
 def test_product_preference_across_robots_sitemaps():
     routes = {
         ROBOTS: (200, "Sitemap: /sitemap-pages.xml\nSitemap: /sitemap-products.xml\n"),

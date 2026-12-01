@@ -306,11 +306,13 @@ class _Listing:
 
     def _sources(self, found: list[_Sitemap]) -> list[str]:
         """The sitemaps to choose product sitemaps from: the top-level urlsets and
-        the indexes' children, together."""
+        the indexes' children, together, without repeats."""
         sources: list[str] = []
         for doc in found:
             sources += [doc.url] if doc.root == "urlset" else doc.locs
-        return sources
+        # A child several indexes list is fetched once; a second walk of it would be
+        # deduped by the session and count as unreadable
+        return list(dict.fromkeys(sources))
 
     async def _source_locs(self, source: str, read: dict[str, _Sitemap]) -> AsyncIterator[str]:
         """A sitemap's locs, from ``read`` if it was already fetched."""
