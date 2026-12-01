@@ -226,7 +226,7 @@ DEAD_PROXY = "http://127.0.0.1:9"
 @pytest.mark.parametrize(
     ("url", "expected"),
     [
-        ("http://USER:PASS@gw:8000", "http://USER:***@gw:8000"),
+        ("http://USER:PASS@gw:8000", "http://USER:***@gw:8000"),  # kingfisher:ignore
         ("http://token@gw:8000", "http://***@gw:8000"),
         ("socks5://u:p@[::1]:1080/x", "socks5://u:***@[::1]:1080/x"),
         ("http://gw:8000", "http://gw:8000"),
@@ -267,7 +267,7 @@ def test_validate_proxy_accepts(url):
     ("url", "expected"),
     [
         ("http://tok?en@gw:8080", "http://tok%3Fen@gw:8080"),
-        ("http://u:p/s#s@gw:8080", "http://u:p%2Fs%23s@gw:8080"),
+        ("http://u:p/s#s@gw:8080", "http://u:p%2Fs%23s@gw:8080"),  # kingfisher:ignore
         ("http://u:p@ss@gw:8080", "http://u:p@ss@gw:8080"),
         ("http://gw:8080", "http://gw:8080"),
     ],
@@ -290,7 +290,7 @@ def test_unencoded_environment_credentials_are_rejected(clean_proxy_env):
 
 def test_validate_proxy_error_is_redacted():
     with pytest.raises(ValueError) as info:
-        validate_proxy("ftp://u:secret@h:1")
+        validate_proxy("ftp://u:secret@h:1")  # kingfisher:ignore
     assert "secret" not in str(info.value)
     assert "ftp://u:***@h:1" in str(info.value)
 

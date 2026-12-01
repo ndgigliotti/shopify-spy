@@ -25,7 +25,7 @@ from tests.test_e2e_generic import _html, _simple, _urlset
 pytestmark = pytest.mark.e2e
 
 BAIL = 4
-PASSWORD = "s3cretpw"  # ggignore: dummy proxy password for a local test proxy
+PASSWORD = "s3cretpw"
 # A gateway username whose {session} is replaced per store
 USERNAME = "acct7731-session-{session}"
 SESSION_ID = re.compile(r"acct7731-session-([a-z0-9]{8}):")

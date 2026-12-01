@@ -635,7 +635,7 @@ def test_default_proxy_accepted(clean_proxy_env):
 
 def test_invalid_proxy_error_is_redacted():
     with pytest.raises(ValueError) as info:
-        spy.scrape("a.com", proxy="ftp://u:secret@h:1")
+        spy.scrape("a.com", proxy="ftp://u:secret@h:1")  # kingfisher:ignore
     assert "secret" not in str(info.value)
 
 
@@ -716,7 +716,7 @@ def test_proxy_kept_out_of_option_reprs():
     from shopify_spy._api import ScrapeOptions
     from shopify_spy._runner import RunConfig
 
-    url = "http://u:secret@gw:8000"
+    url = "http://u:secret@gw:8000"  # kingfisher:ignore
     assert "secret" not in repr(ScrapeOptions(proxy=url))
     assert "secret" not in repr(RunConfig(proxy=url))
 
@@ -724,13 +724,13 @@ def test_proxy_kept_out_of_option_reprs():
 # --- Proxy lists ---
 
 LINE_0 = "http://u:s3cret@p0.test:8000"
-LINE_1 = "http://u:s3cret@p1.test:8000"
+LINE_1 = "http://u:s3cret@p1.test:8000"  # kingfisher:ignore
 DEAD_PROXY = "http://127.0.0.1:9"
 
 
 def test_bad_proxies_entry_raises_without_its_credentials():
     with pytest.raises(ValueError, match="proxies line 2") as info:
-        spy.scrape("a.com", proxies=[LINE_0, "ftp://u:s3cret@127.0.0.1:1"])
+        spy.scrape("a.com", proxies=[LINE_0, "ftp://u:s3cret@127.0.0.1:1"])  # kingfisher:ignore
     assert "s3cret" not in str(info.value)
 
 
@@ -1042,7 +1042,7 @@ def _record_transports(monkeypatch, routes=None):
 def test_default_run_impersonates_chrome(monkeypatch, clean_proxy_env, caplog):
     made = _record_transports(monkeypatch)
     caplog.set_level("INFO", logger="shopify_spy")
-    proxy = "http://u:secret@127.0.0.1:8000"
+    proxy = "http://u:secret@127.0.0.1:8000"  # kingfisher:ignore
     run = spy.scrape(STORE, verify_tls=False, proxy=proxy, **FAST)
     assert len(list(run)) == 2
     assert made == [("curl_cffi", "chrome", False, proxy)]
