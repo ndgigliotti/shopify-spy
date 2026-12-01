@@ -11,7 +11,8 @@ The categories come from the sitemap (robots.txt's, else the sitemap module's
 homepage's ``prestashop.language.iso_code`` when the store lists it, else the first
 listed. The sitemap module writes one ``{shop}_{lang}_{n}_sitemap.xml`` per language,
 so only the chosen language's files are read when the index follows that naming.
-Without a sitemap, the homepage's category links are paged instead.
+Without a sitemap, or when the sitemap has no URL of either default shape, the
+homepage's category links are paged instead.
 
 A product appears in every category that holds it, so items are deduped by
 ``id_product`` and each is emitted the first time it is seen. An item is the listing
@@ -395,6 +396,8 @@ class _Store:
         locs = await self._drain()
         listed = locs if self.listing.roots else self.homepage.links
         self.pages = sort_pages(listed, self.homepage.language)
+        if self.listing.roots and not (self.pages.categories or self.pages.products):
+            self._take_homepage_categories()
         if self.pages.categories:
             return await self._page_categories()
         count = len(self.pages.products) + len(self.pages.others)
@@ -414,6 +417,20 @@ class _Store:
         if (reason := self.listing.no_page_reason(None)) is not None:
             raise PrestaShopError(reason)
         return self.listing.complete  # the sitemap listed nothing: empty
+
+    def _take_homepage_categories(self) -> None:
+        """Page the homepage's default-shape categories when the sitemap has neither
+        default shape: a sitemap module can list only a few pages while the store's
+        URLs follow the default routes. The sitemap's pages stay the fallback."""
+        linked = sort_pages(self.homepage.links, self.homepage.language)
+        if linked.categories:
+            logger.info(
+                "PrestaShop %s: the sitemap lists no category or product page of the "
+                "default shapes; paging the homepage's category links",
+                self.ctx.url,
+            )
+            self.pages.categories = linked.categories
+            self.pages.language = linked.language
 
     async def _page_categories(self) -> bool:
         """Page every category, or fall back to product pages once the listings
