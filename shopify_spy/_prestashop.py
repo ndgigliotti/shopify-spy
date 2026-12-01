@@ -583,7 +583,19 @@ class _Store:
         pagination = data["pagination"]
         pages_count = _int(pagination.get("pages_count"))
         current = _int(pagination.get("current_page"))
-        return pages_count is not None and (page if current is None else current) < pages_count
+        if current is not None and current != page:
+            # The controller ignored ``page`` (a module that pages with its own
+            # parameter): every later page would repeat this one
+            logger.info(
+                "PrestaShop %s: category %s answered page %d for page %d",
+                self.ctx.url,
+                category,
+                current,
+                page,
+            )
+            self.incomplete = True
+            return False
+        return pages_count is not None and page < pages_count
 
     def _missed(self, page: int, outcome: str | None = None) -> None:
         """A category page without an item: count its category's outcome (its first

@@ -377,6 +377,28 @@ def test_a_pagination_loop_stops():
     assert result.stores[0].status == "ok"
 
 
+def test_a_listing_that_ignores_the_page_stops_and_is_partial():
+    page_one = listing(entry(1), pages=5)
+    pages = {CLOTHES: [page_one, page_one]}
+    items, result, fetcher = scrape_ps(store(pages))
+    assert [i["id_product"] for i in items] == [1]
+    assert fetcher.count(listing_url(CLOTHES, 3)) == 0
+    assert result.stores[0].status == "partial"
+
+
+def test_paging_without_current_page_follows_the_requested_page():
+    pages = {
+        CLOTHES: [
+            {"products": [entry(1)], "pagination": {"pages_count": 2}},
+            {"products": [entry(2)], "pagination": {"pages_count": 2}},
+        ]
+    }
+    items, result, fetcher = scrape_ps(store(pages))
+    assert [i["id_product"] for i in items] == [1, 2]
+    assert fetcher.count(listing_url(CLOTHES, 3)) == 0
+    assert result.stores[0].status == "ok"
+
+
 def test_odd_entries_are_skipped_and_odd_pages_end_the_category():
     pages = {
         CLOTHES: [listing(None, "x", {"name": "no id"}, entry(1), {"id_product": True})],
