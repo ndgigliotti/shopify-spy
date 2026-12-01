@@ -134,22 +134,27 @@ async def read_pages(
             raise GenericError(reason)
         return False  # diagnose() reports the sitemaps' 404, 403 or robots.txt
     if pages.counts.checked == 0:
-        if (reason := listing.no_page_reason(product_shape)) is not None:
-            await pages.probe_others()
-            raise GenericError(reason)
-        if pages.linked_ok:
-            # The homepage's links led to pages that answered without a Product:
-            # the store has pages, so an error, not an empty store
-            await pages.probe_others()
-            raise GenericError(
-                f"no page listed ({', '.join(listing.roots)}); {pages.link_reason()}"
-            )
-        return listing.complete  # no on-site page listed, nor any linked: empty
+        return await _nothing_checked(listing, pages, product_shape)
     await pages.probe_others()
     reason = f"{pages.reason()}; {pages.stopped_by()}"
     if pages.home_seeded:
         reason = f"{reason}; {pages.link_reason()}"
     raise GenericError(reason)
+
+
+async def _nothing_checked(listing: _Listing, pages: _Pages, product_shape: str | None) -> bool:
+    """``read_pages``' result when no listed page was checked: raise GenericError
+    when the listing or the homepage's links show the store has pages, else return
+    ``listing.complete`` as an empty store."""
+    if (reason := listing.no_page_reason(product_shape)) is not None:
+        await pages.probe_others()
+        raise GenericError(reason)
+    if pages.linked_ok:
+        # The homepage's links led to pages that answered without a Product:
+        # the store has pages, so an error, not an empty store
+        await pages.probe_others()
+        raise GenericError(f"no page listed ({', '.join(listing.roots)}); {pages.link_reason()}")
+    return listing.complete  # no on-site page listed, nor any linked: empty
 
 
 def _no_sitemap_reason(ctx: StoreContext, listing: _Listing, pages: _Pages) -> str | None:
