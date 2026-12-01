@@ -18,17 +18,19 @@ be undone.
   CI doesn't run them, because Shopify rate-limits GitHub's runner IPs (429 on
   every run from 2026-11-14), whatever the code does. A `rate_limited` failure
   here means wait a few minutes and retry, not a bad build.
-- The version X.Y.Z is the same in `pyproject.toml` and in the project's
-  `version =` line in `uv.lock` (under `name = "shopify-spy"`).
-- The README's links to `docs/` name the tag `vX.Y.Z`
-  (`.../shopify-spy/blob/vX.Y.Z/docs/...`), so the PyPI page opens this
-  release's docs. `tests/test_docs.py` fails until they match `pyproject.toml`.
+- The version is X.Y.Z everywhere it's written by hand. Set it with
+  `uv run --no-config python scripts/set_version.py X.Y.Z`, which rewrites
+  `pyproject.toml`, the project's line in `uv.lock`, the `blob/vX.Y.Z` docs links
+  (README, `docs/`, the agent skill), the skill's `metadata.version`, the install
+  refs (`npx skills add ...@vX.Y.Z`, `gh skill install ... --pin`), the plugin
+  marketplace's `ref`, and the `shopify-spy>=X.Y` minimums (`LIBRARY_EPILOG` in
+  `shopify_spy/cli.py` too). The links matter because the PyPI page and the
+  installed skill open this release's docs; the minimum, so the
+  `uv run --with` example installs a version with every platform and option the
+  help describes. Between releases they name the latest published version, so
+  the examples on master still resolve. `tests/test_docs.py` fails until they
+  all match `pyproject.toml`.
 - `CHANGELOG.md` starts with a `## X.Y.Z` section describing what's on master.
-- The `uv run --with 'shopify-spy>=X.Y'` example's minimum is raised to this
-  release's X.Y (`LIBRARY_EPILOG` in `shopify_spy/cli.py`, the README,
-  `docs/install.md` and `docs/library.md`), so it installs a version with every
-  platform and option the help describes. Between releases it names the latest
-  published version, so the example on master still resolves.
 - X.Y.Z has no tag yet (`git tag -l vX.Y.Z`) and isn't on PyPI
   (`curl -s https://pypi.org/pypi/shopify-spy/X.Y.Z/json` is a 404).
 

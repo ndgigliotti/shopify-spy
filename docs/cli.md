@@ -95,6 +95,17 @@ spy init [PATH] [--force]
 
 `init` writes a default config file to `PATH` (default: `./shopify-spy.yaml`). It refuses to overwrite an existing file unless you pass `--force` (`-f`).
 
+## `skill`
+
+```bash
+spy skill install [--global]
+spy skill show
+```
+
+`skill install` copies the [agent skill](install.md#agent-skill) bundled with the installed version to `./.agents/skills/shopify-spy/` and `./.claude/skills/shopify-spy/`, or with `--global` to the same paths under the home directory, and prints each path it wrote. It replaces a previous install of the skill. When the two paths are one directory (say, `.claude/skills` is a link to `.agents/skills`), it writes the skill once and says so. When either path holds anything else, such as a file, another directory or a symlink another installer left, it names the path, writes nothing and exits with status 1; remove that path to let `spy skill install` manage it. A failure partway through also exits with status 1 and leaves the previous install in place.
+
+`skill show` prints the skill's `SKILL.md`.
+
 ## Configuration
 
 A YAML config file sets defaults for `scrape`, and options on the command line override it. The settings are merged first, defaults then config file then command line, and checked once: an option overrides the file's value before that value is checked, so `--limit 1` runs even when the file says `limit: 0` (and so does `--peek`, which sets the limit to 1). An invalid option value, such as `--limit 0`, is an error that names the option, with exit status 2. An invalid value in the file that no option overrides is reported as an invalid config file, with exit status 1. `--config` names the file, which must exist. Without it, the CLI reads the first of these that exists:
