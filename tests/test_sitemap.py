@@ -9,7 +9,7 @@ from shopify_spy import _sitemap as sitemap
 from shopify_spy._fetch import FakeFetcher, FetchTimeout
 from shopify_spy._policy import IdentityPool, RetryPolicy, ThrottleSettings
 from shopify_spy._session import HostRegistry, StoreSession
-from shopify_spy._sitemap import iter_locs, parse
+from shopify_spy._sitemap import UrlEntry, iter_locs, parse, parse_entries
 
 NS = 'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
 
@@ -30,6 +30,48 @@ def index(*locs: str) -> str:
 def test_parse_urlset():
     body = urlset("https://a.test/products/x", " https://a.test/products/y ").encode()
     assert parse(body) == ("urlset", ["https://a.test/products/x", "https://a.test/products/y"])
+
+
+def test_parse_entries_reads_priority_and_images():
+    image = 'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"'
+    body = (
+        f'<?xml version="1.0" encoding="UTF-8"?><urlset {NS} {image}>'
+        "<url><loc>https://a.test/en/chocolates</loc><priority> 0.8 </priority></url>"
+        "<url><loc>https://a.test/en/bar</loc><priority>0.9</priority>"
+        "<image:image><image:loc>https://a.test/1.jpg</image:loc></image:image></url>"
+        "<url><loc>https://a.test/en/about</loc></url>"
+        "</urlset>"
+    ).encode()
+    assert parse_entries(body) == (
+        "urlset",
+        [
+            UrlEntry("https://a.test/en/chocolates", "0.8", False),
+            UrlEntry("https://a.test/en/bar", "0.9", True),
+            UrlEntry("https://a.test/en/about"),
+        ],
+    )
+    assert parse(body)[1] == [
+        "https://a.test/en/chocolates",
+        "https://a.test/en/bar",
+        "https://a.test/en/about",
+    ]
+
+
+def test_parse_entries_starts_each_entry_afresh_after_one_without_loc():
+    image = 'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"'
+    body = (
+        f'<?xml version="1.0" encoding="UTF-8"?><urlset {NS} {image}>'
+        "<url><priority>0.9</priority>"
+        "<image:image><image:loc>https://a.test/1.jpg</image:loc></image:image></url>"
+        "<url><loc>https://a.test/en/chocolates</loc></url>"
+        "</urlset>"
+    ).encode()
+    assert parse_entries(body) == ("urlset", [UrlEntry("https://a.test/en/chocolates")])
+
+
+def test_parse_keeps_the_last_entry_of_a_truncated_sitemap():
+    body = f"<urlset {NS}><url><loc>https://a.test/x</loc></url><url><loc>https://a.test/y</loc>"
+    assert parse(body.encode()) == ("urlset", ["https://a.test/x", "https://a.test/y"])
 
 
 def test_parse_sitemapindex():

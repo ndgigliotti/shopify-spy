@@ -24,6 +24,7 @@ from shopify_spy import _bigcommerce as bigcommerce
 from shopify_spy import _detect as detect
 from shopify_spy import _generic as generic
 from shopify_spy import _magento as magento
+from shopify_spy import _prestashop as prestashop
 from shopify_spy import _shopify as shopify
 from shopify_spy import _squarespace as squarespace
 from shopify_spy import _wix as wix
@@ -64,12 +65,13 @@ ADAPTERS: dict[str, Callable[[StoreContext, Emit], Awaitable[bool]]] = {
     "bigcommerce": bigcommerce.run,
     "generic": generic.run,
     "squarespace": squarespace.run,
+    "prestashop": prestashop.run,
     "wix": wix.run,
 }
 
 
 # The adapters that take a detection response (StoreContext.take_prefetched)
-_REUSES_PREFETCHED = frozenset({"shopify", "bigcommerce", "generic"})
+_REUSES_PREFETCHED = frozenset({"shopify", "bigcommerce", "generic", "prestashop"})
 
 
 async def _auto(ctx: StoreContext, emit: Emit) -> bool:

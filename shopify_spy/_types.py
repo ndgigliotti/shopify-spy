@@ -125,7 +125,7 @@ GenericProductItem = TypedDict(
         "brand": Any,
         "hasVariant": list[dict[str, Any]],
         "store": str,
-        "platform": Literal["generic", "squarespace", "wix"],
+        "platform": Literal["generic", "squarespace", "prestashop", "wix"],
         "html_url": str,
         "image_urls": list[str],
         "scraped_images": list[ScrapedImage],
@@ -144,7 +144,9 @@ The ``squarespace`` platform gives this shape too when it reads product pages (w
 robots.txt obeyed, or when no ``?format=json`` collection gave a product), with
 ``platform="squarespace"`` and ``source="product_page"``, and so does the ``wix``
 platform when its catalog API fails, with ``platform="wix"``; ``generic`` items have
-no ``source``.
+no ``source``. The ``prestashop`` platform gives it when no category listing gave a
+product, or the sitemap uses custom routes, with ``platform="prestashop"`` and
+``source="product_page"``.
 
 ``html_url`` is the page the node came from, without its fragment. ``image_urls``
 lists ``image`` and then each ``hasVariant`` entry's images not already listed.
@@ -190,6 +192,52 @@ class SquarespaceProductItem(TypedDict, total=False):
     image_urls: list[str]
     scraped_images: list[ScrapedImage]
     source: Literal["format_json"]
+
+
+class PrestaShopProductItem(TypedDict, total=False):
+    """A PrestaShop product from a category's listing JSON (``?page=N&from-xhr``): the
+    listing entry without its ``add_to_cart_url`` (nor its ``main_variants`` entries'),
+    only the common fields listed, plus ``store``, ``platform``, ``html_url``,
+    ``image_urls``, ``currency`` and ``source`` (and ``scraped_images`` with images
+    enabled). The entry format is the theme's product presenter, undocumented.
+
+    A product listed in several categories is emitted once, the first time it is
+    seen; ``category_name`` is its default category. ``price_amount`` and
+    ``regular_price_amount`` are numbers in the store's currency, which the listing
+    doesn't name: ``currency`` is the homepage's ``prestashop.currency.iso_code``, or
+    None. ``cover`` and each ``images`` entry have ``bySize`` URLs by size name, with
+    ``width``; ``image_urls`` lists the widest ``cover`` and then each ``images``
+    entry's widest not already listed. ``main_variants`` lists the color or texture
+    combinations, each with ``id_product_attribute``, ``name`` and ``url``, without
+    prices of their own. ``html_url`` is ``canonical_url``, else ``url``.
+
+    Product pages give ``GenericProductItem`` instead, with ``source="product_page"``."""
+
+    id_product: int | str
+    name: str
+    link_rewrite: str
+    reference: str
+    url: str
+    canonical_url: str
+    price_amount: float | int | str
+    regular_price_amount: float | int | str
+    has_discount: bool
+    discount_type: str | None
+    discount_amount: str | None
+    discount_percentage: str | None
+    category_name: str
+    manufacturer_name: str | None
+    description_short: str
+    cover: dict[str, Any] | None
+    labels: dict[str, Any]
+    main_variants: list[dict[str, Any]]
+    store: str
+    platform: Literal["prestashop"]
+    html_url: str | None
+    image_urls: list[str]
+    scraped_images: list[ScrapedImage]
+    currency: str | None
+    source: Literal["category_listing"]
 
 
 class WixProductItem(TypedDict, total=False):

@@ -436,8 +436,9 @@ class StoreContext:
     no_item_reason: str | None = None
     # Why the adapter stopped short or what it dropped, for the store's hint
     stop_note: str | None = None
-    # The host bulk products came from, if not the store's, or the source ("product
-    # pages") when not the platform's usual one; set once a product came from there
+    # Where products came from when not the platform's usual source: the host bulk
+    # products came from (Shopify), or "product pages" (PrestaShop, Wix); set once a
+    # product came from there
     products_from: str | None = None
     # robots.txt disallowed the platform's query URL but not its path (Magento's GraphQL)
     query_disallowed: bool = False
@@ -546,6 +547,7 @@ class StoreSession:
         kind: RequestKind = STORE,
         follow_redirects: bool = True,
         stats: StoreStats | None = None,
+        headers: Mapping[str, str] | None = None,
     ) -> Response | None:
         """Fetch a URL; return None if it was skipped (duplicate or robots.txt).
 
@@ -554,6 +556,7 @@ class StoreSession:
         ShutdownRequested instead of starting a request after a graceful shutdown
         was requested. With ``stats``, the request's diagnosis counts go there
         instead of the store's (requests and profile switches stay the store's).
+        ``headers`` go with every hop and override the profile's; dedupe ignores them.
         """
         if kind.dedupe and self._is_duplicate(url):
             return None
@@ -564,7 +567,7 @@ class StoreSession:
             if visits[key] > MAX_VISITS_PER_URL:
                 raise RequestFailed(url, "redirect loop")
             response = await self._fetch_with_retries(
-                url, kind, self.stats if stats is None else stats
+                url, kind, self.stats if stats is None else stats, headers=headers
             )
             if response is None:
                 return None

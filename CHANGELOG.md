@@ -22,6 +22,39 @@
   `/products.json` answered
   ([Wix](docs/platforms.md#wix), [#147](https://github.com/ndgigliotti/shopify-spy/issues/147)).
 
+- A `prestashop` platform (`--platform prestashop`, `platform="prestashop"`) for
+  PrestaShop 1.7 and 8 stores. It pages each category's listing as JSON
+  (`?page=N&from-xhr`, the request the theme's own paging sends), so a page of
+  products costs one request rather than one each. The categories linked from the
+  homepage are paged first, then those the sitemap lists in one language; on a
+  store with custom routes, up to five other pages (the sitemap module's entries
+  at priority 0.8, pages of a category sitemap, the homepage's menu links) are
+  requested as listings, and the rest of the source of one that answers listing
+  JSON is paged too. Each product is emitted once, the first time a category
+  lists it, as the listing entry without its cart URLs plus the homepage's
+  `currency` (`PrestaShopProductItem`, `source: "category_listing"`);
+  `category_name` is its default category, and its color variants get a unified
+  row each, at the product's price. A category that fails or answers without
+  listing JSON after a product was emitted makes the store partial, and so does
+  reading categories found only on the homepage or by their listing. When no
+  listing gives a product (a theme or module that changes the listing,
+  robots.txt disallowing it, listings that all fail), or the homepage is
+  PrestaShop 1.6's (no listing is requested), the listed product pages are read
+  as `generic` reads them, following links as it does (`source:
+  "product_page"`), and `StoreResult.products_from` and the status file's
+  `products_from` say `product pages`. `auto` detects PrestaShop from the
+  homepage's `var prestashop` (1.7 and 8) or `var static_token` (1.6), reusing
+  that homepage request for the currency
+  ([PrestaShop](docs/platforms.md#prestashop),
+  [#146](https://github.com/ndgigliotti/shopify-spy/issues/146)).
+
+### Fixed
+
+- A child sitemap that several sitemap indexes list (a store whose robots.txt
+  names per-language indexes and a combined `/sitemap.xml`) is read once and no
+  longer counted as unreadable, which made a `generic` or `prestashop` store
+  partial though every sitemap was read.
+
 ## 0.7.0
 
 ### Added

@@ -64,7 +64,15 @@ class ScrapeOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
     platform: Literal[
-        "auto", "shopify", "woocommerce", "magento", "bigcommerce", "generic", "squarespace", "wix"
+        "auto",
+        "shopify",
+        "woocommerce",
+        "magento",
+        "bigcommerce",
+        "generic",
+        "squarespace",
+        "prestashop",
+        "wix",
     ] = "auto"
     products: bool = True
     collections: bool = False
@@ -494,19 +502,19 @@ _SCRAPE_DOC = """
         urls: A store URL or an iterable of them. Only the host matters; paths are
             ignored. With "auto", the default platform, a list can mix platforms.
         platform: "auto", "shopify", "woocommerce", "magento", "bigcommerce",
-            "generic", "squarespace" or "wix" (default {platform}). "auto" detects
-            each store's platform before scraping it: a ``/products.json`` that
-            answers a products list means Shopify (that response is reused as the
+            "generic", "squarespace", "prestashop" or "wix" (default {platform}). "auto"
+            detects each store's platform before scraping it: a ``/products.json``
+            that answers a products list means Shopify (that response is reused as the
             first page); otherwise the homepage is read for Shopify, WooCommerce,
-            Magento, BigCommerce, Squarespace and Wix markers (BigCommerce reuses it
-            for its token), and only when the markers are missing or conflict, or the
-            homepage refuses, fails or is slow, are the WooCommerce Store API and
-            Magento's GraphQL ``storeConfig`` probed. Wix's visitor-token endpoint
-            (``/_api/v1/access-tokens``) is probed only when Wix's markers are among
-            several platforms' or behind a homepage that refuses, fails or is slow,
-            since an answering Wix homepage carries its markers. A store with no platform
-            detected is read as "generic". ``StoreResult.platform`` is the adapter
-            that ran (``"auto"`` when detection failed) and
+            Magento, BigCommerce, Squarespace, PrestaShop and Wix markers (BigCommerce
+            reuses it for its token, PrestaShop for its currency), and only when the
+            markers are missing or conflict, or the homepage refuses, fails or is slow,
+            are the WooCommerce Store API and Magento's GraphQL ``storeConfig`` probed.
+            Wix's visitor-token endpoint (``/_api/v1/access-tokens``) is probed only
+            when Wix's markers are among several platforms' or behind a homepage that
+            refuses, fails or is slow, since an answering Wix homepage carries its
+            markers. A store with no platform detected is read as "generic".
+            ``StoreResult.platform`` is the adapter that ran (``"auto"`` when detection failed) and
             ``StoreResult.detection`` is "detected", "not_detected" (read as
             generic), "failed" or None (platform given); ``detection_note`` says
             what detection saw when it reached no verdict or was cut short, or
@@ -555,8 +563,24 @@ _SCRAPE_DOC = """
             (``source="format_json"``), then reads the listed product pages no
             record matched, as by default (all of them when no collection gives a
             product). The log says which source was read.
+            "prestashop" pages each category's listing as JSON (``?page=N&from-xhr``,
+            the request the theme's own paging sends), with the homepage's
+            categories first, then the sitemap's in one language (the homepage's,
+            else its categories', else the first listed); on custom routes, up to
+            five other pages are requested as listings and the source of one that
+            answers is paged. It emits each product once, the first time it is seen
+            (``source="category_listing"``, ``currency`` from the homepage). A
+            category that fails or answers without listing JSON after a product was
+            emitted makes the store partial; one answering 404 or 410 doesn't, and
+            categories found only on the homepage or by probing always do. When no
+            listing gives a product (a theme or module that changes the listing,
+            robots.txt disallowing it, listings that all fail, no category found),
+            or the homepage is PrestaShop 1.6's, the listed product pages are read
+            as "generic" does (``source="product_page"``) and ``products_from`` is
+            "product pages".
         products: Scrape products (default {products}). Shopify only; WooCommerce,
-            Magento, BigCommerce, generic, Squarespace and Wix always scrape products.
+            Magento, BigCommerce, generic, Squarespace, PrestaShop and Wix always
+            scrape products.
         collections: Also scrape collections (default {collections}): Shopify
             collections, as items of their own, or on a Wix store each product's
             category names (``categories``). Other platforms ignore it.
@@ -710,40 +734,46 @@ _SCRAPE_DOC = """
     BigCommerce store without a token on its homepage, or whose ``/graphql``
     answered without products, a generic store whose sitemaps weren't found, a
     generic or Squarespace store whose pages have no Product data (with robots.txt
-    ignored, a Squarespace store whose collections gave no product either), or a
-    Squarespace store whose sitemap lists no product page, or a Wix site without
-    the Wix Stores app, or whose catalog API and product pages both gave no
-    product, with both reasons); ``run.result.failed``
-    lists them with a status and, sometimes, a ``hint`` (e.g. a likely wrong
+    ignored, a Squarespace store whose collections gave no product either), a
+    Squarespace store whose sitemap lists no product page, a PrestaShop store
+    whose category listings gave no product and whose product pages gave none or
+    weren't listed, with the listings' outcomes first in the message, or that has
+    no sitemap and no category or product link on its homepage, or a Wix site
+    without the Wix Stores app, or whose catalog API and product pages both gave
+    no product, with both reasons);
+    ``run.result.failed`` lists them with a status and, sometimes, a ``hint`` (e.g. a likely wrong
     ``platform``; with "auto" no such hint is given, since detection chose). A
     store stopped by ``bail`` can also end ``error`` with a reason when its adapter
-    recorded one (generic pages, or Squarespace collection pages, checked without a
-    product). An empty store is not a failure. A generic store ends partial when
-    it stopped after 100 pages without a new product while listed pages were
-    unread, or when all its products came from following the homepage's links;
-    ``StoreResult.stop_note`` says which, and the ``hint`` carries it. A store's
-    ``hint`` and ``products_from`` also name the ``myshopify.com`` domain a headless
-    store's products came from (``products_from`` is "product pages" for a Wix store
-    read from its product pages), and a challenged store's ``hint`` and ``challenge``
-    the kind of Cloudflare challenge it answered with. Invalid URLs and options raise
+    recorded one (generic pages, Squarespace collection pages, or PrestaShop
+    sitemaps, category listings or product pages, read without a product). An empty
+    store is not a failure. A generic store ends partial when it stopped after 100
+    pages without a new product while listed pages were unread, or when all its
+    products came from following the homepage's links; ``StoreResult.stop_note``
+    says which, and the ``hint`` carries it. A store's ``hint`` and ``products_from``
+    also name the ``myshopify.com`` domain a headless store's products came from, or
+    say that a PrestaShop store's came from its product pages (``products_from`` is
+    then "product pages", as it is for a Wix store read from its product pages), and
+    a challenged store's ``hint`` and ``challenge`` the kind of Cloudflare challenge
+    it answered with. Invalid URLs and options raise
     ValueError at call time. Requests to non-public addresses (loopback, private
     networks, cloud metadata) are refused with a warning unless the store's own URL
     is on one.
 
     Items are each platform's native shape plus ``store``, ``platform``
-    ("shopify", "woocommerce", "magento", "bigcommerce", "generic", "squarespace"
-    or "wix"; with "auto", the detected adapter's, never "auto")
-    and ``image_urls`` (Magento, BigCommerce, generic, Squarespace and Wix items
-    also get ``html_url``; a generic item is the page's schema.org Product or
-    ProductGroup node, with ``@type``, ``name``, ``offers`` and so on, and so is a
-    Squarespace or Wix item with ``source="product_page"``; one with
-    ``source="format_json"`` is the Squarespace product record, and one with
-    ``source="catalog_api"`` the Wix catalog product, with its ``options`` and
-    ``productItems``; see ``ShopifyProductItem``, ``WooCommerceProductItem``,
-    ``MagentoProductItem``, ``BigCommerceProductItem``, ``GenericProductItem``,
-    ``SquarespaceProductItem``, ``WixProductItem``); ``write_items(...,
-    schema="unified")`` flattens them into one row per variant with the same
-    columns on every platform.
+    ("shopify", "woocommerce", "magento", "bigcommerce", "generic", "squarespace",
+    "prestashop" or "wix"; with "auto", the detected adapter's, never "auto")
+    and ``image_urls`` (Magento, BigCommerce, generic, Squarespace, PrestaShop and
+    Wix items also get ``html_url``; a generic item is the page's schema.org Product
+    or ProductGroup node, with ``@type``, ``name``, ``offers`` and so on, and so is
+    a Squarespace, PrestaShop or Wix item with ``source="product_page"``; one with
+    ``source="format_json"`` is the Squarespace product record, one with
+    ``source="category_listing"`` the PrestaShop listing entry without its cart
+    URLs, and one with ``source="catalog_api"`` the Wix catalog product, with its
+    ``options`` and ``productItems``; see ``ShopifyProductItem``,
+    ``WooCommerceProductItem``, ``MagentoProductItem``, ``BigCommerceProductItem``,
+    ``GenericProductItem``, ``SquarespaceProductItem``, ``PrestaShopProductItem``,
+    ``WixProductItem``); ``write_items(..., schema="unified")`` flattens them into
+    one row per variant with the same columns on every platform.
 
     Nothing is written to disk unless ``images=True``, and no config file is read.
 """.format_map(

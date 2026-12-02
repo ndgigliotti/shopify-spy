@@ -1,7 +1,7 @@
 [project]
 name = "shopify-spy"
 version = "0.7.0"
-description = "Python library and CLI to scrape product data, images, and collections from Shopify, WooCommerce, Magento, BigCommerce, Squarespace, Wix and other stores, built for scripts and AI coding agents"
+description = "Python library and CLI to scrape product data, images, and collections from Shopify, WooCommerce, Magento, BigCommerce, Squarespace, PrestaShop, Wix and other stores, built for scripts and AI coding agents"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -14,6 +14,7 @@ keywords = [
     "magento",
     "bigcommerce",
     "squarespace",
+    "prestashop",
     "wix",
     "json-ld",
     "schema-org",
@@ -28,6 +29,7 @@ keywords = [
     "magento-scraper",
     "bigcommerce-scraper",
     "squarespace-scraper",
+    "prestashop-scraper",
     "wix-scraper",
     "ecommerce-scraper",
     "product-scraper",

@@ -330,6 +330,20 @@ def test_unreadable_product_robots_sitemap_is_partial():
     assert result.stores[0].status == "partial"
 
 
+def test_a_child_sitemap_two_indexes_list_is_read_once_and_complete():
+    routes = {
+        ROBOTS: (200, "Sitemap: /a.xml\nSitemap: /b.xml\n"),
+        f"{STORE}/a.xml": sitemapindex(f"{STORE}/products.xml"),
+        f"{STORE}/b.xml": sitemapindex(f"{STORE}/products.xml"),
+        **store(1, sitemap_url=f"{STORE}/products.xml"),
+    }
+    items, result, fetcher = scrape_ld(routes)
+    assert len(items) == 1
+    assert fetcher.count(f"{STORE}/products.xml") == 1
+    assert result.stores[0].status == "ok"
+    assert result.stores[0].complete
+
+
 def test_product_preference_across_robots_sitemaps():
     routes = {
         ROBOTS: (200, "Sitemap: /sitemap-pages.xml\nSitemap: /sitemap-products.xml\n"),
@@ -1330,6 +1344,120 @@ def test_generic_pages_without_a_product_do_not_make_the_store_partial():
     assert len(items) == 2
     assert result.stores[0].status == "ok"
     assert result.stores[0].complete
+
+
+# --- read_pages after a caller drained the listing ---
+
+PREFIX = "no listing gave a product"
+
+
+@pytest.fixture
+def drained(monkeypatch):
+    """Route platform="generic" through an adapter that drains a ``_Listing`` built
+    with ``listing``'s options, then (with ``pick``) reads ``pick(locs)`` through
+    read_pages with ``options``; return what it saw."""
+    seen = {}
+
+    def use(*, listing=None, pick=None, **options):
+        async def adapter(ctx, emit):
+            seen["listing"] = generic._Listing(ctx, **(listing or {}))
+            seen["locs"] = [loc async for loc in seen["listing"].locs()]
+            if pick is None:
+                return True
+            return await generic.read_pages(
+                ctx, emit, listing=seen["listing"], urls=pick(seen["locs"]), **options
+            )
+
+        monkeypatch.setitem(runner.ADAPTERS, "generic", adapter)
+        return seen
+
+    return use
+
+
+def test_read_pages_reads_only_the_given_urls(drained):
+    drained(pick=lambda locs: locs[::2], platform="other", source="product_page")
+    items, result, fetcher = scrape_ld(store(4))
+    assert [i["html_url"] for i in items] == [url(0), url(2)]
+    assert {(i["platform"], i["source"]) for i in items} == {("other", "product_page")}
+    assert requested(fetcher) == [SITEMAP, url(0), url(2)]
+    [s] = result.stores
+    assert s.status == "ok"
+    assert s.complete
+
+
+def test_read_pages_with_urls_and_no_item_raises_even_without_a_sitemap(drained):
+    page = f"{STORE}/x"
+    drained(pick=lambda _: [page], reason_prefix=PREFIX)
+    _, result, fetcher = scrape_ld({page: blank_page()})
+    [s] = result.stores
+    assert s.status == "error"
+    assert (
+        f"GenericError: {PREFIX}; no schema.org Product JSON-LD or microdata on 1 of 1 "
+        "product pages checked; no more pages listed"
+    ) in s.errors[0]
+    assert page in requested(fetcher)
+
+
+def test_read_pages_with_urls_and_no_item_names_the_sitemaps(drained):
+    drained(pick=lambda locs: locs)
+    _, result, _ = scrape_ld(store(2, page=lambda i: blank_page()))
+    [s] = result.stores
+    assert s.status == "error"
+    assert f"2 of 2 product pages checked ({SITEMAP}); no more pages listed" in s.errors[0]
+
+
+def test_reason_prefix_starts_the_bail_reason(drained):
+    # Product pages, so no URL shape is dropped before bail fires
+    drained(pick=lambda locs: locs, reason_prefix=PREFIX, keep=is_product, product_shape=SHAPE)
+    routes = store(60, page=lambda i: slow(blank_page(), 0.1))
+    _, result, _ = scrape_ld(routes, bail=0.4)
+    [s] = result.stores
+    assert (s.status, s.finish_reason) == ("error", "bail")
+    assert s.errors[0].startswith(f"{PREFIX}; no schema.org Product")
+    assert "stopped at --bail (0.4s)" in s.errors[0]
+
+
+async def test_read_pages_with_empty_urls_is_a_caller_bug():
+    with pytest.raises(ValueError, match="urls"):
+        await generic.read_pages(None, None, urls=[])
+
+
+def test_listing_paths_tried_when_robots_txt_names_no_sitemap(drained):
+    first = f"{STORE}/1_index_sitemap.xml"
+    seen = drained(listing={"paths": ("/1_index_sitemap.xml", *generic.SITEMAP_PATHS)})
+    _, _, fetcher = scrape_ld({first: urlset(url(0)), SITEMAP: urlset(url(1))})
+    assert seen["locs"] == [url(0)]
+    assert requested(fetcher) == [first]
+
+
+def test_listing_choose_keeps_every_sitemap_and_records_sources(drained):
+    products, categories = f"{STORE}/products.xml", f"{STORE}/categories.xml"
+    routes = {
+        SITEMAP: sitemapindex(products, categories),
+        products: urlset(url(0), url(1)),
+        categories: urlset(f"{STORE}/c/shoes", url(0)),
+    }
+    seen = drained(listing={"choose": lambda sources: sources})
+    scrape_ld(routes)
+    assert seen["locs"] == [url(0), url(1), f"{STORE}/c/shoes", url(0)]
+    # A loc listed twice keeps its first sitemap
+    assert seen["listing"].source_of == {
+        url(0): products,
+        url(1): products,
+        f"{STORE}/c/shoes": categories,
+    }
+
+
+def test_listing_default_choose_records_sources_of_product_sitemaps(drained):
+    products, categories = f"{STORE}/products.xml", f"{STORE}/categories.xml"
+    routes = {
+        SITEMAP: sitemapindex(categories, products),
+        products: urlset(url(0)),
+        categories: urlset(f"{STORE}/c/shoes"),
+    }
+    seen = drained()
+    scrape_ld(routes)
+    assert seen["listing"].source_of == {url(0): products}
 
 
 # --- Link following ---

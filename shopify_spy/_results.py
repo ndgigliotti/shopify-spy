@@ -56,6 +56,7 @@ _PLATFORM_NAMES = {
     "generic": "the generic platform",
     "bigcommerce": "BigCommerce",
     "squarespace": "Squarespace",
+    "prestashop": "PrestaShop",
     "wix": "Wix",
 }
 
@@ -95,9 +96,11 @@ class StoreResult:
     complete: bool
     finish_reason: str  # finished, item_limit, bail, shutdown, closed, error
     suggested_platform: str | None = None  # set when the store looks like another platform
-    # Where products came from when not the usual place: the host when a Shopify
-    # store's own /products.json was a 404, e.g. "acme.myshopify.com" for a headless
-    # store, or "product pages" when a Wix store's catalog API gave none
+    # Where products came from when not the platform's usual source: the host whose
+    # bulk products a Shopify store's 404ing /products.json was read from, e.g.
+    # "acme.myshopify.com" for a headless store, or "product pages" for a PrestaShop
+    # store read from its product pages rather than its category listings or a Wix
+    # store whose catalog API gave none
     products_from: str | None = None
     # robots.txt disallowed the GraphQL query URL but not /graphql itself, as rules
     # against query strings (``Disallow: /*?``) do
@@ -167,6 +170,8 @@ class StoreResult:
                 "the store's robots.txt disallows URLs with query strings, which covers "
                 "the GraphQL query, so its catalog can't be read with robots.txt obeyed"
             )
+        if self.products_from is not None and self.platform == "prestashop":
+            return "products came from product pages, not the category listings"
         if self.products_from is not None and self.platform == "shopify":
             return (
                 f"products came from {self.products_from}; "

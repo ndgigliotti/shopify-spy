@@ -89,6 +89,10 @@ async def read_pages(
     source: str | None = None,
     keep: Callable[[str], bool] | None = None,
     product_shape: str | None = None,
+    listing: _Listing | None = None,
+    urls: list[str] | None = None,
+    reason_prefix: str | None = None,
+    hint: bool = True,
 ) -> bool:
     """``run`` for any platform: items get ``platform`` and, when given, ``source``.
 
@@ -97,38 +101,64 @@ async def read_pages(
     the URL shape ``keep`` looks for (a filter that misses the store's product
     URLs would otherwise look like an empty store). Every page ``keep`` accepts is
     a product page, so one without a Product makes the store incomplete.
+
+    A caller that already drained ``listing`` passes the pages to read as ``urls``
+    (walking the sitemaps again would find them all deduped); ``keep`` then only
+    marks them as product pages. With ``urls`` and no item, it raises GenericError
+    (the caller read the listing, and the pages' 2xx would make diagnose() say
+    empty) unless no URL could be checked and the listing gives no reason, which
+    returns ``listing.complete`` as an empty store. ``reason_prefix`` starts the
+    reason the store has no item, both the raised one and ``ctx.no_item_reason``.
+    Without ``hint``, a store without an item isn't probed for another platform
+    (the caller knows the platform).
     """
     if keep is not None and product_shape is None:
         raise ValueError("read_pages needs product_shape with keep")
-    listing = _Listing(ctx, keep)
+    if urls is not None and not urls:
+        raise ValueError("read_pages needs at least one URL in urls")
+    if listing is None:
+        listing = _Listing(ctx, keep)
     pages = _Pages(
-        ctx, emit, listing, platform=platform, source=source, products_only=keep is not None
+        ctx,
+        emit,
+        listing,
+        platform=platform,
+        source=source,
+        urls=urls,
+        products_only=keep is not None,
+        reason_prefix=reason_prefix,
+        hint=hint,
     )
     await pages.run()
     if pages.emitted:
         return listing.complete and not pages.failed and not pages.link_walk
-    if not listing.roots:
+    if urls is None and not listing.roots:
         await pages.probe_others()
         if (reason := _no_sitemap_reason(ctx, listing, pages)) is not None:
             raise GenericError(reason)
         return False  # diagnose() reports the sitemaps' 404, 403 or robots.txt
     if pages.counts.checked == 0:
-        if (reason := listing.no_page_reason(product_shape)) is not None:
-            await pages.probe_others()
-            raise GenericError(reason)
-        if pages.linked_ok:
-            # The homepage's links led to pages that answered without a Product:
-            # the store has pages, so an error, not an empty store
-            await pages.probe_others()
-            raise GenericError(
-                f"no page listed ({', '.join(listing.roots)}); {pages.link_reason()}"
-            )
-        return listing.complete  # no on-site page listed, nor any linked: empty
+        return await _nothing_checked(listing, pages, product_shape)
     await pages.probe_others()
     reason = f"{pages.reason()}; {pages.stopped_by()}"
     if pages.home_seeded:
         reason = f"{reason}; {pages.link_reason()}"
     raise GenericError(reason)
+
+
+async def _nothing_checked(listing: _Listing, pages: _Pages, product_shape: str | None) -> bool:
+    """``read_pages``' result when no listed page was checked: raise GenericError
+    when the listing or the homepage's links show the store has pages, else return
+    ``listing.complete`` as an empty store."""
+    if (reason := listing.no_page_reason(product_shape)) is not None:
+        await pages.probe_others()
+        raise GenericError(reason)
+    if pages.linked_ok:
+        # The homepage's links led to pages that answered without a Product:
+        # the store has pages, so an error, not an empty store
+        await pages.probe_others()
+        raise GenericError(f"no page listed ({', '.join(listing.roots)}); {pages.link_reason()}")
+    return listing.complete  # no on-site page listed, nor any linked: empty
 
 
 def _no_sitemap_reason(ctx: StoreContext, listing: _Listing, pages: _Pages) -> str | None:
@@ -174,22 +204,44 @@ def _prefer_products(urls: list[str]) -> list[str]:
 class _Sitemap:
     url: str  # where it was read, past redirects
     root: str  # "urlset" or "sitemapindex"
-    locs: list[str]
+    entries: list[sitemap.UrlEntry]
+
+    @property
+    def locs(self) -> list[str]:
+        return [entry.loc for entry in self.entries]
 
 
 class _Listing:
     """Page URLs from the store's sitemaps, on the store's site.
 
+    ``paths`` are the well-known sitemaps tried, in order, when robots.txt names
+    none; ``choose`` picks which top-level urlsets and index children to read
+    (by default the product sitemaps, if any). ``source_of`` maps each yielded loc
+    to the sitemap that listed it.
+
     ``roots`` are the top-level sitemaps that parsed; ``answered`` is whether any
     candidate answered 2xx; ``complete`` becomes True once every sitemap chosen for
     pages was readable and no off-site URL among them was left out; ``unread``
     lists those that weren't readable; ``filtered`` counts the page locs that
-    ``keep`` turned down.
+    ``keep`` turned down. ``on_entry(sitemap_url, entry)`` sees each page entry
+    of the sitemaps read for pages.
     """
 
-    def __init__(self, ctx: StoreContext, keep: Callable[[str], bool] | None = None) -> None:
+    def __init__(
+        self,
+        ctx: StoreContext,
+        keep: Callable[[str], bool] | None = None,
+        *,
+        paths: tuple[str, ...] = SITEMAP_PATHS,
+        choose: Callable[[list[str]], list[str]] = _prefer_products,
+        on_entry: Callable[[str, sitemap.UrlEntry], None] | None = None,
+    ) -> None:
         self.ctx = ctx
+        self.on_entry = on_entry
         self.keep = keep
+        self.paths = paths
+        self.choose = choose
+        self.source_of: dict[str, str] = {}
         self.filtered = 0
         self.sites = {_site(hostname(ctx.url))}
         self.roots: list[str] = []
@@ -240,12 +292,13 @@ class _Listing:
         read = {doc.url: doc for doc in found if doc.root == "urlset"}
         # Products are chosen before the off-site and unread ones are counted, so a
         # sitemap that wouldn't have been read doesn't make the listing incomplete
-        for source in _prefer_products(self._sources(found) + missing):
+        for source in self.choose(self._sources(found) + missing):
             if source in missing:
                 self.unread.append(source)
             elif self._on_site(source):
                 async for loc in self._source_locs(source, read):
                     if self._wanted(loc):
+                        self.source_of.setdefault(loc, source)
                         yield loc
         if self._dropped:
             logger.info("Sitemaps listed %d off-site links", self._dropped)
@@ -253,19 +306,23 @@ class _Listing:
 
     def _sources(self, found: list[_Sitemap]) -> list[str]:
         """The sitemaps to choose product sitemaps from: the top-level urlsets and
-        the indexes' children, together."""
+        the indexes' children, together, without repeats."""
         sources: list[str] = []
         for doc in found:
             sources += [doc.url] if doc.root == "urlset" else doc.locs
-        return sources
+        # A child several indexes list is fetched once; a second walk of it would be
+        # deduped by the session and count as unreadable
+        return list(dict.fromkeys(sources))
 
     async def _source_locs(self, source: str, read: dict[str, _Sitemap]) -> AsyncIterator[str]:
         """A sitemap's locs, from ``read`` if it was already fetched."""
         if source in read:
-            for loc in read[source].locs:
-                yield loc
+            for entry in read[source].entries:
+                if self.on_entry is not None:
+                    self.on_entry(source, entry)
+                yield entry.loc
             return
-        walk = sitemap.iter_locs(self.ctx.session, source)
+        walk = sitemap.iter_locs(self.ctx.session, source, on_entry=self.on_entry)
         async for loc in walk:
             self.sites |= {_site(host) for host in walk.hosts}
             yield loc
@@ -287,7 +344,7 @@ class _Listing:
             if unread:
                 logger.info("Some robots.txt sitemaps were unreadable for %s", self.ctx.url)
             return found, unread
-        for path in SITEMAP_PATHS:
+        for path in self.paths:
             if (doc := await self._read(f"{self.ctx.url}{path}")) is not None:
                 return [doc], unread
         return [], unread
@@ -318,13 +375,13 @@ class _Listing:
         if response is None or not response.ok:
             return None
         self.answered = True
-        root, locs = sitemap.parse(response.body)
+        root, entries = sitemap.parse_entries(response.body)
         if root is None:
             logger.info("Not a sitemap: %s", response.url)
             return None
         self.sites.add(_site(hostname(response.url)))
         self.roots.append(response.url)
-        return _Sitemap(response.url, root, locs)
+        return _Sitemap(response.url, root, entries)
 
 
 @dataclass
@@ -417,9 +474,13 @@ class _Pages:
         source: str | None = None,
         urls: list[str] | None = None,
         products_only: bool = False,
+        reason_prefix: str | None = None,
+        hint: bool = True,
     ) -> None:
         self.ctx = ctx
+        self.hint = hint
         self.products_only = products_only
+        self.reason_prefix = reason_prefix
         self._emit = emit
         self.listing = listing
         self.urls = urls
@@ -736,7 +797,12 @@ class _Pages:
         if self.emitted:
             return
         self.ctx.no_item_reason = self._no_item_reason()
-        if self.dry_fetched >= HINT_AFTER and self._probe is None and self._tg is not None:
+        if (
+            self.hint
+            and self.dry_fetched >= HINT_AFTER
+            and self._probe is None
+            and self._tg is not None
+        ):
             # Started early, so it can finish before --bail on a slow store
             self._probe = self._tg.create_task(_probe_others(self.ctx))
 
@@ -880,8 +946,8 @@ class _Pages:
         self.ctx.stop_note = note
 
     async def probe_others(self) -> None:
-        """Run the hint probe unless it already ran during the pages."""
-        if self._probe is None:
+        """Run the hint probe unless it already ran during the pages, or is off."""
+        if self.hint and self._probe is None:
             await _probe_others(self.ctx)
 
     def stopped_by(self) -> str:
@@ -915,13 +981,17 @@ class _Pages:
     def reason(self) -> str:
         """Why the store has no item: the listed pages checked and their outcomes."""
         counts = self.counts
-        where = ", ".join(self.listing.roots)
         reason = (
             f"no schema.org Product JSON-LD or microdata on {counts.no_product} of "
-            f"{counts.checked} product pages checked ({where})"
+            f"{counts.checked} product pages checked"
         )
-        outcomes = counts.outcomes()
-        return f"{reason}: {', '.join(outcomes)}" if outcomes else reason
+        if self.listing.roots:
+            reason += f" ({', '.join(self.listing.roots)})"
+        if outcomes := counts.outcomes():
+            reason += f": {', '.join(outcomes)}"
+        if self.reason_prefix:
+            reason = f"{self.reason_prefix}; {reason}"
+        return reason
 
     def link_reason(self) -> str:
         """What following links from the homepage found: the pages and their outcomes."""

@@ -20,6 +20,7 @@ from tests import test_e2e_bigcommerce as bigcommerce
 from tests import test_e2e_diagnosis as diagnosis
 from tests import test_e2e_generic as generic
 from tests import test_e2e_magento as magento
+from tests import test_e2e_prestashop as prestashop
 from tests import test_e2e_squarespace as squarespace
 from tests import test_e2e_wix as wix
 from tests.test_e2e_diagnosis import NO_THROTTLE_FLOORS, _free_port
@@ -104,6 +105,8 @@ STORES = {
         ),
         {"scenario": "store", "hits": []},
     ),
+    # Its homepage already carries the var prestashop marker
+    "prestashop": (prestashop._Handler, {"scenario": "store", "hits": []}),
     # Its homepage already loads Wix's static.parastorage.com assets
     "wix": (wix._Handler, {"scenario": "ok", "state": wix.new_state()}),
     # A refused homepage and a 404 /products.json: the token probe confirms Wix
@@ -118,6 +121,7 @@ EXPECTED = {
     "magento": ("ok", "magento", "detected", len(magento.CATALOG)),
     "bigcommerce": ("ok", "bigcommerce", "detected", len(bigcommerce.CATALOG)),
     "squarespace": ("ok", "squarespace", "detected", len(squarespace.SLUGS)),
+    "prestashop": ("ok", "prestashop", "detected", len(prestashop.PRODUCT_IDS)),
     "wix": ("ok", "wix", "detected", len(wix.CATALOG)),
     "wix_probed": ("ok", "wix", "detected", len(wix.CATALOG)),
     "unmarked": ("ok", "generic", "not_detected", 2),
@@ -204,7 +208,10 @@ def test_auto_reads_each_store_with_its_platform(tmp_path, stores):
     # BigCommerce's Storefront token comes from detection's homepage request
     assert handlers["bigcommerce"].state["homepages"] == 1
     # One marker each settles detection, so no store gets an endpoint probe
-    assert not [h for h in handlers["squarespace"].hits if h.startswith("/wp-json/")]
+    for name in ("squarespace", "prestashop"):
+        assert not [h for h in handlers[name].hits if h.startswith(("/wp-json/", "/graphql"))]
+    # The adapter reuses detection's homepage
+    assert handlers["prestashop"].hits.count("/") == 1
     assert handlers["wix"].state["tokens"] == 1
     # The probe's token request, then the adapter's own
     assert handlers["wix_probed"].state["tokens"] == 2

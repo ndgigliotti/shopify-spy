@@ -365,6 +365,24 @@ async def test_redirects_followed_hop_by_hop():
     assert fetcher.count("https://www.shop.test/robots.txt") == 1
 
 
+async def test_get_headers_sent_on_every_hop():
+    session, fetcher = make_session(
+        {
+            f"{STORE}/a": (301, "", {"Location": "/b"}),
+            f"{STORE}/b": (200, "{}"),
+        }
+    )
+    headers = {"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"}
+    assert (await get(session, f"{STORE}/a", headers=headers)).status == 200
+    hops = [r for r in fetcher.requests if not r.url.endswith("/robots.txt")]
+    assert [r.url for r in hops] == [f"{STORE}/a", f"{STORE}/b"]
+    for request in hops:
+        assert request.headers["X-Requested-With"] == "XMLHttpRequest"
+        assert request.headers["Accept"] == "application/json"
+    # Dedupe is by URL alone
+    assert await get(session, f"{STORE}/a", headers={"X-Other": "1"}) is None
+
+
 async def test_redirect_to_disallowed_host_returns_none():
     session, fetcher = make_session(
         {
