@@ -1670,6 +1670,198 @@ def test_item_platform_names_squarespace():
     assert item_platform({"platform": "squarespace", "structuredContent": None}) is None
 
 
+def _wix_variant(id_, selections, price=20.0, **extra):
+    return {
+        "id": id_,
+        "optionsSelections": selections,
+        "sku": f"SKU-{id_}",
+        "price": price,
+        "comparePrice": 0.0,
+        "weight": None,
+        "isVisible": True,
+        "inventory": {"status": "in_stock", "quantity": 0},
+        **extra,
+    }
+
+
+# Shaped like a live catalog answer: selection ids are numbers unique in the product
+WIX_PRODUCT = {
+    "id": "tee-id",
+    "name": "Tee",
+    "description": "<p>Soft <b>cotton</b></p>",
+    "urlPart": "tee",
+    "pageUrl": None,
+    "sku": "",
+    "brand": "Acme",
+    "productType": "physical",
+    "ribbon": "NEW",
+    "price": 20.0,
+    "comparePrice": 0.0,
+    "discountedPrice": 20.0,
+    "currency": "CAD",
+    "isInStock": True,
+    "isVisible": True,
+    "inventory": {"status": "in_stock", "quantity": 0},
+    "media": [
+        {"url": "clip.mp4", "mediaType": "VIDEO"},
+        {"url": "tee~mv2.jpg", "mediaType": "PHOTO"},
+        {"url": "back~mv2.jpg", "mediaType": "PHOTO"},
+    ],
+    "options": [
+        {
+            "id": "opt-color",
+            "title": "Color",
+            "optionType": "COLOR",
+            "selections": [{"id": 1, "value": "Red"}, {"id": 2, "value": "Blue"}],
+        },
+        {
+            "id": "opt-size",
+            "title": "Size",
+            "optionType": "DROP_DOWN",
+            "selections": [{"id": 3, "value": "S"}, {"id": 4, "value": "M"}],
+        },
+    ],
+    "productItems": [
+        # Selections in either order line up with the options column
+        _wix_variant("v1", [3, 1], price=18.0, comparePrice=25.0),
+        _wix_variant("v2", [2, 4], inventory={"status": "out_of_stock", "quantity": 0}),
+    ],
+    "categoryIds": ["cat-1"],
+    "creationDate": 1767323045000,
+    "lastUpdated": 0,
+    "store": "wix.test",
+    "platform": "wix",
+    "html_url": "https://wix.test/product-page/tee",
+    "image_urls": [],
+    "categories": ["Shirts", "Sale"],
+    "source": "catalog_api",
+}
+
+
+def test_csv_wix_catalog_rows(tmp_path):
+    path = tmp_path / "out.csv"
+    write_items([WIX_PRODUCT], path)
+    first, second = read_csv(path)
+    for row in (first, second):
+        assert (row["platform"], row["kind"], row["source"]) == ("wix", "product", "catalog_api")
+        assert (row["store"], row["html_url"]) == ("wix.test", "https://wix.test/product-page/tee")
+        assert (row["id"], row["handle"], row["title"]) == ("tee-id", "tee", "Tee")
+        assert (row["vendor"], row["product_type"]) == ("Acme", "physical")
+        assert (row["categories"], row["options"]) == ("Shirts, Sale", "Color, Size")
+        assert (row["created_at"], row["updated_at"]) == ("2026-01-02T03:04:05+00:00", "")
+        assert row["description"] == "Soft cotton"
+        assert (row["image_url"], row["image_count"]) == (
+            "https://static.wixstatic.com/media/tee~mv2.jpg",
+            "2",
+        )
+        assert (row["currency"], row["min_price"], row["max_price"]) == ("CAD", "18.0", "20.0")
+        assert row["variant_count"] == "2"
+    assert [(r["variant_id"], r["sku"]) for r in (first, second)] == [
+        ("v1", "SKU-v1"),
+        ("v2", "SKU-v2"),
+    ]
+    assert [(r["variant_title"], r["option1"], r["option2"]) for r in (first, second)] == [
+        ("Red / S", "Red", "S"),
+        ("Blue / M", "Blue", "M"),
+    ]
+    assert [(r["price"], r["compare_at_price"]) for r in (first, second)] == [
+        ("18.0", "25.0"),
+        ("20.0", ""),
+    ]
+    assert [r["available"] for r in (first, second)] == ["true", "false"]
+
+
+@pytest.mark.parametrize(
+    ("prices", "price", "compare_at"),
+    [
+        # While discounted, the regular price is the compare-at price
+        ({"price": 20.0, "discountedPrice": 15.0, "comparePrice": 0.0}, "15.0", "20.0"),
+        ({"price": 20.0, "discountedPrice": 15.0, "comparePrice": 30.0}, "15.0", "30.0"),
+        ({"price": 20.0, "discountedPrice": 20.0, "comparePrice": 30.0}, "20.0", "30.0"),
+        # A compare-at price at or below the selling price isn't one
+        ({"price": 20.0, "discountedPrice": 20.0, "comparePrice": 15.0}, "20.0", ""),
+        ({"price": 20.0, "discountedPrice": 25.0, "comparePrice": 0}, "20.0", ""),
+        ({"price": None, "discountedPrice": 12.0, "comparePrice": None}, "12.0", ""),
+    ],
+)
+def test_csv_wix_product_without_variants_gets_one_row(tmp_path, prices, price, compare_at):
+    item = WIX_PRODUCT | {"options": [], "productItems": [], "sku": "TEE", **prices}
+    path = tmp_path / "out.csv"
+    write_items([item], path)
+    (row,) = read_csv(path)
+    assert (row["variant_count"], row["variant_id"], row["variant_title"]) == ("0", "", "")
+    assert (row["sku"], row["price"], row["compare_at_price"]) == ("TEE", price, compare_at)
+    assert (row["min_price"], row["max_price"], row["available"]) == (price, price, "true")
+
+
+@pytest.mark.parametrize(
+    ("inventory", "in_stock", "available"),
+    [
+        ({"status": "in_stock", "quantity": 0}, False, "true"),
+        ({"status": "out_of_stock", "quantity": 5}, True, "false"),
+        ({"status": None, "quantity": 2}, False, "true"),
+        ({"status": None, "quantity": 0}, True, "false"),
+        (None, True, "true"),
+        ({"quantity": True}, None, ""),
+    ],
+)
+def test_csv_wix_variant_availability(tmp_path, inventory, in_stock, available):
+    variant = _wix_variant("v1", [1], inventory=inventory)
+    item = WIX_PRODUCT | {"productItems": [variant], "isInStock": in_stock}
+    path = tmp_path / "out.csv"
+    write_items([item], path)
+    (row,) = read_csv(path)
+    assert row["available"] == available
+
+
+def test_csv_wix_variant_without_a_price_keeps_the_products(tmp_path):
+    item = WIX_PRODUCT | {
+        "discountedPrice": 15.0,
+        "productItems": [_wix_variant("v1", [1], price=None)],
+    }
+    path = tmp_path / "out.csv"
+    write_items([item], path)
+    (row,) = read_csv(path)
+    assert (row["price"], row["min_price"], row["max_price"]) == ("15.0", "15.0", "15.0")
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [
+        {"productItems": "many", "options": None, "media": "x"},
+        {"productItems": [None, {"optionsSelections": [{"id": 1}, 99, None]}]},
+        {"options": [{"selections": [{"id": {"x": 1}}, None]}, None]},
+        {"price": "abc", "discountedPrice": float("nan"), "comparePrice": []},
+        {"creationDate": "yesterday", "lastUpdated": 10**20, "categories": None},
+    ],
+)
+def test_csv_wix_odd_products_never_raise(tmp_path, odd):
+    path = tmp_path / "out.csv"
+    write_items([WIX_PRODUCT | odd], path)
+    rows = read_csv(path)
+    assert rows
+    assert {r["platform"] for r in rows} == {"wix"}
+
+
+def test_csv_wix_product_page_item_is_a_generic_row(tmp_path):
+    page_item = GENERIC_PRODUCT | {"platform": "wix", "source": "product_page"}
+    path = tmp_path / "out.csv"
+    write_items([GENERIC_PRODUCT, page_item], path)
+    generic_row, page_row = read_csv(path)
+    assert (page_row["platform"], page_row["source"]) == ("wix", "product_page")
+    unchanged = set(COLUMNS) - {"platform", "source", "image_paths"}
+    assert {c: page_row[c] for c in unchanged} == {c: generic_row[c] for c in unchanged}
+
+
+def test_item_platform_names_wix():
+    from shopify_spy._flatten import item_platform
+
+    page_item = GENERIC_PRODUCT | {"platform": "wix", "source": "product_page"}
+    assert item_platform(WIX_PRODUCT) == "wix"
+    assert item_platform(page_item) == "wix"
+    assert item_platform({"platform": "wix", "name": "Tee"}) is None
+
+
 def test_csv_append_with_fields_in_another_order_keeps_the_header_order(tmp_path):
     path = tmp_path / "out.csv"
     write_items([{"sku": "S1", "title": "T1"}], path)

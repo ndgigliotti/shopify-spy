@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.8.0
+
+### Added
+
+- A `wix` platform (`--platform wix`, `platform="wix"`) that reads Wix Stores
+  catalogs through the storefront GraphQL API the site's own store pages use, 100
+  products a request, with the Wix Stores app's visitor token, so items have their
+  SKUs, options and variants (`productItems`), where `generic` read one product
+  page a request without them. Items are `WixProductItem`s with
+  `source="catalog_api"`, and the unified schema gives a row per variant. With
+  `--collections`, each product gets its category names (`categories`). The API is
+  undocumented: when it fails or refuses (a 403 or a challenge, not a 429), or
+  lists no products, the product pages `/store-products-sitemap.xml` lists are read
+  as `generic` reads them (`source="product_page"`), and `StoreResult.products_from`
+  says `product pages`. `auto` reads Wix stores with it rather than `generic`: the
+  homepage is read for Wix markers too (`static.parastorage.com` or the
+  `Wix.com Website Builder` generator tag), and Wix's visitor-token endpoint
+  (`/_api/v1/access-tokens`) is probed when Wix's markers are among several
+  platforms', and behind a homepage that is refused, challenged or fails while
+  `/products.json` answered
+  ([Wix](docs/platforms.md#wix), [#147](https://github.com/ndgigliotti/shopify-spy/issues/147)).
+
 ## 0.7.0
 
 ### Added

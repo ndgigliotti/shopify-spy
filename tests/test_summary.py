@@ -461,7 +461,7 @@ def test_squarespace_item_types_are_exported():
     assert get_args(hints["platform"]) == ("squarespace",)
     assert get_args(hints["source"]) == ("format_json",)
     generic_hints = spy.GenericProductItem.__annotations__
-    assert get_args(generic_hints["platform"]) == ("generic", "squarespace")
+    assert get_args(generic_hints["platform"]) == ("generic", "squarespace", "wix")
     assert get_args(generic_hints["source"]) == ("product_page",)
 
 
@@ -506,3 +506,82 @@ def test_shopify_image_listed_twice_is_one_url():
     product = {**SHOPIFY_PRODUCT["product"], "image": image, "images": [image]}
     s = spy.summarize({**SHOPIFY_PRODUCT, "product": product, "image_urls": []})
     assert s.image_urls == ["https://cdn.test/hat.jpg"]
+
+
+WIX_PRODUCT = {
+    "id": "tee-id",
+    "name": "Tee",
+    "urlPart": "tee",
+    "price": 20.0,
+    "comparePrice": 0.0,
+    "discountedPrice": 20.0,
+    "currency": "CAD",
+    "media": [
+        {"url": "clip.mp4", "mediaType": "VIDEO"},
+        {"url": "tee~mv2.jpg", "mediaType": "PHOTO"},
+    ],
+    "productItems": [
+        {"id": "v1", "optionsSelections": [1], "price": 18.0},
+        {"id": "v2", "optionsSelections": [2], "price": 24.5},
+        {"id": "v3", "optionsSelections": [3], "price": None},
+    ],
+    "store": "wix.test",
+    "platform": "wix",
+    "html_url": "https://wix.test/product-page/tee",
+    "image_urls": [],
+    "source": "catalog_api",
+}
+
+
+def test_wix_catalog_product():
+    s = spy.summarize(WIX_PRODUCT)
+    assert (s.kind, s.platform, s.id, s.title) == ("product", "wix", "tee-id", "Tee")
+    assert (s.min_price, s.max_price, s.currency) == (Decimal("18.0"), Decimal("24.5"), "CAD")
+    assert (s.html_url, s.store) == ("https://wix.test/product-page/tee", "wix.test")
+    # Not image_urls, which is filled only with --images
+    assert s.image_urls == ["https://static.wixstatic.com/media/tee~mv2.jpg"]
+
+
+@pytest.mark.parametrize(
+    ("prices", "expected"),
+    [
+        ({"discountedPrice": 15.0}, Decimal("15.0")),
+        ({"discountedPrice": 25.0}, Decimal("20.0")),
+        ({"price": None, "discountedPrice": None}, None),
+        ({"price": "abc", "discountedPrice": float("nan")}, None),
+    ],
+)
+def test_wix_product_without_variants_sells_at_its_discounted_price(prices, expected):
+    s = spy.summarize(WIX_PRODUCT | {"productItems": [], **prices})
+    assert (s.min_price, s.max_price) == (expected, expected)
+
+
+def test_wix_variants_without_prices_give_the_products():
+    item = WIX_PRODUCT | {"productItems": [{"id": "v1", "price": None}], "discountedPrice": 15}
+    assert spy.summarize(item).min_price == Decimal("15")
+
+
+def test_wix_product_page_item_is_a_generic_product():
+    page_item = GENERIC_PRODUCT | {"platform": "wix", "source": "product_page"}
+    s = spy.summarize(page_item)
+    assert (s.platform, s.id, s.title) == ("wix", "HAT-1", "Hat & Scarf")
+    assert (s.min_price, s.max_price, s.currency) == (Decimal("12.50"), Decimal("20"), "USD")
+
+
+def test_wix_summary_dict_is_not_a_wix_item():
+    from shopify_spy._flatten import flatten, item_platform
+
+    summary = spy.summarize(WIX_PRODUCT).asdict()
+    assert flatten(summary) is None
+    assert item_platform(summary) is None
+
+
+def test_wix_item_type_is_exported():
+    from typing import get_args
+
+    assert "WixProductItem" in spy.__all__
+    hints = spy.WixProductItem.__annotations__
+    assert get_args(hints["platform"]) == ("wix",)
+    assert get_args(hints["source"]) == ("catalog_api",)
+    for key in ("productItems", "options", "urlPart", "categories", "html_url", "image_urls"):
+        assert key in hints

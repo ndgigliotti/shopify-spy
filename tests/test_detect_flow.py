@@ -16,6 +16,8 @@ from shopify_spy._generic import SITEMAP_PATHS
 from shopify_spy._magento import STORE_CONFIG_PATH
 from shopify_spy._results import NOT_DETECTED_HINT
 from shopify_spy._session import StoreContext
+from shopify_spy._wix import API_PATH as WIX_API_PATH
+from shopify_spy._wix import TOKENS_PATH
 from tests.flow_support import (
     FAST,
     STORE,
@@ -30,6 +32,7 @@ from tests.flow_support import (
     requested,
     scrape,
     urlset,
+    wix_tokens,
 )
 from tests.test_bigcommerce_flow import REJECTED, GraphQL
 from tests.test_bigcommerce_flow import homepage as bc_homepage
@@ -37,6 +40,8 @@ from tests.test_bigcommerce_flow import page as bc_page
 from tests.test_magento_flow import page as mg_page
 from tests.test_session import P0, P1, by_line, line_of, make_session, proxy_pool
 from tests.test_squarespace_flow import store as sq_store
+from tests.test_wix_flow import Catalog as WixCatalog
+from tests.test_wix_flow import page as wix_catalog_page
 from tests.test_woocommerce_flow import page as woo_page
 
 HOME = f"{STORE}/"
@@ -47,6 +52,7 @@ STORE_CONFIG = f"{STORE}{STORE_CONFIG_PATH}"
 WOO_FIRST = f"{STORE}{WOO_API}?per_page=100&page=1&orderby=id&order=asc"
 WOO_SECOND = f"{STORE}{WOO_API}?per_page=100&page=2&orderby=id&order=asc"
 COLLECTIONS_PROBE = f"{STORE}/products.json?limit=1"
+WIX_TOKENS = f"{STORE}{TOKENS_PATH}"
 
 
 def html(body: str, head: str = "") -> tuple[int, str, dict[str, str]]:
@@ -301,6 +307,142 @@ def test_squarespace_markers():
     detected, pinned = both(routes, "squarespace")
     assert_parity(detected, pinned, "squarespace")
     assert store_of(detected).status == "ok"
+
+
+WIX_ASSETS = '<script src="https://static.parastorage.com/services/wix-thunderbolt/a.js">'
+WIX_HOMES = {
+    "parastorage": html("<body></body>", WIX_ASSETS),
+    "generator": html(
+        "<body></body>", '<meta name="generator" content="Wix.com Website Builder"/>'
+    ),
+    "generator, content first": html(
+        "<body></body>", "<meta content='Wix.com Website Builder' id=g name=generator>"
+    ),
+}
+WIX_API = f"{STORE}{WIX_API_PATH}"
+
+
+def wix_store(home=None, tokens=None):
+    """A Wix store with two catalog products; ``home=None`` leaves the homepage a 404."""
+    routes = {
+        WIX_TOKENS: wix_tokens() if tokens is None else tokens,
+        ("POST", WIX_API): WixCatalog({0: wix_catalog_page(2)}),
+    }
+    if home is not None:
+        routes[HOME] = home
+    return routes
+
+
+@pytest.mark.parametrize("marker", list(WIX_HOMES))
+def test_wix_markers(marker):
+    detected, pinned = both(lambda: wix_store(WIX_HOMES[marker]), "wix")
+    assert_parity(detected, pinned, "wix")
+    a = store_of(detected)
+    assert a.status == "ok"
+    assert {i["source"] for i in detected[0]} == {"catalog_api"}
+    # Markers settle it: the adapter's own token request is the only one
+    assert detected[2].count(WIX_TOKENS) == 1
+    assert detected[2].count(STORE_API_PROBE) == 0
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        WOO_HOME[1],
+        *(h[1] for h in MAGENTO_HOMES.values()),
+        SQUARESPACE_HOME[1],
+        SHOPIFY_THEME,
+        bc_homepage(TOKEN)[1],
+        # Any site can embed a Wix-hosted image, or name Wix elsewhere
+        '<img src="https://static.wixstatic.com/media/a~mv2.jpg">',
+        '<meta name="description" content="Wix.com Website Builder alternatives">',
+        '<meta name="generator" content="WordPress 6.4">',
+    ],
+)
+def test_wix_markers_stay_off_other_pages(page):
+    assert "wix" not in _detect.markers(page)
+
+
+def test_wix_marker_alongside_another_is_settled_by_the_wix_probe():
+    home = html("<body></body>", WIX_ASSETS + SQUARESPACE_HOME[1])
+    detected, pinned = both(lambda: wix_store(home), "wix")
+    assert_parity(detected, pinned, "wix")
+    assert detected[2].count(WIX_TOKENS) == 2
+
+
+def test_markerless_homepage_gets_no_wix_probe():
+    _, result, fetcher = auto({HOME: html("<body></body>"), WIX_TOKENS: wix_tokens()})
+    [s] = result.stores
+    assert (s.platform, s.detection) == ("generic", "not_detected")
+    assert fetcher.count(STORE_API_PROBE) == fetcher.count(STORE_CONFIG) == 1
+    assert fetcher.count(WIX_TOKENS) == 0
+
+
+@pytest.mark.parametrize(
+    "home",
+    [
+        (403, ""),
+        (403, "<title>Just a moment...</title>", {"cf-mitigated": "challenge"}),
+        FetchConnectionError("reset"),
+    ],
+    ids=["403", "challenge", "request failed"],
+)
+def test_refused_or_failed_homepage_is_probed_for_wix(home):
+    detected, pinned = both(lambda: wix_store(home), "wix", retries=0)
+    assert_parity(detected, pinned, "wix", identity=False)
+    a = store_of(detected)
+    assert a.status == "ok"
+    assert {i["source"] for i in detected[0]} == {"catalog_api"}
+    fetcher = detected[2]
+    # Detection's probe, then the adapter's own token request
+    assert fetcher.count(WIX_TOKENS) == 2
+    order = requested(fetcher)
+    assert order.index(STORE_API_PROBE) < order.index(STORE_CONFIG) < order.index(WIX_TOKENS)
+
+
+@pytest.mark.parametrize(
+    ("tokens", "outcome"),
+    [
+        ({"apps": {}}, "confirmed nothing"),
+        ((200, "<html></html>"), "confirmed nothing"),
+        ((503, ""), "answered 503"),
+    ],
+    ids=["no metaSiteId", "not JSON", "503"],
+)
+def test_unconfirmed_wix_probe_is_noted(tokens, outcome):
+    routes = {HOME: (403, ""), STORE_API_PROBE: (403, ""), STORE_CONFIG: (403, "")}
+    _, result, _ = auto({**routes, WIX_TOKENS: tokens}, retries=0)
+    [s] = result.stores
+    assert (s.status, s.detection) == ("forbidden", "failed")
+    assert s.detection_note == (
+        "the homepage was refused (403); the WooCommerce and Magento probes were refused "
+        f"(403); the Wix probe {outcome}"
+    )
+
+
+def test_wix_probe_confirms_a_site_without_the_stores_app():
+    # Detection names the platform; the adapter then says there is no store to read
+    _, result, fetcher = auto(wix_store((403, ""), tokens=wix_tokens(stores=False)))
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status) == ("wix", "detected", "error")
+    assert "no Wix Stores app" in s.errors[0]
+    assert posts_to(fetcher, WIX_API) == 0
+
+
+def posts_to(fetcher, url):
+    return sum(1 for r in fetcher.requests if r.method == "POST" and r.url == url)
+
+
+@pytest.mark.parametrize(
+    ("names", "joined"),
+    [
+        (["WooCommerce"], "WooCommerce"),
+        (["WooCommerce", "Magento"], "WooCommerce and Magento"),
+        (["WooCommerce", "Magento", "Wix"], "WooCommerce, Magento and Wix"),
+    ],
+)
+def test_probe_names_join(names, joined):
+    assert _detect._join(names) == joined
 
 
 def test_weak_shopify_marker_loses_to_another_platform():
@@ -944,13 +1086,14 @@ def test_challenged_homepage_with_refused_probes_says_so():
         HOME: (403, "<title>Just a moment...</title>", {"cf-mitigated": "challenge"}),
         STORE_API_PROBE: (403, ""),
         STORE_CONFIG: (403, ""),
+        WIX_TOKENS: (403, ""),
     }
     _, result, _ = auto(routes, retries=0)
     [s] = result.stores
     assert (s.status, s.detection) == ("forbidden", "failed")
     assert s.detection_note == (
         "the homepage answered a bot challenge (403); "
-        "the WooCommerce and Magento probes were refused (403)"
+        "the WooCommerce, Magento and Wix probes were refused (403)"
     )
     # Only the homepage was challenged, so naming the platform is the way past it
     assert (s.challenge, s.challenged_homepage_only) == ("unknown", True)

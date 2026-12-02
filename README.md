@@ -8,14 +8,14 @@
 
 # Shopify Spy
 
-**Product and collection scraper for Shopify, WooCommerce, Magento, BigCommerce, Squarespace and other stores, built for scripts and AI coding agents.**
+**Product and collection scraper for Shopify, WooCommerce, Magento, BigCommerce, Squarespace, Wix and other stores, built for scripts and AI coding agents.**
 
 [![CI](https://github.com/ndgigliotti/shopify-spy/actions/workflows/ci.yml/badge.svg)](https://github.com/ndgigliotti/shopify-spy/actions/workflows/ci.yml)
 [![PyPI version](https://badge.fury.io/py/shopify-spy.svg)](https://badge.fury.io/py/shopify-spy)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Shopify Spy is a command-line tool and Python library for scraping product and collection data from ecommerce stores. It supports Shopify, WooCommerce, Magento, BigCommerce, Squarespace and other stores out of the box, using the first four platforms' public JSON and GraphQL endpoints and, for Squarespace and any other store, the schema.org Product data (JSON-LD or microdata) on the product pages their sitemaps list or their links lead to, so it needs no API keys or store access. It's designed to be driven by AI agents as much as by people: coding agents such as Claude Code, Codex and GitHub Copilot, and personal agents such as Hermes and OpenClaw, or any agent that can run a shell command or a Python script.
+Shopify Spy is a command-line tool and Python library for scraping product and collection data from ecommerce stores. It supports Shopify, WooCommerce, Magento, BigCommerce, Squarespace, Wix and other stores out of the box, using the public JSON and GraphQL endpoints of Shopify, WooCommerce, Magento, BigCommerce and Wix and, for Squarespace and any other store, the schema.org Product data (JSON-LD or microdata) on the product pages their sitemaps list or their links lead to, so it needs no API keys or store access. It's designed to be driven by AI agents as much as by people: coding agents such as Claude Code, Codex and GitHub Copilot, and personal agents such as Hermes and OpenClaw, or any agent that can run a shell command or a Python script.
 
 ## Installation
 
@@ -55,10 +55,13 @@ spy scrape --platform bigcommerce https://www.example.com
 # Scrape a Squarespace store, from its product pages (one request per product)
 spy scrape --platform squarespace https://www.example.com --limit 100
 
+# Scrape a Wix store, through the catalog API its own store pages use
+spy scrape --platform wix https://www.example.com
+
 # Any other store, from its product pages' schema.org data (one request per product)
 spy scrape --platform generic https://www.example.com --limit 100
 
-# Several stores of any platforms, with collections (Shopify only) and images
+# Several stores of any platforms, with collections (Shopify collections, Wix category names) and images
 spy scrape https://store1.com https://store2.com --collections --images
 
 # Sample 10 items
@@ -123,6 +126,7 @@ By default (`--platform auto`) each store's platform is detected before it is sc
 | Magento | storefront GraphQL `products` query at `/graphql` | No authentication required; default store view |
 | BigCommerce | Storefront GraphQL `site.products` at `/graphql`, with the public API token from the homepage | Stencil storefronts whose theme exposes the token, and headless ones whose page names its `mybigcommerce.com` endpoint; default currency |
 | Squarespace | product pages from the sitemap, schema.org `Product` JSON-LD or microdata; with `--ignore-robots`, collection pages' `?format=json` | Squarespace's robots.txt disallows `?format=json`, so product pages are read by default, one request per product |
+| Wix | Wix Stores storefront GraphQL `catalog.products`, with the site's visitor token from `/_api/v1/access-tokens`; product pages from `/store-products-sitemap.xml` as a fallback | Undocumented API; default language and currency; category names with `--collections` |
 | Generic | product pages from the sitemaps and same-site links, schema.org `Product` JSON-LD or microdata | Best-effort fallback; one request per page |
 
 [Platforms](https://github.com/ndgigliotti/shopify-spy/blob/v0.7.0/docs/platforms.md) compares what each one returns and where it stops.

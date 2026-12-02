@@ -418,8 +418,9 @@ def write_items(
     ``schema="native"`` writes each item as scraped; ``schema="unified"`` writes one
     row per product variant (WooCommerce: per variation; Magento: per configurable
     variant; BigCommerce: per variant; generic: per ``hasVariant`` entry or per
-    offer; collections and products without variants: one row), every value a
-    scalar, with the same columns on every platform and a ``platform`` column.
+    offer; Wix: per ``productItems`` entry; collections and products without
+    variants: one row), every value a scalar, with the same columns on every
+    platform and a ``platform`` column.
     JSONL, JSON and XML default to native; CSV and XLSX are always unified
     (``schema="native"`` raises ValueError). ``fields`` picks a unified row's
     columns. Dicts that aren't scraped items, such as ``summarize().asdict()``, get
@@ -465,7 +466,8 @@ def write_status(
     ``output_error`` says why the data file couldn't be written (None when it was), and
     ``items_written`` how many items the data file holds; it falls short of
     ``items_scraped`` when a write failed. ``products_from`` names the host a store's
-    products came from when its own /products.json was a 404 (None otherwise), and
+    products came from when its own /products.json was a 404, or "product pages"
+    when a Wix store's catalog API gave none (None otherwise), and
     ``identity_changes`` how often the store switched browser profile after a refusal.
     ``hint`` is ``StoreResult.hint`` (None when there is none). ``platform`` is the
     adapter that ran (``"auto"`` when detection reached no verdict) and ``detection``
