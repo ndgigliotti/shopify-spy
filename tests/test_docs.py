@@ -99,6 +99,8 @@ def test_scrape_doc_names_every_platform():
     assert "SquarespaceProductItem" in doc
     assert doc.count('"prestashop"') >= 2
     assert "PrestaShopProductItem" in doc
+    assert doc.count('"wix"') >= 2
+    assert "WixProductItem" in doc
     assert '"woocommerce" or "magento"' not in doc
 
 

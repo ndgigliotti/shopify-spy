@@ -4,6 +4,7 @@ platform, each served by its own e2e suite's handler plus a homepage with its ma
 Run with: uv run pytest -m e2e
 """
 
+import copy
 import csv
 import http.server
 import json
@@ -21,6 +22,7 @@ from tests import test_e2e_generic as generic
 from tests import test_e2e_magento as magento
 from tests import test_e2e_prestashop as prestashop
 from tests import test_e2e_squarespace as squarespace
+from tests import test_e2e_wix as wix
 from tests.test_e2e_diagnosis import NO_THROTTLE_FLOORS, _free_port
 
 pytestmark = pytest.mark.e2e
@@ -105,6 +107,10 @@ STORES = {
     ),
     # Its homepage already carries the var prestashop marker
     "prestashop": (prestashop._Handler, {"scenario": "store", "hits": []}),
+    # Its homepage already loads Wix's static.parastorage.com assets
+    "wix": (wix._Handler, {"scenario": "ok", "state": wix.new_state()}),
+    # A refused homepage and a 404 /products.json: the token probe confirms Wix
+    "wix_probed": (wix._Handler, {"scenario": "homepage_403", "state": wix.new_state()}),
     # No markers on its 404 homepage and no confirming probe: read as generic
     "unmarked": (generic._Handler, {"scenario": "sitemap_xml", "hits": []}),
 }
@@ -116,6 +122,8 @@ EXPECTED = {
     "bigcommerce": ("ok", "bigcommerce", "detected", len(bigcommerce.CATALOG)),
     "squarespace": ("ok", "squarespace", "detected", len(squarespace.SLUGS)),
     "prestashop": ("ok", "prestashop", "detected", len(prestashop.PRODUCT_IDS)),
+    "wix": ("ok", "wix", "detected", len(wix.CATALOG)),
+    "wix_probed": ("ok", "wix", "detected", len(wix.CATALOG)),
     "unmarked": ("ok", "generic", "not_detected", 2),
 }
 
@@ -127,7 +135,7 @@ def stores():
     urls = {}
     for name, (base, attrs) in STORES.items():
         # Fresh copies, so each test's servers count their own requests
-        attrs = {k: v.copy() if isinstance(v, (dict, list)) else v for k, v in attrs.items()}
+        attrs = copy.deepcopy(attrs)
         handler = type(f"A_{name}", (base,), attrs)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
         server.daemon_threads = True
@@ -204,6 +212,12 @@ def test_auto_reads_each_store_with_its_platform(tmp_path, stores):
         assert not [h for h in handlers[name].hits if h.startswith(("/wp-json/", "/graphql"))]
     # The adapter reuses detection's homepage
     assert handlers["prestashop"].hits.count("/") == 1
+    assert handlers["wix"].state["tokens"] == 1
+    # The probe's token request, then the adapter's own
+    assert handlers["wix_probed"].state["tokens"] == 2
+    assert {
+        (i["platform"], i["source"]) for i in items if "wix" in _store_of(i["store"], stores)
+    } == {("wix", "catalog_api")}
 
 
 def test_auto_csv_writes_unified_rows(tmp_path, stores):

@@ -344,8 +344,8 @@ def test_cli_init_lists_platforms(tmp_path):
     config_file = tmp_path / "test-config.yaml"
     runner.invoke(app, ["init", str(config_file)])
     platforms = (
-        "# Platform: auto, shopify, woocommerce, magento, bigcommerce, generic,\n"
-        "                  # squarespace, prestashop\n"
+        "# auto, shopify, woocommerce, magento, bigcommerce, generic,\n"
+        "                  # squarespace, prestashop, wix\n"
     )
     assert platforms in config_file.read_text()
 
@@ -372,6 +372,16 @@ def test_cli_scrape_warns_shopify_only_flags_prestashop(flag, warning):
 def test_cli_scrape_warns_shopify_only_flags_bigcommerce(flag, warning):
     result = runner.invoke(app, ["scrape", "--platform", "bigcommerce", flag])
     assert warning in strip_ansi(result.stderr)
+
+
+def test_cli_scrape_no_warn_wix_collections():
+    result = runner.invoke(app, ["scrape", "--platform", "wix", "--collections"])
+    assert "--collections has no effect" not in strip_ansi(result.stderr)
+
+
+def test_cli_scrape_warns_no_products_wix():
+    result = runner.invoke(app, ["scrape", "--platform", "wix", "--no-products"])
+    assert "--no-products has no effect with Wix (Wix always" in strip_ansi(result.stderr)
 
 
 def test_cli_scrape_no_warn_shopify_collections():
@@ -1834,6 +1844,18 @@ def test_summary_hints_skip_products_from_hint_of_errored_store_with_items():
     assert not any("products came from" in h for h in summary_hints([store], Config()))
 
 
+def test_summary_hints_keep_challenge_hint_of_errored_wix_store_with_items():
+    store = dataclasses.replace(
+        _failed_store("store.com", StoreStatus.error),
+        platform="wix",
+        items=50,
+        products_from="product pages",
+        challenge="managed",
+    )
+    assert store.hint is not None
+    assert summary_hints([store], Config()) == [f"store.com: {store.hint}"]
+
+
 STOP_NOTE = "stopped after 100 pages without a new product; 40 listed pages unread"
 
 
@@ -2007,6 +2029,14 @@ def test_auto_banner_shows_products_and_collections(cli):
     assert "Platform: auto" in run.stdout
     assert "Products: True" in run.stdout
     assert "Collections: False" in run.stdout
+
+
+def test_wix_banner_shows_collections_but_not_products(cli):
+    run = cli(shop("store.com", 1), "--platform", "wix", "--collections", "store.com")
+
+    assert "Platform: wix" in run.stdout
+    assert "Collections: True" in run.stdout
+    assert "Products:" not in run.stdout
 
 
 def test_summary_hints_keep_status_hint_for_not_detected_store():

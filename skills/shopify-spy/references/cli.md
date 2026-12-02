@@ -34,6 +34,9 @@ spy scrape --images https://www.example.com
 # Shopify collections as well as products
 spy scrape --platform shopify --collections https://www.example.com
 
+# A Wix store, with each product's category names
+spy scrape --platform wix --collections https://www.example.com
+
 # A store whose platform you know: skip detection
 spy scrape --platform woocommerce https://www.example.com
 

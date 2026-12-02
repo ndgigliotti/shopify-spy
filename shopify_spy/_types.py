@@ -125,7 +125,7 @@ GenericProductItem = TypedDict(
         "brand": Any,
         "hasVariant": list[dict[str, Any]],
         "store": str,
-        "platform": Literal["generic", "squarespace", "prestashop"],
+        "platform": Literal["generic", "squarespace", "prestashop", "wix"],
         "html_url": str,
         "image_urls": list[str],
         "scraped_images": list[ScrapedImage],
@@ -142,8 +142,9 @@ enabled). schema.org has none of those four properties, so they can't collide.
 
 The ``squarespace`` platform gives this shape too when it reads product pages (with
 robots.txt obeyed, or when no ``?format=json`` collection gave a product), with
-``platform="squarespace"`` and ``source="product_page"``; ``generic`` items have no
-``source``. The ``prestashop`` platform gives it when no category listing gave a
+``platform="squarespace"`` and ``source="product_page"``, and so does the ``wix``
+platform when its catalog API fails, with ``platform="wix"``; ``generic`` items have
+no ``source``. The ``prestashop`` platform gives it when no category listing gave a
 product, or the sitemap uses custom routes, with ``platform="prestashop"`` and
 ``source="product_page"``.
 
@@ -237,3 +238,56 @@ class PrestaShopProductItem(TypedDict, total=False):
     scraped_images: list[ScrapedImage]
     currency: str | None
     source: Literal["category_listing"]
+
+
+class WixProductItem(TypedDict, total=False):
+    """A Wix Stores product from the storefront GraphQL ``catalog.products`` query:
+    the product as returned (only the queried fields), plus ``store``, ``platform``,
+    ``html_url``, ``image_urls`` and ``source`` (and ``categories`` with collections,
+    ``scraped_images`` with images enabled). The API is undocumented.
+
+    Prices are numbers in the site's default ``currency``: ``discountedPrice`` is the
+    selling price when below ``price``, and ``comparePrice`` is 0 when unset.
+    ``options`` lists each option's ``selections`` (``id``, ``value``), and each
+    ``productItems`` entry (a variant; none on a product without options) names its
+    selection ids in ``optionsSelections``, with its own ``sku``, ``price``,
+    ``comparePrice`` and ``inventory``. ``inventory`` is ``{"status", "quantity"}``;
+    ``"in_stock"`` holds whatever the quantity, often 0 when stock isn't tracked.
+    ``media`` entries' ``url`` is a file name on ``static.wixstatic.com/media/``.
+    ``creationDate`` and ``lastUpdated`` are epoch milliseconds (``lastUpdated`` 0
+    when unset).
+
+    ``html_url`` is ``pageUrl`` resolved against the store, else
+    ``/product-page/<urlPart>``. ``image_urls`` lists the photo ``media`` URLs.
+    ``categories`` lists the names of the product's ``categoryIds``. Product pages
+    give ``GenericProductItem`` instead, with ``source="product_page"``."""
+
+    id: str
+    name: str
+    description: str
+    urlPart: str
+    pageUrl: str | None
+    sku: str
+    brand: str | None
+    productType: str
+    ribbon: str
+    price: float
+    comparePrice: float
+    discountedPrice: float
+    currency: str
+    isInStock: bool
+    isVisible: bool
+    inventory: dict[str, Any]
+    media: list[dict[str, Any]]
+    options: list[dict[str, Any]]
+    productItems: list[dict[str, Any]]
+    categoryIds: list[str]
+    creationDate: int
+    lastUpdated: int
+    store: str
+    platform: Literal["wix"]
+    html_url: str | None
+    image_urls: list[str]
+    categories: list[str]
+    scraped_images: list[ScrapedImage]
+    source: Literal["catalog_api"]

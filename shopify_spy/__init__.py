@@ -1,5 +1,5 @@
 """Scrape product and collection data from Shopify, WooCommerce, Magento, BigCommerce,
-Squarespace and other stores.
+Squarespace, Wix and other stores.
 
 Scripts::
 
@@ -37,6 +37,7 @@ from shopify_spy._types import (
     ShopifyCollectionItem,
     ShopifyProductItem,
     SquarespaceProductItem,
+    WixProductItem,
     WooCommerceProductItem,
 )
 from shopify_spy._utils import read_url_file
@@ -62,6 +63,7 @@ __all__ = [
     "SquarespaceProductItem",
     "StoreResult",
     "StoreStatus",
+    "WixProductItem",
     "WooCommerceProductItem",
     "read_url_file",
     "scrape",

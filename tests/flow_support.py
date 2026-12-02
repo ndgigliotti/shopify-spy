@@ -8,7 +8,7 @@ from typing import Any
 from xml.sax.saxutils import escape
 
 import shopify_spy as spy
-from shopify_spy import _bigcommerce
+from shopify_spy import _bigcommerce, _wix
 from shopify_spy._fetch import FakeFetcher
 from shopify_spy._magento import get_api_url
 
@@ -109,3 +109,31 @@ def scrape(
 
 def requested(fetcher: FakeFetcher) -> list[str]:
     return [r.url for r in fetcher.requests if not r.url.endswith("/robots.txt")]
+
+
+def wix_tokens(instance: str = "test-instance-1", *, stores: bool = True) -> dict[str, Any]:
+    """A ``/_api/v1/access-tokens`` answer, with the Wix Stores app unless ``stores``
+    is False."""
+    apps: dict[str, Any] = {"test-other-app": {"instance": "test-other-instance"}}
+    if stores:
+        apps[_wix.STORES_APP_ID] = {"instance": instance}
+    return {"apps": apps, "metaSiteId": "test-site"}
+
+
+def wix_product(i: int, **extra: Any) -> dict[str, Any]:
+    return {
+        "id": f"product-{i}",
+        "name": f"Product {i}",
+        "urlPart": f"product-{i}",
+        "pageUrl": None,
+        "sku": f"SKU{i}",
+        "price": 10.0,
+        "currency": "USD",
+        "media": [{"url": f"image-{i}.jpg", "mediaType": "PHOTO"}],
+        **extra,
+    }
+
+
+def wix_page(items: list[dict[str, Any]], total: int) -> dict[str, Any]:
+    """A ``catalog.products`` answer."""
+    return {"data": {"catalog": {"products": {"totalCount": total, "list": items}}}}

@@ -437,7 +437,8 @@ class StoreContext:
     # Why the adapter stopped short or what it dropped, for the store's hint
     stop_note: str | None = None
     # Where products came from when not the platform's usual source: the host bulk
-    # products came from (Shopify), or "product pages" (PrestaShop)
+    # products came from (Shopify), or "product pages" (PrestaShop, Wix); set once a
+    # product came from there
     products_from: str | None = None
     # robots.txt disallowed the platform's query URL but not its path (Magento's GraphQL)
     query_disallowed: bool = False

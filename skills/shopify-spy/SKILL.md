@@ -3,8 +3,8 @@ name: shopify-spy
 description: >-
   Scrape product, price, variant, stock, image and collection data from online
   stores with the shopify-spy CLI or Python library: Shopify, WooCommerce,
-  Magento, BigCommerce, Squarespace, PrestaShop, and any other store whose
-  product pages carry schema.org Product data (Wix, custom sites). Use it for
+  Magento, BigCommerce, Squarespace, PrestaShop, Wix, and any other store whose
+  product pages carry schema.org Product data (custom sites). Use it for
   catalog dumps, price lists and price comparison, competitor or assortment
   monitoring, product feeds, downloading product images, or turning a store's
   catalog into JSONL, CSV, Excel or a pandas table. It reads public JSON and
@@ -18,8 +18,8 @@ metadata:
 # shopify-spy
 
 shopify-spy reads a store's catalog from its public endpoints (Shopify's
-`/products.json`, the WooCommerce Store API, Magento's and BigCommerce's
-storefront GraphQL, product-page schema.org data) and yields one item per
+`/products.json`, the WooCommerce Store API, Magento's, BigCommerce's and
+Wix's storefront GraphQL, product-page schema.org data) and yields one item per
 product. It ships two interfaces: the `spy` CLI and the `shopify_spy` Python
 library. Nothing needs installing first:
 
@@ -60,14 +60,17 @@ look. Don't parse the CLI's terminal output; read its status file instead.
 Leave `--platform` out (`auto`, the default; `platform="auto"` in the library)
 and each store's platform is detected before it is scraped, so one run can mix
 platforms. Naming one skips detection: `shopify`, `woocommerce`, `magento`,
-`bigcommerce`, `squarespace`, `prestashop` or `generic`. Name it when you know
-it, or when a store's hint or `detection: failed` says to.
+`bigcommerce`, `squarespace`, `prestashop`, `wix` or `generic`. Name it when you
+know it, or when a store's hint or `detection: failed` says to.
 
 - `shopify`, `woocommerce`, `magento` and `bigcommerce` read the platform's own
   API: many products per request, with variants and stock.
 - `prestashop` pages each category's listing as JSON, many products per
   request but without stock, and falls back to product pages when no listing
   answers JSON. A product is emitted once, with its default `category_name`.
+- `wix` reads the Wix Stores catalog API, 100 products a request. When that
+  API fails or refuses, it reads the product pages the store's sitemap lists,
+  one request per product, and `products_from` says `product pages`.
 - `generic` (any other store) and `squarespace` read product pages, one
   request per product, so a big catalog takes hours. Sample with `--limit N`
   (`max_items_per_store=N`) unless the user wants everything. `generic` reads
@@ -75,7 +78,8 @@ it, or when a store's hint or `detection: failed` says to.
   nothing; it stops after 100 pages without a new product and ends `partial`,
   with `stop_note` saying what it left unread.
 - A store with no platform detected is read as `generic`.
-- `--collections` and `--no-products` apply to Shopify stores only.
+- `--no-products` applies to Shopify stores only. `--collections` reads
+  Shopify collections, or adds each Wix product's category names.
 
 ## Politeness
 

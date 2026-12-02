@@ -7,7 +7,9 @@ prices in ``prices``; a generic item is the page's schema.org node, with prices 
 ``offers``; Squarespace is a ``?format=json`` record, with prices in
 ``structuredContent.variants``, or on ``structuredContent`` for a product without
 variants, or a schema.org node; PrestaShop is a category listing entry, with its
-price in ``price_amount``, or a schema.org node); this reads any of them.
+price in ``price_amount``, or a schema.org node; Wix is a catalog API product, with
+prices on it and on its ``productItems``, or a schema.org node); this reads any of
+them.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, TypeGuard
 
 from shopify_spy import _jsonld as jsonld
 from shopify_spy._bigcommerce import image_list
@@ -27,6 +29,7 @@ from shopify_spy._magento import _dig, gallery_urls
 from shopify_spy._prestashop import image_urls as prestashop_images
 from shopify_spy._squarespace import image_urls as squarespace_images
 from shopify_spy._utils import dicts
+from shopify_spy._wix import image_urls as wix_images
 
 logger = logging.getLogger("shopify_spy")
 
@@ -34,8 +37,8 @@ logger = logging.getLogger("shopify_spy")
 @dataclass(frozen=True)
 class ItemSummary:
     kind: str  # "product" or "collection"
-    # "shopify", "woocommerce", "magento", "bigcommerce", "generic", "squarespace" or
-    # "prestashop"
+    # "shopify", "woocommerce", "magento", "bigcommerce", "generic", "squarespace",
+    # "prestashop" or "wix"
     platform: str
     id: Any
     title: str | None
@@ -119,9 +122,11 @@ def is_bigcommerce(item: dict[str, Any]) -> bool:
 
 def is_generic(item: dict[str, Any]) -> bool:
     """Whether ``item`` is a scraped schema.org product, from the ``generic`` platform or
-    a Squarespace or PrestaShop product page (``summarize().asdict()`` has a
-    ``platform`` but no ``@type``)."""
-    return item.get("platform") in ("generic", "squarespace", "prestashop") and "@type" in item
+    a Squarespace, PrestaShop or Wix product page (``summarize().asdict()``
+    has a ``platform`` but no ``@type``)."""
+    return (
+        item.get("platform") in ("generic", "squarespace", "prestashop", "wix") and "@type" in item
+    )
 
 
 def is_prestashop(item: dict[str, Any]) -> bool:
@@ -137,9 +142,15 @@ def is_squarespace(item: dict[str, Any]) -> bool:
     return item.get("platform") == "squarespace" and isinstance(item.get("structuredContent"), dict)
 
 
+def is_wix(item: dict[str, Any]) -> bool:
+    """Whether ``item`` is a scraped Wix catalog product (``summarize().asdict()`` has a
+    ``platform`` but neither ``productItems`` nor ``urlPart``)."""
+    return item.get("platform") == "wix" and ("productItems" in item or "urlPart" in item)
+
+
 def summarize(item: dict[str, Any]) -> ItemSummary:
     """Summarize a Shopify, WooCommerce, Magento, BigCommerce, generic, Squarespace or
-    PrestaShop item from ``scrape()``."""
+    PrestaShop or Wix item from ``scrape()``."""
     if isinstance(item.get("product"), dict) or isinstance(item.get("collection"), dict):
         return _shopify(item)
     if is_magento(item):
@@ -150,6 +161,8 @@ def summarize(item: dict[str, Any]) -> ItemSummary:
         return _squarespace(item)
     if is_prestashop(item):
         return _prestashop(item)
+    if is_wix(item):
+        return _wix(item)
     if is_generic(item):
         return _generic(item)
     return _woocommerce(item)
@@ -371,6 +384,54 @@ def _prestashop(item: dict[str, Any]) -> ItemSummary:
         title=title if isinstance(title, str) else None,
         min_price=price,
         max_price=price,
+        currency=currency if isinstance(currency, str) else None,
+        html_url=item.get("html_url"),
+        store=item.get("store"),
+        image_urls=[u for u in urls if isinstance(u, str)],
+    )
+
+
+def wix_price(data: dict[str, Any]) -> tuple[Decimal | None, Decimal | None]:
+    """A Wix product's or ``productItems`` entry's selling price (``discountedPrice``
+    when below ``price``) and its compare-at price, or Nones.
+
+    The compare-at price is the higher of ``comparePrice`` and, while discounted, the
+    regular ``price``, when above the selling price.
+    """
+    price = _decimal(data.get("price"))
+    discounted = _decimal(data.get("discountedPrice"))
+    compares = [_decimal(data.get("comparePrice"))]
+    if _finite(discounted) and (not _finite(price) or discounted < price):
+        compares.append(price)
+        price = discounted
+    above = [c for c in compares if _finite(price) and _finite(c) and c > price]
+    return price, max(above, default=None)
+
+
+def _finite(value: Decimal | None) -> TypeGuard[Decimal]:
+    return value is not None and value.is_finite()
+
+
+def wix_price_range(item: dict[str, Any]) -> tuple[Decimal | None, Decimal | None]:
+    """The lowest and highest selling price across a Wix product's ``productItems``,
+    else the product's own, or Nones."""
+    prices = [p for e in dicts(item.get("productItems")) if _finite(p := wix_price(e)[0])]
+    if not prices and _finite(own := wix_price(item)[0]):
+        prices = [own]
+    return (min(prices), max(prices)) if prices else (None, None)
+
+
+def _wix(item: dict[str, Any]) -> ItemSummary:
+    low, high = wix_price_range(item)
+    name, currency = item.get("name"), item.get("currency")
+    urls = item.get("image_urls") or wix_images(item)
+    return ItemSummary(
+        kind="product",
+        platform="wix",
+        id=item.get("id"),
+        title=name if isinstance(name, str) else None,
+        min_price=low,
+        max_price=high,
         currency=currency if isinstance(currency, str) else None,
         html_url=item.get("html_url"),
         store=item.get("store"),

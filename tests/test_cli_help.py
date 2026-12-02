@@ -62,7 +62,7 @@ def test_piped_scrape_help_content():
     out = _piped("scrape", "--help").stdout
     assert "shopify-spy[excel]" in out
     assert f"default: {Config().network.concurrent_requests}" in out
-    assert out.count("Shopify only") == 2
+    assert out.count("Shopify only") == 1
     for text in (
         "spy scrape --peek",
         "spy scrape --limit 10",
@@ -80,7 +80,7 @@ def test_piped_scrape_help_content():
         "{session} in a line gets a per-store id",
         "squarespace reads a Squarespace store's product pages",
         "prestashop pages a PrestaShop store's category listings as JSON",
-        "generic is for any other store (Wix, custom sites)",
+        "generic is for any other store (Shopware, custom sites)",
         "one request per product, so it's slow",
         "gets a hint naming that platform",
         "in the end-of-run summary and the status file",

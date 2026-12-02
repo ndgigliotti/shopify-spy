@@ -269,7 +269,10 @@ def test_partial_not_detected_store_with_items_gets_its_stop_note_alone():
             {"query_disallowed": True, "status": StoreStatus.robots_blocked},
             "the store's robots.txt disallows URLs with query strings",
         ),
-        ({"products_from": "acme.myshopify.com"}, "products came from acme.myshopify.com"),
+        (
+            {"products_from": "acme.myshopify.com", "platform": "shopify"},
+            "products came from acme.myshopify.com",
+        ),
         (
             {"detection": "failed", "status": StoreStatus.forbidden},
             "platform detection reached no verdict",

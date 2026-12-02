@@ -132,6 +132,26 @@ The shape depends on `.source`.
 jq 'select(.platform == "prestashop") | {source, name, price_amount, currency, html_url}'
 ```
 
+## Wix
+
+The shape depends on `.source`.
+
+- `catalog_api` (the default): the product from the Wix Stores catalog API.
+  `.id`, `.name`, `.urlPart`, `.pageUrl`, `.sku`, `.brand`, `.description`
+  (HTML), `.isInStock`, `.media`, `.options`, `.categoryIds`, and with
+  `--collections` `.categories` (names). `.price`, `.discountedPrice` (the
+  selling price when below `.price`) and `.comparePrice` (0 when unset) are
+  numbers in `.currency`, the site's default currency.
+- `.productItems[]`: each variant's `.sku`, `.price`, `.inventory.status`
+  (`in_stock`, `out_of_stock`) and `.optionsSelections` (ids into the
+  product's `.options[].selections`).
+- `product_page` (when the catalog API failed or listed nothing): the same
+  schema.org node as a Generic item, with `platform` `wix`.
+
+```bash
+jq 'select(.platform == "wix") | {source, name, sku, price: (.discountedPrice // .price), currency}'
+```
+
 ## Unified schema
 
 `--schema unified`, `--format csv`, `--format xlsx` or `schema="unified"` give

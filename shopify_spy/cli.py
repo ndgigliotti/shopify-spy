@@ -285,13 +285,15 @@ def scrape(
             f"(default: {_DEFAULTS.scrape.platform.value}). auto detects each store's platform "
             "before scraping it: a /products.json products list means Shopify, else the "
             "homepage's markers name the platform, else the WooCommerce Store API and Magento's "
-            "GraphQL are probed; a store with none detected is read as generic, and one whose "
+            "GraphQL are probed, and Wix's token endpoint too behind a refused or failed "
+            "homepage; a store with none detected is read as generic, and one whose "
             "homepage request fails keeps its status. shopify, woocommerce, magento and "
             "bigcommerce read the platform's own API. squarespace reads a Squarespace store's "
             "product pages, or with --ignore-robots its collections' ?format=json data. "
             "prestashop pages a PrestaShop store's category listings as JSON, falling back to "
-            "its product pages when no listing answers JSON. "
-            "generic is for any other store (Wix, custom sites): it reads schema.org product "
+            "its product pages when no listing answers JSON. wix reads the Wix Stores "
+            "catalog API, or the product pages when it fails. "
+            "generic is for any other store (Shopware, custom sites): it reads schema.org product "
             "data (JSON-LD or microdata) from each product page the sitemaps list, one request "
             "per product, so it's slow; use --limit for a sample. A store that fails because it "
             "looks like Shopify, WooCommerce or Magento gets a hint naming that platform, in the "
@@ -304,7 +306,7 @@ def scrape(
         typer.Option(
             "--products/--no-products",
             help="Scrape products. Shopify only; WooCommerce, Magento, BigCommerce, generic, "
-            "Squarespace and PrestaShop always do "
+            "Squarespace, PrestaShop and Wix always do "
             f"(default: {_on_off(_DEFAULTS.scrape.products)}).",
             rich_help_panel=SCRAPE_PANEL,
         ),
@@ -313,8 +315,8 @@ def scrape(
         bool | None,
         typer.Option(
             "--collections/--no-collections",
-            help="Scrape collections. Shopify only "
-            f"(default: {_on_off(_DEFAULTS.scrape.collections)}).",
+            help="Scrape collections: Shopify collections, or Wix category names on each "
+            f"product (default: {_on_off(_DEFAULTS.scrape.collections)}).",
             rich_help_panel=SCRAPE_PANEL,
         ),
     ] = None,
@@ -646,7 +648,8 @@ def _warn_shopify_only(config: Config, *, products: bool | None, collections: bo
     if config.scrape.platform in (Platform.shopify, Platform.auto):
         return
     name = _PLATFORM_NAMES[config.scrape.platform.value]
-    if collections is True:
+    # Wix reads --collections as category names
+    if collections is True and config.scrape.platform != Platform.wix:
         err_console.print(
             f"[yellow]Warning: --collections has no effect with {name} "
             "(collections are not supported).[/yellow]"
@@ -1130,6 +1133,7 @@ def _print_settings(stores: int, config: Config, output_dir: Path) -> None:
     console.print(f"  Platform: {config.scrape.platform.value}")
     if config.scrape.platform in (Platform.shopify, Platform.auto):
         console.print(f"  Products: {config.scrape.products}")
+    if config.scrape.platform in (Platform.shopify, Platform.auto, Platform.wix):
         console.print(f"  Collections: {config.scrape.collections}")
     console.print(f"  Images: {config.scrape.images}")
     console.print(f"  Format: {config.output.format}")
@@ -1392,14 +1396,20 @@ def _store_hints(stores: list[StoreResult]) -> list[str]:
     """``StoreResult.hint`` of each store that failed, produced nothing or has a stop
     note (a partial generic store's), with its host.
 
-    A store's products_from hint is left out once it has items, since the summary
-    already shows where they came from, even when the store then failed.
+    A Shopify store's products_from hint is left out once it has items, since the
+    summary already shows where they came from, even when the store then failed.
     """
     return [
         f"{escape(_host(s.input_url))}: {escape(s.hint)}"
         for s in stores
         if s.hint is not None
-        and (s.items == 0 or ((s.failed or s.stop_note is not None) and s.products_from is None))
+        and (
+            s.items == 0
+            or (
+                (s.failed or s.stop_note is not None)
+                and (s.products_from is None or s.platform != "shopify")
+            )
+        )
     ]
 
 
