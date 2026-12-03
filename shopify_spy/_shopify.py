@@ -113,7 +113,7 @@ class Paging(enum.Enum):
     """How paging a product list ended."""
 
     COMPLETE = enum.auto()  # reached the end of the list
-    CAPPED = enum.auto()  # a full page 100: Shopify's 25,000-item limit
+    CAPPED = enum.auto()  # a page 100 with products: Shopify's 25,000-item limit
     NOT_FOUND = enum.auto()  # the first page was a 404
     FAILED = enum.auto()  # anything else that stopped it partway
 
@@ -340,8 +340,9 @@ async def _page_products(
     """Page through a product list from its first page.
 
     A failed request, non-2xx, non-JSON or an empty first page stops paging
-    partway. An empty page after a full one is the end of the list, and a full
-    page 100 is as far as Shopify goes (page 101 answers 400).
+    partway. Only an empty page ends the list: Shopify can answer with fewer than
+    250 products before the end (issue #181). Page 100 is as far as Shopify goes
+    (page 101 answers 400).
 
     An ``overlapping`` list (a collection) shares products with lists paged before
     it, so only products not seen yet are emitted. It is paged to the end even
@@ -377,7 +378,6 @@ async def _page_products(
         data = response.json_or_none()
         products = data.get("products") if isinstance(data, dict) else None
         if products == [] and not first:
-            # The previous page was full, so the list was an exact multiple of the page size
             return done(Paging.COMPLETE)
         if not isinstance(products, list) or not products:
             logger.info("%s empty for %s", label, url)
@@ -386,7 +386,6 @@ async def _page_products(
         parsed = urllib.parse.urlsplit(response.url)
         store = parsed.netloc
         base_url = f"{parsed.scheme}://{store}/products/"
-        full_page = len(products) >= BULK_PAGE_SIZE
         products = [p for p in products if isinstance(p, dict)]
         handles = {str(p["handle"]).lower() for p in products if p.get("handle")}
         new = handles - seen.handles
@@ -420,7 +419,7 @@ async def _page_products(
                     "image_urls": image_urls(product, ctx.images),
                 }
             )
-        if not full_page or remaining == set():
+        if remaining == set():
             return done(Paging.COMPLETE)
         if pages >= MAX_PAGES:
             logger.info("%s reached Shopify's 100-page limit at %s", label, response.url)
@@ -519,8 +518,10 @@ async def _collections(
     async def worker() -> None:
         while queue and worthwhile():
             handle, count = queue.popleft()
-            # A missing count is a single page until proven otherwise
-            if cheaper_one_by_one(min(MAX_PAGES, max(1, -(-count // BULK_PAGE_SIZE)))):
+            # A missing count is a single page until proven otherwise; the empty page
+            # that ends the list is a request too
+            pages = max(1, -(-count // BULK_PAGE_SIZE)) + 1
+            if cheaper_one_by_one(min(MAX_PAGES, pages)):
                 continue
             path = f"/collections/{urllib.parse.quote(handle)}/products.json"
             recent.append(await page(path, f"Collection {handle}"))

@@ -220,7 +220,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(404)
             return self._send(200, b"User-agent: *\nCrawl-delay: 1.5\n")
         if path == "/products.json":
-            # A full page 1, so the adapter asks for page 2
+            # Products on page 1, so the adapter asks for page 2, which is empty
             page = []
             if "page=1" in urllib.parse.urlsplit(self.path).query.split("&"):
                 page = [{"id": i, "handle": f"p{i}", "title": f"P{i}"} for i in range(250)]
@@ -234,7 +234,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._send(200, SITE_OWNER_ROBOTS[self.scenario].encode())
         if path == "/products.json":
             query = urllib.parse.urlsplit(self.path).query.split("&")
-            # A full page 1, so the adapter asks for page 2
+            # Products on page 1, so the adapter asks for page 2, which is empty
             page = [{"id": i, "handle": f"p{i}", "title": f"P{i}"} for i in range(250)]
             return self._send(
                 200, json.dumps({"products": page if "page=1" in query else []}).encode()

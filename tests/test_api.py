@@ -23,7 +23,16 @@ from shopify_spy._fetch import (
     FetchTLSError,
     Seq,
 )
-from tests.flow_support import FAST, STORE, bulk_url, products, scrape, urlset, woo_url
+from tests.flow_support import (
+    FAST,
+    STORE,
+    bulk_url,
+    catalog,
+    products,
+    scrape,
+    urlset,
+    woo_url,
+)
 
 OTHER = "https://other.test"
 
@@ -34,7 +43,7 @@ def fake(routes, **kw):
 
 
 def ok_routes(store=STORE, n=2):
-    return {bulk_url(1, store): products(n)}
+    return catalog(n, store)
 
 
 def hang(seconds=30):
@@ -204,7 +213,7 @@ def test_retry_after_wait_on_a_new_profile_outlasts_bail():
         await asyncio.sleep(0.1)
         return products(1)
 
-    routes = {bulk_url(1): Seq([(429, "", {"Retry-After": "1"}), slow_products])}
+    routes = catalog(Seq([(429, "", {"Retry-After": "1"}), slow_products]))
     items, result, fetcher = scrape(routes, bail=0.3, _backoff=True, retries=1)
     [store] = result.stores
     assert store.status == spy.StoreStatus.ok
@@ -783,7 +792,7 @@ def _by_proxy(routes):
 
 def test_stores_are_spread_round_robin_and_keep_their_proxy():
     stores = [f"https://s{i}.test" for i in range(5)]
-    routes = {bulk_url(1, s): products(1) for s in stores}
+    routes = {url: page for s in stores for url, page in catalog(1, s).items()}
     fetcher = FakeFetcher(routes)
     run = spy.scrape(stores, fetcher_factory=lambda: fetcher, proxies=[LINE_0, LINE_1], **FAST)
     assert len(list(run)) == 5
@@ -808,7 +817,7 @@ def test_proxy_line_counts_blank_and_comment_lines():
 
 
 def test_a_refused_store_moves_to_the_next_proxy():
-    routes = {bulk_url(1): _by_proxy({LINE_0: (403, ""), LINE_1: products(2)})}
+    routes = catalog(_by_proxy({LINE_0: (403, ""), LINE_1: products(2)}))
     run = spy.scrape(STORE, fetcher_factory=fake(routes), proxies=[LINE_0, LINE_1], **FAST)
     assert len(list(run)) == 2
     [store] = run.result.stores
@@ -845,7 +854,9 @@ class _StallingFetcher(FakeFetcher):
 
 def test_bail_stalls_from_two_stores_bench_the_proxy(caplog):
     stores = [f"https://s{i}.test" for i in range(5)]
-    fetcher = _StallingFetcher({bulk_url(1, s): products(1) for s in stores}, stalled=LINE_0)
+    fetcher = _StallingFetcher(
+        {url: page for s in stores for url, page in catalog(1, s).items()}, stalled=LINE_0
+    )
     caplog.set_level("DEBUG", logger="shopify_spy")
     run = spy.scrape(
         stores,
@@ -870,7 +881,9 @@ def test_bail_stalls_from_two_stores_bench_the_proxy(caplog):
 
 def test_one_bailed_store_doesnt_bench_its_proxy(caplog):
     stores = [f"https://s{i}.test" for i in range(3)]
-    fetcher = _StallingFetcher({bulk_url(1, s): products(1) for s in stores}, stalled=LINE_0)
+    fetcher = _StallingFetcher(
+        {url: page for s in stores for url, page in catalog(1, s).items()}, stalled=LINE_0
+    )
     caplog.set_level("WARNING", logger="shopify_spy")
     run = spy.scrape(
         stores,
@@ -1094,7 +1107,7 @@ def test_user_agent_is_sent_unchanged_without_rotation():
 @pytest.mark.parametrize("status", [403, 429])
 def test_impersonated_refusal_retried_with_the_next_profile(status):
     fetcher = _CurlLike(
-        {f"{STORE}/robots.txt": (404, ""), bulk_url(1): Seq([(status, ""), products(2)])}
+        {f"{STORE}/robots.txt": (404, ""), **catalog(Seq([(status, ""), products(2)]))}
     )
     items, _, _ = scrape(fetcher)
     assert len(items) == 2
@@ -1113,7 +1126,7 @@ def test_impersonated_forbidden_store_switches_profile_once():
 
 def test_identity_changes_reported():
     fetcher = _CurlLike(
-        {f"{STORE}/robots.txt": (404, ""), bulk_url(1): Seq([(429, ""), products(2)])}
+        {f"{STORE}/robots.txt": (404, ""), **catalog(Seq([(429, ""), products(2)]))}
     )
     _, result, _ = scrape(fetcher)
     assert result.stores[0].identity_changes == 1
@@ -1121,7 +1134,7 @@ def test_identity_changes_reported():
 
 def test_rotate_false_keeps_one_identity():
     fetcher = _CurlLike(
-        {f"{STORE}/robots.txt": (404, ""), bulk_url(1): Seq([(403, ""), products(2)])}
+        {f"{STORE}/robots.txt": (404, ""), **catalog(Seq([(403, ""), products(2)]))}
     )
     _, result, _ = scrape(fetcher, rotate=False)
     assert result.stores[0].identity_changes == 0
@@ -1132,8 +1145,8 @@ def test_each_store_starts_with_the_first_profile():
     other_store = "https://other.test"
     fetcher = _CurlLike(
         {
-            bulk_url(1): Seq([(403, ""), products(1)]),
-            bulk_url(1, other_store): Seq([(403, ""), products(1)]),
+            **catalog(Seq([(403, ""), products(1)])),
+            **catalog(Seq([(403, ""), products(1)]), other_store),
         }
     )
     run = spy.scrape([STORE, other_store], fetcher_factory=lambda: fetcher, **FAST)
