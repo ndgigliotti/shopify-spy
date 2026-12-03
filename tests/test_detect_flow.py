@@ -246,6 +246,18 @@ def test_bigcommerce_reuses_the_detection_homepage():
     assert store_of(detected).status == "ok"
 
 
+def test_detected_catalyst_store_hint_points_to_generic():
+    # www.upliftdesk.com: detection was right, and the way on is the generic platform
+    catalyst = html("<body></body>", '<meta name="platform" content="bigcommerce.catalyst"/>')
+    _, result, _ = auto({HOME: catalyst})
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status) == ("bigcommerce", "detected", "error")
+    assert s.hint == (
+        "BigCommerce's catalog API can't be read on this store; use the generic platform, "
+        "which reads product pages"
+    )
+
+
 def test_products_json_redirected_to_the_homepage_is_reused():
     # drawnandquarterly.com's /products.json answers 302 to / (#179)
     def routes():

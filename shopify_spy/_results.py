@@ -157,6 +157,14 @@ class StoreResult:
     @property
     def hint(self) -> str | None:
         """Readable advice, e.g. "looks like WooCommerce; use the woocommerce platform"."""
+        if self.suggested_platform == "generic":
+            # Set by an adapter that found the platform right but its catalog API
+            # unreadable, such as a BigCommerce Catalyst storefront
+            name = _PLATFORM_NAMES.get(self.platform, self.platform)
+            return (
+                f"{name}'s catalog API can't be read on this store; use the generic "
+                "platform, which reads product pages"
+            )
         if self.suggested_platform is not None:
             name = _PLATFORM_NAMES.get(self.suggested_platform, self.suggested_platform)
             return f"looks like {name}; use the {self.suggested_platform} platform"

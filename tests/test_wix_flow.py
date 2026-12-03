@@ -227,6 +227,11 @@ def test_site_without_the_stores_app_is_an_error():
     assert store.status == "error"
     assert "no Wix Stores app" in store.errors[0]
     assert "generic platform" in store.errors[0]
+    assert store.suggested_platform == "generic"
+    assert store.hint == (
+        "Wix's catalog API can't be read on this store; use the generic platform, "
+        "which reads product pages"
+    )
     assert posts(fetcher) == []
 
 
