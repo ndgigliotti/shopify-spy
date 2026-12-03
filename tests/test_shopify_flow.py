@@ -107,6 +107,25 @@ def test_bulk_empty_pages_before_the_end_are_paged_past_while_the_sitemap_lists_
     assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
 
 
+def test_bulk_empty_page_compares_with_a_nested_product_sitemap():
+    # A headless storefront's index lists its products at /sitemap/products/1.xml,
+    # which isn't a locale copy, so it's listed at the empty page
+    child = f"{STORE}/sitemap/products/1.xml"
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): products(0),
+        bulk_url(3): products(10, 250),
+        bulk_url(4): products(0),
+        SITEMAP: sitemapindex(child),
+        child: product_sitemap(260),
+    }
+    items, result, fetcher = scrape(routes)
+    assert len(items) == 260
+    assert fetcher.count(child) == 1
+    assert product_documents(fetcher) == []
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
 def test_bulk_empty_run_ends_paging_and_the_sitemap_fills_the_rest():
     routes = {
         bulk_url(1): products(250),

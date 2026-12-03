@@ -156,10 +156,11 @@ class StoreSitemap:
     the same listing instead of walking the sitemap again (the session requests a
     URL only once).
 
-    Listing reads only the index's top-level child sitemaps: a store selling in
-    several markets has a copy of each under every locale (/en-ca/sitemap_products_1.xml),
-    whose entries are localized, so they never name a handle to compare. They are
-    read only if the entries are fetched.
+    Listing passes over the copies of Shopify's own child sitemaps that a store
+    selling in several markets has under every locale (/en-ca/sitemap_products_1.xml):
+    their entries are localized, so they never name a handle to compare. They are
+    read only if the entries are fetched. Other nested child sitemaps, such as a
+    headless storefront's /sitemap/products/1.xml, are listed.
     """
 
     def __init__(self, ctx: StoreContext) -> None:
@@ -171,7 +172,7 @@ class StoreSitemap:
     def _follow(self, child: str) -> bool:
         if not _follow_child(child):
             return False
-        if self._deferred is not None and urllib.parse.urlsplit(child).path.count("/") > 1:
+        if self._deferred is not None and _locale_copy(child):
             self._deferred.append(child)
             return False
         return True
@@ -761,6 +762,13 @@ def _follow_child(child: str) -> bool:
     """Skip Shopify child sitemaps that can't list products."""
     name = urllib.parse.urlsplit(child).path.rsplit("/", 1)[-1]
     return not name.startswith(SKIPPED_CHILD_SITEMAPS)
+
+
+def _locale_copy(child: str) -> bool:
+    """Whether a child sitemap is a locale's copy of one of Shopify's own
+    (/en-ca/sitemap_products_1.xml)."""
+    path = urllib.parse.urlsplit(child).path
+    return path.count("/") > 1 and path.rsplit("/", 1)[-1].startswith("sitemap_")
 
 
 def _sitemap_walk(
