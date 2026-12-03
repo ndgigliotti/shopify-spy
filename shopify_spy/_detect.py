@@ -188,12 +188,13 @@ class _Detection:
         self.answered = False  # /products.json got a response that wasn't a refusal
         # /products.json, while the homepage is requested alongside it
         self.pending: asyncio.Future[str | None] | None = None
-        self.leading = 0  # facts about /products.json, which come first
         # The homepage got an HTTP error response, whose counts name the failure (a
         # 200 challenge page's don't: alone they would make the store "empty")
         self.homepage_failed = False
         self.identity_before = ctx.session.identity
         self.proxy_before: ProxySnapshot | None = None
+        # Facts about /products.json, which come first: the homepage may answer first
+        self.products_facts: list[str] = []
         self.facts: list[str] = []
         self.inconclusive = False  # a request was refused, failed or ran out of time
         self.waiting_on: str | None = None
@@ -206,14 +207,11 @@ class _Detection:
         self.inconclusive = self.inconclusive or inconclusive
 
     def note_products(self, fact: str) -> None:
-        """Note what /products.json got ahead of the homepage, which may have answered
-        first."""
-        self.note(fact)
-        self.facts.insert(self.leading, self.facts.pop())
-        self.leading += 1
+        self.products_facts.append(fact)
+        self.inconclusive = True
 
     def summary(self) -> str | None:
-        return "; ".join(self.facts) or None
+        return "; ".join(self.products_facts + self.facts) or None
 
     def found(self, platform: str, source: str) -> str:
         self.ctx.detection = "detected"
