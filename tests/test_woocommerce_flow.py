@@ -38,8 +38,21 @@ def test_paginates_until_empty_page():
     assert result.stores[0].complete
 
 
+def test_total_pages_header_ends_paging_without_an_empty_page():
+    # Stores send X-WP-TotalPages; the page past it would cost a request (#180)
+    def last_of(n, products):
+        return (200, json.dumps(products), {"X-WP-TotalPages": str(n)})
+
+    routes = {woo_url(1): last_of(2, page(100)), woo_url(2): last_of(2, page(3, 100))}
+    items, result, fetcher = scrape_woo(routes)
+    assert len(items) == 103
+    assert fetcher.count(woo_url(3)) == 0
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
 def test_short_page_does_not_stop_pagination():
     # Unlike Shopify's bulk endpoint, only an empty page ends WooCommerce paging
+    # without X-WP-TotalPages
     routes = {woo_url(1): page(2), woo_url(2): page(1, 2), woo_url(3): []}
     items, _, fetcher = scrape_woo(routes)
     assert len(items) == 3

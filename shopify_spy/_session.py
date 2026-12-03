@@ -228,6 +228,16 @@ class SingleFlight(Generic[T]):
         future.set_result((True, value))
         return value
 
+    def put(self, key: str, value: T) -> bool:
+        """Hold ``value`` as the result for ``key``; False if it has one or is being
+        fetched, which is kept."""
+        if key in self._futures:
+            return False
+        future = asyncio.get_running_loop().create_future()
+        future.set_result((True, value))
+        self._futures[key] = future
+        return True
+
 
 class HostRegistry:
     """Per-origin state shared by all stores in a run."""
@@ -288,7 +298,7 @@ class HostRegistry:
         )
 
         async def fetch() -> RobotsRules:
-            rules = await _fetch_robots(key, session, robots_kind)
+            rules, landed = await _fetch_robots(key, session, robots_kind)
             # Once per origin; the generic adapter reads robots.txt for its sitemaps
             # even when its rules are ignored
             if self.respect_robots_txt:
@@ -299,6 +309,11 @@ class HostRegistry:
                         rules.unreachable,
                     )
                 self._note_crawl_delay(key, rules, session.robots_agents)
+            # Redirected to another origin's robots.txt (www to the apex, say): those
+            # are that origin's rules too, so its first request doesn't fetch them again
+            if landed is not None and landed != key and self._robots.put(landed, rules):
+                if self.respect_robots_txt:
+                    self._note_crawl_delay(landed, rules, session.robots_agents)
             return rules
 
         rules = await self._robots.get(key, fetch)
@@ -348,22 +363,49 @@ class HostRegistry:
         return await self._resolved.get(origin(url), lookup)
 
 
-async def _fetch_robots(key: str, session: StoreSession, kind: RequestKind) -> RobotsRules:
+async def _fetch_robots(
+    key: str, session: StoreSession, kind: RequestKind
+) -> tuple[RobotsRules, str | None]:
+    """The origin's robots.txt rules, and the origin whose /robots.txt answered them
+    (past redirects), or None without an answer from a /robots.txt."""
     try:
         response = await session.get(f"{key}/robots.txt", kind=kind)
     except (RequestFailed, FetchError) as exc:
         logger.debug("robots.txt unavailable for %s: %s", key, exc)
-        return RobotsRules(None, unreachable=str(exc))
+        return RobotsRules(None, unreachable=str(exc)), None
     if response is None:
-        return RobotsRules(None)
+        return RobotsRules(None), None
+    landed = (
+        origin(response.url) if urllib.parse.urlsplit(response.url).path == "/robots.txt" else None
+    )
     # Scrapy parses any body it gets back, even an error page (which has no rules,
     # so everything is allowed)
     rules = RobotsRules(response.text)
     # A server error or rate limit with no rules in its body means robots.txt wasn't
     # read; one that carries rules (say, a CDN's stale copy) is applied as fetched
     if (response.status >= 500 or response.status == 429) and not rules.has_groups:
-        return RobotsRules(response.text, unreachable=f"HTTP {response.status}")
-    return rules
+        return RobotsRules(response.text, unreachable=f"HTTP {response.status}"), landed
+    return rules, landed
+
+
+def _visit(url: str, visits: Counter[str]) -> str:
+    """Count a hop to ``url``; return its canonical form, or raise RequestFailed
+    when redirects keep coming back to it."""
+    key = canonicalize_url(url)
+    visits[key] += 1
+    if visits[key] > MAX_VISITS_PER_URL:
+        raise RequestFailed(url, "redirect loop")
+    return key
+
+
+def _followed_redirect(url: str, response: Response) -> str | None:
+    """The URL a response redirects to, or None if it ends the request."""
+    if response.status not in REDIRECT_STATUSES:
+        return None
+    target = _redirect_target(url, response.location)
+    if target is not None:
+        logger.debug("Redirecting (%d) to %s from %s", response.status, target, url)
+    return target
 
 
 def _redirect_target(url: str, location: str | None) -> str | None:
@@ -431,7 +473,9 @@ class StoreContext:
     images: bool = False
     items: int = 0  # items emitted so far (maintained by the runner)
     item_limit: int | None = None  # the runner stops the store at this many items
-    suggested_platform: str | None = None  # set when the store looks like another platform
+    # Set when the store looks like another platform, or "generic" when the platform
+    # is right but its catalog API can't read the store (BigCommerce Catalyst)
+    suggested_platform: str | None = None
     # Why the store has no item yet, reported if --bail stops it
     no_item_reason: str | None = None
     # Why the adapter stopped short or what it dropped, for the store's hint
@@ -548,6 +592,7 @@ class StoreSession:
         follow_redirects: bool = True,
         stats: StoreStats | None = None,
         headers: Mapping[str, str] | None = None,
+        known: Mapping[str, Response] | None = None,
     ) -> Response | None:
         """Fetch a URL; return None if it was skipped (duplicate or robots.txt).
 
@@ -557,26 +602,24 @@ class StoreSession:
         was requested. With ``stats``, the request's diagnosis counts go there
         instead of the store's (requests and profile switches stay the store's).
         ``headers`` go with every hop and override the profile's; dedupe ignores them.
+        ``known`` maps canonical URLs to responses already fetched: a hop to one of
+        them, the first included, returns that response instead of being sent.
         """
         if kind.dedupe and self._is_duplicate(url):
             return None
         visits: Counter[str] = Counter()
+        stats = self.stats if stats is None else stats
         for _ in range(MAX_REDIRECTS + 1):
-            key = canonicalize_url(url)
-            visits[key] += 1
-            if visits[key] > MAX_VISITS_PER_URL:
-                raise RequestFailed(url, "redirect loop")
-            response = await self._fetch_with_retries(
-                url, kind, self.stats if stats is None else stats, headers=headers
-            )
+            key = _visit(url, visits)
+            if (reused := (known or {}).get(key)) is not None:
+                logger.debug("Reusing the response already fetched from %s", url)
+                return reused
+            response = await self._fetch_with_retries(url, kind, stats, headers=headers)
             if response is None:
                 return None
-            if not (follow_redirects and response.status in REDIRECT_STATUSES):
-                return response
-            target = _redirect_target(url, response.location)
+            target = _followed_redirect(url, response) if follow_redirects else None
             if target is None:
                 return response
-            logger.debug("Redirecting (%d) to %s from %s", response.status, target, url)
             # Several URLs redirecting to one page yield it once, like Scrapy's dupefilter
             if kind.dedupe and self._is_duplicate(target):
                 return None

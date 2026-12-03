@@ -133,6 +133,9 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
         site, instance = await _token(ctx, ctx.url)
     except _Failure as failure:
         return await _first_failure(ctx, emit, failure)
+    except WixError:  # no Wix Stores app
+        ctx.suggested_platform = "generic"
+        raise
     categories = await _categories(ctx, site, instance) if ctx.collections else None
     return await _Pager(ctx, emit, site, instance, categories).run()
 

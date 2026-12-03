@@ -144,7 +144,8 @@ def test_woocommerce_variations_have_their_own_prices():
     # One variation listing covers the whole product page
     assert not fetcher.misses
     assert sum("type=variation" in key for key in entries) == 1
-    assert result.stores[0].responses_by_status == {200: 2}
+    # X-WP-TotalPages says page 1 is the last, so the recorded empty page 2 isn't asked for
+    assert result.stores[0].responses_by_status == {200: 1}
 
 
 def test_one_csv_holds_both_platforms(tmp_path):
