@@ -293,7 +293,7 @@ class _Detection:
             if (outcome := _outcome(response)) is not None:
                 self.note_products(f"/products.json {outcome}")
         self.in_flight.remove(self.products_stats)
-        if self.pending is not None:
+        if self.waiting_on == "/products.json and the homepage":
             self.waiting_on = "the homepage"
         self.answered = not _refused(response)
         if response is None:
