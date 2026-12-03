@@ -101,9 +101,27 @@ def test_bulk_empty_pages_before_the_end_are_paged_past_while_the_sitemap_lists_
     # Without a sitemap to compare with, the first empty page ends the list
     assert len(items) == (260 if sitemap else 250)
     assert fetcher.count(SITEMAP) == 1
-    # Once every listed product was read, the list ends without another empty page
-    assert fetcher.count(bulk_url(5)) == 0
+    # With every listed product read, the next empty page ends the list
+    assert fetcher.count(bulk_url(5)) == (1 if sitemap else 0)
+    assert fetcher.count(bulk_url(6)) == 0
     assert product_documents(fetcher) == []
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_bulk_pages_past_the_last_listed_product_to_an_empty_page():
+    # Products the sitemap leaves out (hidden from search, or too new) can follow
+    # the last one it lists
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): products(0),
+        bulk_url(3): products(5, 250),
+        bulk_url(4): products(5, 255),
+        bulk_url(5): products(0),
+        SITEMAP: product_sitemap(255),
+    }
+    items, result, fetcher = scrape(routes)
+    assert len(items) == 260
+    assert fetcher.count(bulk_url(6)) == 0
     assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
 
 

@@ -422,9 +422,9 @@ async def _page_products(
 
     Without a ``sitemap`` an empty page ends the list. With one (the bulk list), the
     sitemap is listed at the first empty page: if it lists products not read yet,
-    paging goes on past empty pages until they are all read, which ends the list,
-    or until EMPTY_RUN empty pages in a row or page 100, which stops it partway so
-    the sitemap fetches the rest.
+    paging goes on past empty pages until an empty page comes once they are all
+    read, which ends the list, or until EMPTY_RUN empty pages in a row or page 100,
+    which stops it partway so the sitemap fetches the rest.
 
     An ``overlapping`` list (a collection) shares products with lists paged before
     it, so only products not seen yet are emitted. It is paged to the end even
@@ -492,7 +492,9 @@ async def _page_products(
         # Only emitted products' IDs: one a collection leaves out is read from the sitemap
         seen.ids |= {str(p["id"]) for p in emitted if p.get("id") is not None}
         await _emit_products(ctx, emit, emitted, response.url)
-        if remaining == set():
+        # The bulk list pages on to an empty page: products the sitemap leaves out
+        # (hidden from search, or too new to be listed) may come after its last one
+        if remaining == set() and sitemap is None:
             return done(Paging.COMPLETE)
         if pages >= MAX_PAGES:
             logger.info("%s reached Shopify's 100-page limit at %s", label, response.url)

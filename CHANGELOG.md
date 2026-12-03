@@ -56,8 +56,8 @@
   reported complete, so a large catalog could be read in part without notice. At the
   first empty `/products.json` page the store's sitemap is now read and compared
   with the products found: while it lists products not read yet, paging goes on past
-  empty pages (up to five in a row), and the sitemap fetches whatever is still
-  missing. A store costs a few more requests: the empty page and its sitemap
+  empty pages (up to five in a row) until an empty page comes once they are all
+  read, and the sitemap fetches whatever is still missing. A store costs a few more requests: the empty page and its sitemap
   ([#181](https://github.com/ndgigliotti/shopify-spy/issues/181)).
 
 - A child sitemap that several sitemap indexes list (a store whose robots.txt
