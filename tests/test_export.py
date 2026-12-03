@@ -395,6 +395,7 @@ def test_status_file(tmp_path):
             "proxy_line": None,
             "proxy_changes": 0,
             "hint": None,
+            "stop_note": None,
             "complete": True,
             "finish_reason": "finished",
             "suggested_platform": None,
@@ -414,6 +415,7 @@ def test_status_file(tmp_path):
             "proxy_line": None,
             "proxy_changes": 0,
             "hint": None,
+            "stop_note": None,
             "complete": False,
             "finish_reason": None,
             "suggested_platform": None,
@@ -424,6 +426,25 @@ def test_status_file(tmp_path):
     assert data["output_error"] is None
     assert data["items_written"] is None
     assert data["data_file"] is None
+
+
+def test_status_file_records_the_stop_note_of_a_complete_store(tmp_path):
+    note = "7 of 40 listed product pages gave no item: 7 answered 404"
+    store = StoreResult(
+        input_url="a.com",
+        url="https://a.com",
+        store="a.com",
+        platform="squarespace",
+        items=33,
+        status=StoreStatus.ok,
+        complete=True,
+        finish_reason="finished",
+        stop_note=note,
+    )
+    path = tmp_path / "s.json"
+    write_status(path, [store], finish_reason="finished", duration=0, log_file=None)
+    [entry] = json.loads(path.read_text(encoding="utf-8"))["urls"]
+    assert (entry["stop_note"], entry["hint"], entry["complete"]) == (note, note, True)
 
 
 @pytest.mark.parametrize(

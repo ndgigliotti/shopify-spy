@@ -1798,6 +1798,22 @@ async def test_take_prefetched_counts_as_asked(status, count, success, successes
     assert session.stats.responses == responses
 
 
+def test_note_keeps_notes_in_first_set_order():
+    session, _ = make_session(robots=False)
+    ctx = StoreContext(session=session, url=STORE)
+    assert ctx.stop_note is None
+    ctx.note("a", "first")
+    ctx.note("b", "second")
+    assert ctx.stop_note == "first; second"
+    ctx.note("a", "first again")
+    assert ctx.stop_note == "first again; second"
+    ctx.note("b", None)
+    assert ctx.stop_note == "first again"
+    ctx.note("a", None)
+    ctx.note("missing", None)
+    assert ctx.stop_note is None
+
+
 async def test_probe_platform_does_nothing_under_detection():
     session, fetcher = make_session({f"{STORE}/p": {"products": []}}, robots=False)
     ctx = StoreContext(session=session, url=STORE)

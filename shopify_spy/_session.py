@@ -458,6 +458,30 @@ class StoreStats:
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
 
 
+def plural(n: int, word: str) -> str:
+    """``"1 product"``, ``"2 products"``."""
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+@dataclass
+class FieldErrors:
+    """Pages that answered with GraphQL errors but still returned products, whose
+    products may lack the fields the errors nulled; kept as the ``"fields"`` note."""
+
+    source: str  # what the pages are, "catalog" or "listing"
+    pages: int = 0
+    first: str = ""  # where the first such page was, and its message
+
+    def add(self, ctx: StoreContext, where: str, message: str) -> None:
+        self.pages += 1
+        self.first = self.first or f"{where}: {message}"
+        ctx.note(
+            "fields",
+            f"{plural(self.pages, f'{self.source} page')} answered with GraphQL errors, "
+            f"so some product fields are missing (first on {self.first})",
+        )
+
+
 @dataclass
 class StoreContext:
     """What a platform adapter gets for one store.
@@ -478,7 +502,8 @@ class StoreContext:
     suggested_platform: str | None = None
     # Why the store has no item yet, reported if --bail stops it
     no_item_reason: str | None = None
-    # Why the adapter stopped short or what it dropped, for the store's hint
+    # Why part of the catalog couldn't be read (the store stopped short or kept a
+    # known gap), for the store's hint; set through note(), never directly
     stop_note: str | None = None
     # Where products came from when not the platform's usual source: the host bulk
     # products came from (Shopify), or "product pages" (PrestaShop, Wix, Magento); set
@@ -497,6 +522,21 @@ class StoreContext:
     _prefetched: dict[str, tuple[Response, StoreStats]] = field(
         default_factory=dict, init=False, repr=False
     )
+    _notes: dict[str, str] = field(default_factory=dict, init=False, repr=False)
+
+    def note(self, key: str, text: str | None) -> None:
+        """Set the note under ``key``, or remove it when ``text`` is None.
+
+        ``stop_note`` is the notes joined with "; " in the order their keys were first
+        set. Adapters note a gap as soon as they know of it, before emitting the items
+        it affects: the runner can end the store inside ``emit`` (bail, the item limit,
+        a shutdown) before the adapter returns.
+        """
+        if text is None:
+            self._notes.pop(key, None)
+        else:
+            self._notes[key] = text
+        self.stop_note = "; ".join(self._notes.values()) or None
 
     @property
     def items_left(self) -> int | None:
