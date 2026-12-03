@@ -733,15 +733,19 @@ class _Listing:
     async def _rest_page(self, url: str, page: int) -> tuple[Response, list[Any]] | None:
         """A REST listing page's response and products; None once the listing ends
         without one (past its last page, ``complete`` is then True)."""
-        blocked = self.ctx.session.stats.robots_disallowed
+        session = self.ctx.session
         try:
-            response = await self.ctx.session.get(url, kind=FALLBACK)
+            response = await session.get(url, kind=FALLBACK)
         except RequestFailed as exc:
             logger.info("Product listing request failed: %s", exc)
             self._rest_stop(url, str(exc))
             return None
         if response is None:
-            self._rest_stop(url, skipped(self.ctx, blocked))
+            # FALLBACK is uncounted, so robots_disallowed can't tell a block from a dupe
+            if await session.robots_allows(url, FALLBACK):
+                self._rest_stop(url, "redirected to a page already fetched")
+            else:
+                self._rest_stop(url, "blocked by robots.txt")
             return None
         if not response.ok:
             # WordPress answers 400 for a page past the last one

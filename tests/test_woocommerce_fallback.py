@@ -1221,3 +1221,22 @@ def test_page_item_currency_is_the_amounts():
         3,
     )
     assert (item["prices"]["price"], item["prices"]["currency_code"]) == ("10", "USD")
+
+
+def test_listing_blocked_by_robots_says_so():
+    routes = {
+        f"{STORE}/robots.txt": (200, "User-agent: *\nDisallow: /wp-json/wp/"),
+        woo_url(1): (500, ""),
+        # An unreadable second sitemap keeps the listing's reason in the note
+        f"{STORE}/wp-sitemap.xml": sitemapindex(
+            f"{STORE}/wp-sitemap-posts-product-1.xml", f"{STORE}/wp-sitemap-posts-product-2.xml"
+        ),
+        f"{STORE}/wp-sitemap-posts-product-1.xml": urlset(product_url("hat")),
+        f"{STORE}/wp-sitemap-posts-product-2.xml": (500, ""),
+        product_url("hat"): page_html("hat"),
+    }
+    items, result, fetcher = scrape_woo(routes, retries=0)
+    assert len(items) == 1
+    assert fetcher.count(wp_list(1)) == 0
+    note = result.stores[0].stop_note or ""
+    assert f"product listing stopped at {wp_list(1)}: blocked by robots.txt" in note
