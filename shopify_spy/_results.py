@@ -99,8 +99,9 @@ class StoreResult:
     # Where products came from when not the platform's usual source: the host whose
     # bulk products a Shopify store's 404ing /products.json was read from, e.g.
     # "acme.myshopify.com" for a headless store, or "product pages" for a PrestaShop
-    # store read from its product pages rather than its category listings or a Wix
-    # store whose catalog API gave none
+    # store read from its product pages rather than its category listings, a Wix
+    # store whose catalog API gave none, or a Magento store whose storefront GraphQL
+    # query couldn't be used
     products_from: str | None = None
     # robots.txt disallowed the GraphQL query URL but not /graphql itself, as rules
     # against query strings (``Disallow: /*?``) do
@@ -172,6 +173,8 @@ class StoreResult:
             )
         if self.products_from is not None and self.platform == "prestashop":
             return "products came from product pages, not the category listings"
+        if self.products_from is not None and self.platform == "magento":
+            return "products came from product pages, not the storefront GraphQL API"
         if self.products_from is not None and self.platform == "shopify":
             return (
                 f"products came from {self.products_from}; "
