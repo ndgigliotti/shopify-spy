@@ -407,9 +407,10 @@ class _Pager:
     async def _http_failure(self, response: Response) -> bool:
         """Leave an HTTP failure to diagnose(), unless a 2xx was already counted."""
         logger.info("BigCommerce GraphQL returned %d for %s", response.status, self.where)
-        if self.page == 1 and self.resized:
-            # The complexity error's 2xx means diagnose() would call this empty
-            raise BigCommerceError(f"{self.api}: HTTP {response.status} after a page-size retry")
+        if self.page == 1 and (self.resized or self.resent):
+            # The earlier 2xx means diagnose() would call this empty
+            after = "a page-size retry" if self.resized else "resending a body that wasn't JSON"
+            raise BigCommerceError(f"{self.api}: HTTP {response.status} after {after}")
         if self.page == 1 and response.status == 404:
             await probe_others(self.ctx)
         return self._stopped(f"HTTP {response.status}")

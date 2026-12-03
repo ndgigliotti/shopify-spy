@@ -571,6 +571,13 @@ def test_a_first_page_that_isnt_json_twice_is_an_error():
     assert "not JSON (HTTP 200," in result.stores[0].errors[-1]
 
 
+def test_http_failure_after_resending_a_first_page_is_an_error():
+    _, result, _, graphql = scrape_bc({None: Seq([(200, "<html>"), (404, "")])})
+    assert len(graphql.sent) == 2
+    assert result.stores[0].status == "error"
+    assert "HTTP 404 after resending a body that wasn't JSON" in result.stores[0].errors[-1]
+
+
 def test_a_later_page_that_isnt_json_twice_is_partial(caplog):
     body = (200, '{"data": {"site"', {"Content-Type": "application/json"})
     with caplog.at_level(logging.WARNING, logger="shopify_spy"):
