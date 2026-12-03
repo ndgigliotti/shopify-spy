@@ -68,11 +68,13 @@ jobs:
       - name: Install dependencies
         run: uv sync --python 3.13
 
+      # One worker per core: macos-latest has 3, and Windows spawns processes slowly,
+      # so the Linux jobs' doubling would squeeze the timing tests here
       - name: Test
-        run: uv run pytest -v -n 8
+        run: uv run pytest -v -n auto
 
       - name: curl_cffi fetcher tests
-        run: uv run pytest -v -n 8 -m e2e tests/test_fetch_curl_cffi.py
+        run: uv run pytest -v -n auto -m e2e tests/test_fetch_curl_cffi.py
 
   secrets:
     runs-on: ubuntu-latest
