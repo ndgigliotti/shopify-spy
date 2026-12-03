@@ -7,7 +7,15 @@ import pytest
 
 from shopify_spy._fetch import FetchConnectionError
 from shopify_spy._squarespace import collection_path, is_product_url
-from tests.flow_support import STORE, product_page, requested, scrape, sitemapindex, urlset
+from tests.flow_support import (
+    STORE,
+    product_page,
+    redirect,
+    requested,
+    scrape,
+    sitemapindex,
+    urlset,
+)
 
 ROBOTS = f"{STORE}/robots.txt"
 SITEMAP = f"{STORE}/sitemap.xml"
@@ -171,6 +179,37 @@ def test_reads_only_the_listed_product_pages():
     [s] = result.stores
     assert s.status == "ok"
     assert s.complete is True
+    assert s.stop_note is None
+
+
+def test_gone_product_pages_after_the_first_item_are_noted():
+    gone = [url(f"gone-{i}") for i in range(7)]
+    routes = store(3, extra_locs=gone)
+    routes.update(dict.fromkeys(gone, (404, "")))
+    items, result, _ = scrape_sq(routes)
+    assert len(items) == 3
+    [s] = result.stores
+    assert (s.status, s.complete) == ("ok", True)
+    assert s.stop_note == "7 of 10 listed product pages gave no item: 7 answered 404"
+    assert s.hint == s.stop_note
+
+
+def test_a_product_page_disallowed_by_robots_txt_is_a_noted_gap():
+    routes = store(robots=SQUARESPACE_ROBOTS + "Disallow: /shop/p/mug\n")
+    _, result, _ = scrape_sq(routes)
+    [s] = result.stores
+    # As before, a page robots.txt keeps out leaves the store complete; the note says so
+    assert (s.status, s.complete) == ("ok", True)
+    assert s.stop_note == "1 of 3 listed product pages gave no item: 1 disallowed by robots.txt"
+
+
+def test_a_product_page_redirected_to_one_already_read_is_no_gap():
+    routes = store()
+    routes[url("cap")] = redirect(url("tee"))
+    items, result, _ = scrape_sq(routes)
+    assert len(items) == 2
+    [s] = result.stores
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
 
 
 def test_format_json_locs_left_out_when_robots_txt_is_missing():
@@ -504,7 +543,19 @@ def test_a_gone_missed_product_page_leaves_the_store_complete():
     items, result, fetcher = scrape_json(json_store(extra_locs=[SALE]))  # both 404
     assert len(items) == 3
     assert product_pages_requested(fetcher) == [SALE]
-    assert result.stores[0].status == "ok"
+    [s] = result.stores
+    assert s.status == "ok"
+    assert s.stop_note == "1 of 1 listed product pages gave no item: 1 answered 404"
+
+
+def test_a_gone_product_page_in_the_gap_fill_is_noted_beside_one_read():
+    routes = store(5, json=collection(*map(record, SLUGS[:3])))
+    routes[url("hat")] = (404, "")
+    items, result, _ = scrape_json(routes)
+    assert [i["html_url"] for i in items if i["source"] == "product_page"] == [url("bag")]
+    [s] = result.stores
+    assert (s.status, s.complete) == ("ok", True)
+    assert s.stop_note == "1 of 2 listed product pages gave no item: 1 answered 404"
 
 
 VARIANTLESS = {"id": "x", "fullUrl": "/shop/p/tee", "structuredContent": {"productType": 2}}
@@ -622,6 +673,7 @@ def test_a_failing_missed_product_page_is_partial(spec):
     [s] = result.stores
     assert s.status == "partial"
     assert s.complete is False
+    assert s.stop_note.startswith("1 of 2 listed product pages gave no item: 1 ")
 
 
 def test_missed_product_pages_stop_at_max_items_per_store():
@@ -700,6 +752,7 @@ def test_a_listed_product_page_without_product_data_is_partial():
     [s] = result.stores
     assert s.status == "partial"
     assert s.complete is False
+    assert s.stop_note == "1 of 3 listed product pages gave no item: 1 without Product data"
 
 
 @pytest.mark.parametrize("status", [404, 410])
@@ -710,12 +763,11 @@ def test_a_gone_listed_product_page_stays_complete(status):
     [s] = result.stores
     assert s.status == "ok"
     assert s.complete
+    assert s.stop_note == f"1 of 3 listed product pages gave no item: 1 answered {status}"
 
 
 def test_a_listed_product_page_redirected_to_a_listing_stays_complete():
     # A deleted product sent to its collection, the way a 404 would say it's gone
-    from tests.flow_support import redirect
-
     routes = store()
     routes[url("mug")] = redirect(f"{STORE}/shop")
     routes[f"{STORE}/shop"] = html()
@@ -723,6 +775,7 @@ def test_a_listed_product_page_redirected_to_a_listing_stays_complete():
     [s] = result.stores
     assert s.status == "ok"
     assert s.complete
+    assert s.stop_note == "1 of 3 listed product pages gave no item: 1 redirected elsewhere"
 
 
 def test_a_product_page_without_product_data_in_the_fallback_is_partial():

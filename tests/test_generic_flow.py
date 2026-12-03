@@ -975,7 +975,7 @@ def test_adapter_stop_note_reaches_the_result_and_hint(monkeypatch):
 
     async def adapter(ctx, emit):
         await emit({"id": 1})
-        ctx.stop_note = note
+        ctx.note("adapter", note)
         return False
 
     monkeypatch.setitem(runner.ADAPTERS, "generic", adapter)
@@ -1924,7 +1924,9 @@ def test_keep_has_no_drought(read_pages):
     items, result, _ = scrape_ld(routes)
     [s] = result.stores
     assert len(items) == 6
-    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+    # The gone pages leave the store complete, with a note that counts them
+    assert (s.status, s.complete) == ("ok", True)
+    assert s.stop_note == "120 of 126 listed product pages gave no item: 120 answered 404"
 
 
 def test_products_only_pages_after_an_item_have_no_drought(monkeypatch):
