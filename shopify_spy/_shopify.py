@@ -51,6 +51,7 @@ EMPTY_RUN = 5
 SKIPPED_CHILD_SITEMAPS = (
     "sitemap_pages_",
     "sitemap_blogs_",
+    "sitemap_articles_",
     "sitemap_agentic_discovery",
     "sitemap_collections_",
 )
@@ -153,31 +154,53 @@ class StoreSitemap:
     """The store's own sitemap product entries, walked once and shared: bulk paging
     lists them to check whether its list really ended, and the steps past bulk read
     the same listing instead of walking the sitemap again (the session requests a
-    URL only once)."""
+    URL only once).
+
+    Listing reads only the index's top-level child sitemaps: a store selling in
+    several markets has a copy of each under every locale (/en-ca/sitemap_products_1.xml),
+    whose entries are localized, so they never name a handle to compare. They are
+    read only if the entries are fetched.
+    """
 
     def __init__(self, ctx: StoreContext) -> None:
-        self._walk = _sitemap_walk(ctx)
-        self._locs: list[str] | None = None
+        self._walk = _sitemap_walk(ctx, self._follow)
+        self._listed: list[str] | None = None
+        # Child sitemaps passed over while listing; None when not listing
+        self._deferred: list[str] | None = None
 
-    async def listed(self) -> list[str]:
-        """Every product entry, walking the whole sitemap the first time."""
-        if self._locs is None:
-            self._locs = [loc async for loc in _product_locs(self._walk)]
-        return self._locs
-
-    def locs(self) -> AsyncIterator[str]:
-        """The product entries, streamed from the sitemap unless already listed."""
-        return _each(self._locs) if self._locs is not None else _product_locs(self._walk)
+    def _follow(self, child: str) -> bool:
+        if not _follow_child(child):
+            return False
+        if self._deferred is not None and urllib.parse.urlsplit(child).path.count("/") > 1:
+            self._deferred.append(child)
+            return False
+        return True
 
     async def handles(self) -> set[str] | None:
         """The listed products' handles, or None if the sitemap couldn't be read."""
-        locs = await self.listed()
-        return {h for loc in locs if (h := _listed_handle(loc))} if self.root_ok else None
+        if self._listed is None:
+            self._deferred = []
+            self._listed = [loc async for loc in _product_locs(self._walk)]
+        if not self._walk.root_ok:
+            return None
+        return {h for loc in self._listed if (h := _listed_handle(loc))}
 
     async def missing(self, seen: Seen) -> set[str] | None:
         """Listed products not read yet, or None if the sitemap couldn't be read."""
         handles = await self.handles()
         return None if handles is None else handles - seen.handles
+
+    async def locs(self) -> AsyncIterator[str]:
+        """Every product entry: those already listed, then the rest of the sitemap."""
+        if self._listed is None:
+            async for loc in _product_locs(self._walk):
+                yield loc
+            return
+        for loc in self._listed:
+            yield loc
+        deferred, self._deferred = self._deferred or [], None
+        async for loc in _product_locs(self._walk, self._walk.walk_children(deferred)):
+            yield loc
 
     @property
     def root_ok(self) -> bool:
@@ -715,18 +738,23 @@ def _listed_handle(loc: str) -> str | None:
     return product_handle(loc) if path.startswith("/products/") else None
 
 
-def _sitemap_walk(ctx: StoreContext) -> sitemap.SitemapWalk:
-    def follow(child: str) -> bool:
-        """Skip Shopify child sitemaps that can't list products."""
-        name = urllib.parse.urlsplit(child).path.rsplit("/", 1)[-1]
-        return not name.startswith(SKIPPED_CHILD_SITEMAPS)
+def _follow_child(child: str) -> bool:
+    """Skip Shopify child sitemaps that can't list products."""
+    name = urllib.parse.urlsplit(child).path.rsplit("/", 1)[-1]
+    return not name.startswith(SKIPPED_CHILD_SITEMAPS)
 
+
+def _sitemap_walk(
+    ctx: StoreContext, follow: Callable[[str], bool] = _follow_child
+) -> sitemap.SitemapWalk:
     return sitemap.iter_locs(ctx.session, get_sitemap_url(ctx.url), follow)
 
 
-async def _product_locs(walk: sitemap.SitemapWalk) -> AsyncIterator[str]:
-    """The store's own product entries."""
-    async for loc in walk:
+async def _product_locs(
+    walk: sitemap.SitemapWalk, locs: AsyncIterator[str] | None = None
+) -> AsyncIterator[str]:
+    """The store's own product entries among ``locs`` (default: the whole walk)."""
+    async for loc in walk if locs is None else locs:
         parts = urllib.parse.urlsplit(loc)
         if (parts.hostname or "").lower() in walk.hosts and "/products/" in parts.path:
             yield loc

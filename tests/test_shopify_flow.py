@@ -133,6 +133,58 @@ def test_bulk_empty_run_resets_on_a_page_with_products():
     assert result.stores[0].complete
 
 
+def localized_store(listed: int) -> dict:
+    """A one-page catalog of 2 products whose sitemap index lists ``listed``
+    products in its top-level product sitemap and a localized copy, plus an articles
+    sitemap."""
+    root = f"{STORE}/sitemap_products_1.xml?from=1&to=9"
+    localized = f"{STORE}/en-ca/sitemap_products_1.xml?from=1&to=9"
+    return {
+        **catalog(2),
+        SITEMAP: sitemapindex(root, f"{STORE}/sitemap_articles_1.xml", localized),
+        root: product_sitemap(listed),
+        localized: urlset(*(f"{STORE}/en-ca/products/p{i}" for i in range(listed))),
+    }
+
+
+def test_bulk_end_check_reads_only_top_level_product_sitemaps():
+    _, result, fetcher = scrape(localized_store(2))
+    assert requested(fetcher) == [
+        bulk_url(1),
+        bulk_url(2),
+        SITEMAP,
+        f"{STORE}/sitemap_products_1.xml?from=1&to=9",
+    ]
+    assert result.stores[0].complete
+
+
+def test_localized_sitemaps_passed_over_by_the_check_are_read_for_the_rest():
+    routes = {
+        **localized_store(3),
+        **{bulk_url(n): products(0) for n in range(3, 2 + EMPTY_RUN)},
+        f"{STORE}/products/p2.json": {"product": product(2)},
+    }
+    items, result, fetcher = scrape(routes)
+    assert len(items) == 3
+    assert fetcher.count(f"{STORE}/en-ca/sitemap_products_1.xml?from=1&to=9") == 1
+    assert fetcher.count(f"{STORE}/sitemap_articles_1.xml") == 0
+    # The localized entry is the product already fetched, under its own handle
+    assert product_documents(fetcher) == [f"{STORE}/products/p2.json"]
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_unreadable_localized_sitemap_read_for_the_rest_makes_the_store_partial():
+    routes = {
+        **localized_store(3),
+        **{bulk_url(n): products(0) for n in range(3, 2 + EMPTY_RUN)},
+        f"{STORE}/products/p2.json": {"product": product(2)},
+        f"{STORE}/en-ca/sitemap_products_1.xml?from=1&to=9": (500, ""),
+    }
+    items, result, _ = scrape(routes, retries=0)
+    assert len(items) == 3
+    assert (result.stores[0].status, result.stores[0].complete) == ("partial", False)
+
+
 def test_bulk_empty_pages_stop_at_page_100():
     # A product every EMPTY_RUN pages keeps paging going up to page 100, which is empty
     pages = [products(250)]
