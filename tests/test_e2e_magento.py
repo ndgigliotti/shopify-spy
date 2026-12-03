@@ -13,7 +13,7 @@ import urllib.parse
 
 import pytest
 
-from tests.test_e2e_diagnosis import _free_port, _run, _run_verbose
+from tests.test_e2e_diagnosis import _free_port, _run, _run_entries, _run_verbose
 
 pytestmark = pytest.mark.e2e
 
@@ -70,7 +70,24 @@ CONFIGURABLE = {
     ],
 }
 CATALOG = [_simple(i) for i in range(6)] + [CONFIGURABLE]
+# Visible in the catalog only, so missing from the search listing
+CATALOG_ONLY = [_simple(i) for i in range(6, 9)]
 MAX_PAGE_SIZE = 3
+PAGE_SLUGS = ["lamp", "shade"]
+# Product pages: the fallback's source when the GraphQL query can't be used
+PAGES = ("graphql_404_pages", "robots_query_strings_pages")
+
+
+def _product_page(slug):
+    node = {
+        "@context": "https://schema.org",
+        "@type": "Product",
+        "name": slug.title(),
+        "sku": slug.upper(),
+        "offers": {"@type": "Offer", "price": "20.00", "priceCurrency": "EUR"},
+    }
+    script = f'<script type="application/ld+json">{json.dumps(node)}</script>'
+    return f"<html><head>{script}</head><body></body></html>".encode()
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -95,12 +112,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if path == "/robots.txt":
             if s == "robots_disallow":
                 return self._send(200, b"User-agent: *\nDisallow: /graphql\n", "text/plain")
-            if s == "robots_query_strings":
+            if s in ("robots_query_strings", "robots_query_strings_pages"):
                 return self._send(200, b"User-agent: *\nDisallow: /*?\n", "text/plain")
             return self._send(404)
+        if s in PAGES and path != "/graphql":
+            return self._product_pages(path)
         if path != "/graphql":
             return self._send(404)
-        if s == "graphql_404":
+        if s in ("graphql_404", "graphql_404_pages"):
             return self._send(404, b"<html>Not Found</html>", "text/html")
         if s == "graphql_503":
             return self._send(503, b"<html>Maintenance</html>", "text/html")
@@ -113,8 +132,40 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._json(
                 200, {"errors": [{"message": f"Maximum pageSize is {MAX_PAGE_SIZE}"}]}
             )
-        items = CATALOG[(page - 1) * size : page * size]
-        self._json(200, {"data": {"products": {"total_count": len(CATALOG), "items": items}}})
+        if s == "no_stock_module" and "stock_status" in text:
+            message = 'Cannot query field "stock_status" on type "ProductInterface".'
+            return self._json(200, {"errors": [{"message": message}]})
+        catalog = CATALOG
+        if s == "no_stock_module":
+            catalog = [_without_stock(p) for p in CATALOG]
+        if s == "catalog_only" and "filter: {}" in text:
+            catalog = CATALOG + CATALOG_ONLY
+        items = catalog[(page - 1) * size : page * size]
+        self._json(200, {"data": {"products": {"total_count": len(catalog), "items": items}}})
+
+    def _product_pages(self, path):
+        host = f"http://{self.headers['Host']}"
+        if path == "/sitemap.xml":
+            locs = "".join(f"<url><loc>{host}/{slug}.html</loc></url>" for slug in PAGE_SLUGS)
+            body = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{locs}</urlset>'
+            )
+            return self._send(200, body.encode(), "application/xml")
+        slug = path.strip("/").removesuffix(".html")
+        if slug in PAGE_SLUGS:
+            return self._send(200, _product_page(slug), "text/html")
+        return self._send(404)
+
+
+def _without_stock(product):
+    product = {k: v for k, v in product.items() if k != "stock_status"}
+    if "variants" in product:
+        product["variants"] = [
+            v | {"product": {k: x for k, x in v["product"].items() if k != "stock_status"}}
+            for v in product["variants"]
+        ]
+    return product
 
 
 @pytest.fixture
@@ -148,13 +199,47 @@ EXPECTED = {
 
 def test_magento_diagnosis(tmp_path, stores):
     urls = {scenario: stores(scenario) for scenario in EXPECTED}
-    statuses = _run(tmp_path, list(urls.values()), "--platform", "magento")
+    # Unthrottled, so a 404 store's product-page fallback (several sitemap requests,
+    # each one start delay apart) finds nothing within the bail
+    statuses = _run(tmp_path, list(urls.values()), "--platform", "magento", "--no-throttle")
     assert {scenario: statuses[url] for scenario, url in urls.items()} == EXPECTED
     [output] = tmp_path.rglob("*.jsonl")
     items = [json.loads(line) for line in output.read_text().splitlines()]
     port = urls["page_size_3"].rsplit(":", 1)[1]
     capped = sorted(i["uid"] for i in items if i["store"].endswith(f":{port}"))
     assert capped == sorted(p["uid"] for p in CATALOG)
+
+
+def test_magento_fallbacks_and_listings(tmp_path, stores):
+    scenarios = (*PAGES, "no_stock_module", "catalog_only")
+    urls = {scenario: stores(scenario) for scenario in scenarios}
+    # Unthrottled, so the 404 store's probes and sitemap reach a page within the bail
+    entries = _run_entries(tmp_path, list(urls.values()), "--platform", "magento", "--no-throttle")
+    assert {s: entries[urls[s]]["status"] for s in scenarios} == dict.fromkeys(scenarios, "ok")
+    [output] = tmp_path.rglob("*.jsonl")
+    items = {s: [] for s in scenarios}
+    ports = {urllib.parse.urlsplit(url).port: s for s, url in urls.items()}
+    for line in output.read_text().splitlines():
+        item = json.loads(line)
+        items[ports[int(item["store"].rsplit(":", 1)[1])]].append(item)
+
+    # GraphQL 404, or a robots.txt rule against query strings: the product pages
+    for scenario in PAGES:
+        assert entries[urls[scenario]]["products_from"] == "product pages"
+        assert {(i["platform"], i["source"]) for i in items[scenario]} == {
+            ("magento", "product_page")
+        }
+        assert sorted(i["name"] for i in items[scenario]) == ["Lamp", "Shade"]
+
+    # No inventory module: read without stock_status
+    unstocked = items["no_stock_module"]
+    assert sorted(i["uid"] for i in unstocked) == sorted(p["uid"] for p in CATALOG)
+    assert not any("stock_status" in i for i in unstocked)
+    assert entries[urls["no_stock_module"]]["complete"] is True
+
+    # Catalog-only products come from the filter listing, each once
+    listed = [i["uid"] for i in items["catalog_only"]]
+    assert sorted(listed) == sorted(p["uid"] for p in CATALOG + CATALOG_ONLY)
 
 
 def test_magento_query_string_rule_hint(tmp_path, stores):
