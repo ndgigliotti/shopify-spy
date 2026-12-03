@@ -117,8 +117,9 @@ _BLIND_PROBES = ("woocommerce", "magento", "wix")
 # answered had one, so a Wix probe there would cost each generic store a request
 _MARKERLESS_PROBES = tuple(p for p in ORDER if p != "wix")
 _NO_RESPONSE = "no response"
-# The share of the store's remaining bail time /products.json gets: a store that is
-# slow to answer it 404 (WordPress, say) would otherwise leave the homepage none
+# The share of the store's remaining bail time /products.json gets before its first
+# response: a store that is slow to answer it 404 (WordPress, say) would otherwise
+# leave the homepage none
 _PRODUCTS_SHARE = 1 / 3
 _NOT_CONFIRMED = "not confirmed"
 
@@ -231,7 +232,11 @@ class _Detection:
         self.waiting_on = "/products.json"
         try:
             response = await self.get_within(
-                _PRODUCTS_SHARE, url, kind=DETECT_PRODUCTS, stats=self.products_stats
+                _PRODUCTS_SHARE,
+                url,
+                kind=DETECT_PRODUCTS,
+                stats=self.products_stats,
+                unanswered=self.products_stats,
             )
         except RequestFailed as exc:
             logger.info("Detection: %s failed: %s", url, exc)
@@ -303,9 +308,13 @@ class _Detection:
             self.note("the homepage had no platform markers", inconclusive=False)
         return await self.read_markers(found)
 
-    async def get_within(self, share: float, url: str, **kwargs: Any) -> Response | None:
+    async def get_within(
+        self, share: float, url: str, *, unanswered: StoreStats | None = None, **kwargs: Any
+    ) -> Response | None:
         """``session.get`` capped, with --bail, at ``share`` of the store's remaining
-        bail time; raises _CapExpired when the cap ends it."""
+        bail time; raises _CapExpired when the cap ends it. With ``unanswered``, the
+        cap ends it only while those stats have no response: a store retried on a 429
+        or 5xx has answered, and its retries keep the time --bail allows."""
         left = self.session.bail_time_left()
         budget = None if left is None else left * share
         deadline = asyncio.timeout(None)
@@ -322,7 +331,7 @@ class _Detection:
             end = cap + (self.session.bail_deadline or bail_at) - bail_at
             if loop.time() < end:
                 timer = loop.call_at(end, expire)
-            else:
+            elif unanswered is None or not unanswered.responses:
                 deadline.reschedule(loop.time())
 
         try:

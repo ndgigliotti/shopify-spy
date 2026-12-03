@@ -1170,6 +1170,15 @@ def test_generic_store_scrapes_as_pinned_after_a_slow_detection(passes):
         assert a.hint.startswith(f"no platform detected in {a.detection_seconds:.1f}s; ")
 
 
+def test_products_json_retried_past_its_share_is_not_cut():
+    # A store that answered has its retries kept to --bail, not the probe's share
+    routes = woo_store(**{bulk_url(1): Seq([slow((503, ""), 0.15), slow((404, ""), 0.15)])})
+    _, result, fetcher = auto(routes, bail=0.6)
+    [s] = result.stores
+    assert (s.platform, s.status, s.detection_note) == ("woocommerce", "ok", None)
+    assert fetcher.count(bulk_url(1)) == 2
+
+
 def test_dead_store_gives_up_within_twice_the_bail():
     # Detection uses most of its limit, then the chosen adapter gets the full bail
     routes = woo_store(
