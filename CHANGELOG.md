@@ -50,6 +50,13 @@
 
 ### Fixed
 
+- Shopify product lists (`/products.json` and collections) are paged until a page
+  comes back empty. Shopify can answer with fewer than 250 products before the end
+  of a list, and a short page used to end paging with the store reported complete,
+  so a large catalog could be read in part without notice. A store now costs one
+  more request, for the empty page
+  ([#181](https://github.com/ndgigliotti/shopify-spy/issues/181)).
+
 - A child sitemap that several sitemap indexes list (a store whose robots.txt
   names per-language indexes and a combined `/sitemap.xml`) is read once and no
   longer counted as unreadable, which made a `generic` or `prestashop` store
