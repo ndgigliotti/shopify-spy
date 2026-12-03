@@ -429,27 +429,37 @@ async def _fetch_variations(
             return "shutting down", False
         if response is None:
             return "blocked by robots.txt", page == 1
-        if page > 1 and _past_last_page(response):
-            return None, False
-        batch = _variation_batch(response)
-        if isinstance(batch, str):
-            return batch, page == 1 and _refusal(response.status)
-        missing = wanted - records.keys()
-        keys = {key for v in dicts(batch) if (key := _id(v)) is not None}
-        new = {key: v for v in dicts(batch) if (key := _id(v)) in missing}
-        if batch and not new and not records:
-            # Not one of them on the first page: the store ignores type or parent
-            return "the store ignored the variation filter", True
-        if not new and keys & records.keys():
-            return "the listing repeated a page", False
-        records |= new
-        # The header says when this was the last page; without it, page until nothing
-        # new, like the product pages (a store may cap per_page)
-        last = _int(response.headers.get("x-wp-totalpages"))
-        if not new or records.keys() >= wanted or (last is not None and page >= last):
-            return None, False
+        if (ended := _variation_page(response, page, wanted, records)) is not None:
+            return ended
         url = next_page_url(response.url)
         page += 1
+
+
+def _variation_page(
+    response: Response, page: int, wanted: set[str], records: dict[str, dict[str, Any]]
+) -> tuple[str | None, bool] | None:
+    """Add a variation listing page's wanted records to ``records``; return how the
+    listing ended (as ``_fetch_variations`` does), or None for the next page."""
+    if page > 1 and _past_last_page(response):
+        return None, False
+    batch = _variation_batch(response)
+    if isinstance(batch, str):
+        return batch, page == 1 and _refusal(response.status)
+    missing = wanted - records.keys()
+    keys = {key for v in dicts(batch) if (key := _id(v)) is not None}
+    new = {key: v for v in dicts(batch) if (key := _id(v)) in missing}
+    if batch and not new and not records:
+        # Not one of them on the first page: the store ignores type or parent
+        return "the store ignored the variation filter", True
+    if not new and keys & records.keys():
+        return "the listing repeated a page", False
+    records |= new
+    # The header says when this was the last page; without it, page until nothing
+    # new, like the product pages (a store may cap per_page)
+    last = _int(response.headers.get("x-wp-totalpages"))
+    if not new or records.keys() >= wanted or (last is not None and page >= last):
+        return None, False
+    return None
 
 
 def _past_last_page(response: Response) -> bool:
@@ -519,83 +529,104 @@ async def _product_pages(ctx: StoreContext, emit: Emit) -> bool:
     Returns whether the listing was read to the end and every page that still exists
     gave an item. Listed pages that gave no item are kept as the ``"pages"`` note.
     """
-    # Imported here: _generic imports this module, which loads first
-    from shopify_spy import _generic as generic
+    return await _ProductPages(ctx, emit).run()
 
-    limiter = asyncio.Semaphore(FETCH_CONCURRENCY)
-    failed = False
-    gaps = generic._Counts()  # listed pages that gave no item
-    items = 0  # listed pages that gave one
-    listing = _Listing(ctx)
-    listed = False  # the listing has ended
 
-    def show() -> None:
+class _ProductPages:
+    """``_product_pages``' run: the listing, the pages fetched from it, and the
+    ``"pages"`` and ``"listing"`` notes."""
+
+    def __init__(self, ctx: StoreContext, emit: Emit) -> None:
+        # Imported here: _generic imports this module, which loads first
+        from shopify_spy import _generic
+
+        self.generic = _generic
+        self.ctx = ctx
+        self.emit = emit
+        self.limiter = asyncio.Semaphore(FETCH_CONCURRENCY)
+        self.failed = False
+        self.gaps = _generic._Counts()  # listed pages that gave no item
+        self.items = 0  # listed pages that gave one
+        self.listing = _Listing(ctx)
+        self.listed = False  # the listing has ended
+
+    async def run(self) -> bool:
+        seen: set[str] = set()
+        async with asyncio.TaskGroup() as tg:
+            async for url, listed_id in self.listing.urls():
+                try:
+                    key = canonicalize_url(url)
+                except ValueError:
+                    continue
+                if key in seen:
+                    continue
+                seen.add(key)
+                # Take the slot before creating the task, so a long listing doesn't
+                # queue one task per product
+                await self.limiter.acquire()
+                tg.create_task(self._fetch(url.split("#", 1)[0], listed_id))
+            self.listed = True
+            self._show()
+        return self.listing.complete and not self.failed
+
+    def _show(self) -> None:
         # Without an item, the store's diagnosis says what went wrong
-        ctx.note("pages", generic.listed_pages_note(gaps, items) if items else None)
-        ctx.note("listing", listing.shortfall if items and listed else None)
+        items = self.items
+        self.ctx.note("pages", self.generic.listed_pages_note(self.gaps, items) if items else None)
+        self.ctx.note("listing", self.listing.shortfall if items and self.listed else None)
 
-    def gap(outcome: str | int) -> None:
-        nonlocal failed
-        gaps.add(outcome, checked=False)
-        failed |= generic._fails(outcome)
-        show()
+    def _gap(self, outcome: str | int) -> None:
+        self.gaps.add(outcome, checked=False)
+        self.failed |= self.generic._fails(outcome)
+        self._show()
 
-    async def fetch(url: str, listed_id: int | None) -> None:
-        nonlocal items
+    async def _fetch(self, url: str, listed_id: int | None) -> None:
         # The slot is held until the item is handed off, which bounds the pages
         # held in memory while the consumer is slow
         try:
-            try:
-                response = await ctx.session.get(url, kind=FALLBACK)
-            except RequestFailed as exc:
-                logger.info("Request failed: %s", exc)
-                gap("failed")
-                return
-            if response is None:
-                # robots.txt disallows the page, or it redirected to one already fetched
-                if not await ctx.session.robots_allows(url, FALLBACK):
-                    gap("robots")
-                return
-            if not response.ok:
-                # A 404 or 410 is a listed product that no longer exists
-                gap(response.status)
-                return
-            text = response.text  # decoded on each access
-            product, post_id = jsonld.parse_product_page(
-                text, response.url, groups=True, fallback=False
-            )
-            if product is None:
-                logger.info("No schema.org Product on %s", response.url)
-                if (outcome := _missed_product(url, response, text)) is not None:
-                    gap(outcome)
-                return
-            post_id = post_id or listed_id
-            form = jsonld.variation_form(text, post_id)
-            item = page_item(product, response.url, post_id, form, jsonld.site_name(text))
-            store = urllib.parse.urlsplit(response.url).netloc
-            items += 1
-            show()
-            await emit(_item(item, store, ctx.images))
+            response = await self._get(url)
+            if response is not None:
+                await self._read(url, listed_id, response)
         finally:
-            limiter.release()
+            self.limiter.release()
 
-    seen: set[str] = set()
-    async with asyncio.TaskGroup() as tg:
-        async for url, listed_id in listing.urls():
-            try:
-                key = canonicalize_url(url)
-            except ValueError:
-                continue
-            if key in seen:
-                continue
-            seen.add(key)
-            # Take the slot before creating the task, so a long listing doesn't
-            # queue one task per product
-            await limiter.acquire()
-            tg.create_task(fetch(url.split("#", 1)[0], listed_id))
-        listed = True
-        show()
-    return listing.complete and not failed
+    async def _get(self, url: str) -> Response | None:
+        """The page's 2xx response, or None after counting a page without one."""
+        session = self.ctx.session
+        try:
+            response = await session.get(url, kind=FALLBACK)
+        except RequestFailed as exc:
+            logger.info("Request failed: %s", exc)
+            self._gap("failed")
+            return None
+        if response is None:
+            # robots.txt disallows the page, or it redirected to one already fetched
+            if not await session.robots_allows(url, FALLBACK):
+                self._gap("robots")
+            return None
+        if not response.ok:
+            # A 404 or 410 is a listed product that no longer exists
+            self._gap(response.status)
+            return None
+        return response
+
+    async def _read(self, url: str, listed_id: int | None, response: Response) -> None:
+        text = response.text  # decoded on each access
+        product, post_id = jsonld.parse_product_page(
+            text, response.url, groups=True, fallback=False
+        )
+        if product is None:
+            logger.info("No schema.org Product on %s", response.url)
+            if (outcome := _missed_product(url, response, text)) is not None:
+                self._gap(outcome)
+            return
+        post_id = post_id or listed_id
+        form = jsonld.variation_form(text, post_id)
+        item = page_item(product, response.url, post_id, form, jsonld.site_name(text))
+        store = urllib.parse.urlsplit(response.url).netloc
+        self.items += 1
+        self._show()
+        await self.emit(_item(item, store, self.ctx.images))
 
 
 def _missed_product(url: str, response: Response, text: str) -> str | None:
@@ -671,39 +702,14 @@ class _Listing:
         params = {"per_page": PER_PAGE, "page": page, "_fields": "id,link"} | BY_ID
         url = _url(self.ctx.url, WP_PRODUCTS_PATH, params)
         seen: set[str] = set()
-        while True:
-            try:
-                response = await self.ctx.session.get(url, kind=FALLBACK)
-            except RequestFailed as exc:
-                logger.info("Product listing request failed: %s", exc)
-                self._rest_stop(url, str(exc))
-                return
-            if response is None:
-                self._rest_stop(url, "blocked by robots.txt")
-                return
-            data = response.json_or_none()
-            if not response.ok:
-                # WordPress answers 400 for a page past the last one
-                self.complete = page > 1 and _past_last_page(response)
-                logger.info("Product listing returned %d for %s", response.status, url)
-                if not self.complete:
-                    self._rest_stop(url, f"status {response.status}")
-                return
-            if not isinstance(data, list):
-                logger.info("Product listing returned non-list for %s", url)
-                self._rest_stop(url, "not a JSON list")
-                return
+        while (answer := await self._rest_page(url, page)) is not None:
+            response, data = answer
             if not data:
                 self.complete = True
                 return
             if page == 1:
                 self.sites.add(_site(hostname(response.url)))
-            # Ordered: the listing is sorted by product ID
-            links = {
-                p["link"]: p.get("id") if isinstance(p.get("id"), int) else None
-                for p in data
-                if isinstance(p, dict) and isinstance(p.get("link"), str)
-            }
+            links = _links(data)
             if links and links.keys() <= seen:
                 # A server that ignores `page`; the sitemaps may list the rest
                 logger.warning("Product listing repeated a page; stopping at %s", response.url)
@@ -722,31 +728,44 @@ class _Listing:
             url = next_page_url(response.url)
             page += 1
 
+    async def _rest_page(self, url: str, page: int) -> tuple[Response, list[Any]] | None:
+        """A REST listing page's response and products; None once the listing ends
+        without one (past its last page, ``complete`` is then True)."""
+        try:
+            response = await self.ctx.session.get(url, kind=FALLBACK)
+        except RequestFailed as exc:
+            logger.info("Product listing request failed: %s", exc)
+            self._rest_stop(url, str(exc))
+            return None
+        if response is None:
+            self._rest_stop(url, "blocked by robots.txt")
+            return None
+        if not response.ok:
+            # WordPress answers 400 for a page past the last one
+            self.complete = page > 1 and _past_last_page(response)
+            logger.info("Product listing returned %d for %s", response.status, url)
+            if not self.complete:
+                self._rest_stop(url, f"status {response.status}")
+            return None
+        data = response.json_or_none()
+        if not isinstance(data, list):
+            logger.info("Product listing returned non-list for %s", url)
+            self._rest_stop(url, "not a JSON list")
+            return None
+        return response, data
+
     async def _sitemaps(self) -> AsyncIterator[str]:
         """Locs of the product sitemaps in the first sitemap index that has any.
 
         Read here rather than by ``SitemapWalk``, which would also crawl a flat
         sitemap that doesn't say which pages are products.
         """
-        session = self.ctx.session
         for path in SITEMAP_PATHS:
-            try:
-                response = await session.get(f"{self.ctx.url}{path}", kind=FALLBACK)
-            except RequestFailed as exc:
-                logger.info("Sitemap request failed: %s", exc)
-                continue
-            if response is None or not response.ok:
-                continue
-            root, locs = sitemap.parse(response.body)
-            if root != "sitemapindex":
-                continue
-            self.sites.add(_site(hostname(response.url)))
-            children = [loc for loc in locs if _is_product_sitemap(loc) and self._on_store(loc)]
-            if not children:
+            if not (children := await self._product_sitemaps(path)):
                 continue
             complete = True
             for child in children:
-                walk = sitemap.iter_locs(session, child, kind=FALLBACK)
+                walk = sitemap.iter_locs(self.ctx.session, child, kind=FALLBACK)
                 async for loc in walk:
                     if self._on_store(loc):
                         yield loc
@@ -756,6 +775,31 @@ class _Listing:
             self.complete = complete
             return
         self._reasons.append("product sitemaps: none found")
+
+    async def _product_sitemaps(self, path: str) -> list[str]:
+        """The on-store product sitemaps the sitemap index at ``path`` lists, if any."""
+        try:
+            response = await self.ctx.session.get(f"{self.ctx.url}{path}", kind=FALLBACK)
+        except RequestFailed as exc:
+            logger.info("Sitemap request failed: %s", exc)
+            return []
+        if response is None or not response.ok:
+            return []
+        root, locs = sitemap.parse(response.body)
+        if root != "sitemapindex":
+            return []
+        self.sites.add(_site(hostname(response.url)))
+        return [loc for loc in locs if _is_product_sitemap(loc) and self._on_store(loc)]
+
+
+def _links(data: list[Any]) -> dict[str, int | None]:
+    """A REST listing page's product links, with their IDs, in the listing's order
+    (by product ID)."""
+    return {
+        p["link"]: p.get("id") if isinstance(p.get("id"), int) else None
+        for p in data
+        if isinstance(p, dict) and isinstance(p.get("link"), str)
+    }
 
 
 def _is_product_sitemap(url: str) -> bool:
