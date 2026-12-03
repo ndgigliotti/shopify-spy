@@ -54,6 +54,24 @@
   names per-language indexes and a combined `/sitemap.xml`) is read once and no
   longer counted as unreadable, which made a `generic` or `prestashop` store
   partial though every sitemap was read.
+- A Magento store whose `/graphql` answers 404 or 410, whose robots.txt
+  disallows the GraphQL query (`Disallow: /*?`), or whose first page is a
+  GraphQL error is read from its product pages as `generic` reads them
+  (`source="product_page"`, `StoreResult.products_from` `product pages`),
+  rather than ending with no items. A store that looks like Shopify or
+  WooCommerce, or answers 401, 403, 429 or a 5xx without a GraphQL error,
+  doesn't fall back
+  ([#173](https://github.com/ndgigliotti/shopify-spy/issues/173)).
+- A Magento store without the inventory GraphQL module, which rejects
+  `stock_status`, is read without it rather than failing, and its items have no
+  `stock_status`
+  ([#174](https://github.com/ndgigliotti/shopify-spy/issues/174)).
+- Magento products visible in the catalog only are read: the query pages
+  `filter: {}` rather than `search: ""`, then counts the search listing and
+  pages it too when it is larger, keeping only products not already read. A
+  store with at least as many catalog-only products as search-only ones still
+  misses its search-only ones
+  ([#175](https://github.com/ndgigliotti/shopify-spy/issues/175)).
 
 ## 0.7.0
 

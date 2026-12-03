@@ -7,7 +7,7 @@ Each store is read by the adapter for its platform, chosen with `--platform` (`p
 | `auto` | `/products.json`, then the homepage, then the detected platform's adapter | the detected platform's | the detected platform's | the detected platform's | the detected platform's | the detected platform's | Shopify; category names on Wix |
 | `shopify` | `/products.json`, then the sitemap | 250 | yes | yes | no | no | yes |
 | `woocommerce` | the Store API, then product pages | 100 | yes | yes | product pages only | yes | no |
-| `magento` | storefront GraphQL | 100 | yes | yes | no | no | no |
+| `magento` | storefront GraphQL, else product pages | 100; 1 from product pages | yes | yes | product pages only | product pages only | no |
 | `bigcommerce` | Storefront GraphQL, with the homepage's token | 50 | yes | yes | yes | yes | no |
 | `squarespace` | product pages; `?format=json` with `--ignore-robots` | 1; about 200 with `--ignore-robots` | with `--ignore-robots` | yes | product pages only | product pages only | no |
 | `prestashop` | category listings as JSON, else product pages | the store's listing page size; 1 from product pages | color variants, without their own price | product pages only | product pages only | product pages only | no |
@@ -62,8 +62,12 @@ WooCommerce stores are read from the public Store API (`/wp-json/wc/store/v1/pro
 
 Magento stores are read from the storefront GraphQL API at `/graphql`, which Magento Open Source and Adobe Commerce 2.4 serve without a token. The `products` query goes out as a GET, 100 products a page, for the default store view in its currency.
 
-- **robots.txt:** the query is in the URL, so a robots.txt rule against query strings (`Disallow: /*?`, common on Magento) blocks the catalog. The adapter keeps to it, and the store's hint says so (see [Magento stores](troubleshooting.md#magento-stores)).
+- **Listing:** the query pages the catalog-visible products (`filter: {}`), which takes in those whose visibility is "Catalog" only. Once it ends, one more request asks how many products the search listing (`search: ""`) has, and when that number is larger, the search listing is paged too and only products not already read are kept, so products visible in search only aren't lost. A store that rejects the filter listing with a GraphQL error on the first page is paged with the search listing instead.
+- **Search-only products:** the check compares totals, so it reads the search listing only when search-only products outnumber catalog-only ones. A store with as many or more catalog-only products than search-only ones gets no search pass, and its search-only products are missed.
+- **Product pages:** when the first page can't be used, because `/graphql` answers 404 or 410, robots.txt disallows the query, or the answer is a GraphQL error, the product pages are read as [`generic`](#generic) reads them (see [Generic items](output.md#generic-items)), and `StoreResult.products_from` says `product pages`. A 401, 403, 429, 5xx or connection failure doesn't fall back, and neither does a store that looks like Shopify or WooCommerce.
+- **robots.txt:** the query is in the URL, so a robots.txt rule against query strings (`Disallow: /*?`, common on Magento) blocks the catalog query. The adapter keeps to it and reads the product pages instead; when they give nothing, the store's hint says so (see [Magento stores](troubleshooting.md#magento-stores)).
 - **Page size:** a store that caps the page size gets the size it names, in an error or in the answer's `page_info`; paging stops at `page_info.total_pages`.
+- **Stock:** `stock_status` comes from Magento's inventory GraphQL module. A store without it rejects the field, so the query is sent again without it, and its items have no `stock_status`.
 - **What you get:** each configurable product's variants, with their own SKU, price and stock. GTINs and MPNs live in store-defined attributes, which aren't read.
 - **Partial:** a null product with a GraphQL error naming it, or a result order that shifts between pages.
 

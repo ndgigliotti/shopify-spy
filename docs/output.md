@@ -104,11 +104,12 @@ Each line holds a product as the storefront GraphQL `products` query at `/graphq
 }
 ```
 
-- **Fields:** `uid`, `sku`, `name`, `url_key`, `url_suffix`, `stock_status`, `description` and `short_description` (as `{"html": ...}`), `categories` (names), `price_range` and `media_gallery`. Prices are decimal numbers in the store view's currency.
+- **Fields:** `uid`, `sku`, `name`, `url_key`, `url_suffix`, `stock_status`, `description` and `short_description` (as `{"html": ...}`), `categories` (names), `price_range` and `media_gallery`. Prices are decimal numbers in the store view's currency. `stock_status` comes from Magento's inventory GraphQL module and is missing, on the product and its variants, on a store without it (a blank `available` in the unified schema).
 - **`html_url`** is the product page, `<scheme>://<host>/<url_key><url_suffix>`, or `null` without a `url_key`.
 - **`image_urls`** lists the `media_gallery` URLs that aren't disabled, in `position` order.
 - **Variants:** a `ConfigurableProduct` also has `configurable_options` and `variants`; each variant has its `attributes` (option values) and its own `product`, with `uid`, `sku`, `stock_status`, `image` and `price_range`. Other product types (simple, virtual, bundle, ...) have neither.
 - **Store view:** only the default store view is scraped, in its currency. A multi-store site's other views (picked by a `Store` header or a URL path such as `/ch-de/`) aren't.
+- **From product pages:** when the GraphQL query can't be used (a 404, a robots.txt rule against the query, or a GraphQL error on the first page), items come from the product pages' schema.org data instead, in the generic shape with `"platform": "magento"` and `"source": "product_page"` (see [Generic items](#generic-items)).
 
 ## BigCommerce items
 
@@ -342,7 +343,7 @@ Supported formats are JPEG, PNG, GIF, WebP, AVIF, HEIC/HEIF, JPEG XL, JPEG 2000,
 
 ## Unified schema
 
-The unified schema has one row per variant and a plain value in every cell (no embedded JSON), so you can sort and filter it in a spreadsheet or load it as a table. CSV and Excel (XLSX) always use it; JSONL, JSON and XML use it with `--schema unified`. The product's columns repeat on each of its variant rows, and a product without variants still gets one row. Every platform shares the same columns, so one file can hold Shopify, WooCommerce, Magento, BigCommerce, generic, Squarespace, PrestaShop and Wix items. Squarespace, PrestaShop and Wix items read from product pages fill the Generic column; the Squarespace column is for `format_json` items, the PrestaShop column for `category_listing` items, and the Wix column for `catalog_api` items. A column a platform lacks is blank on its rows (empty in CSV and XML, `null` in JSON).
+The unified schema has one row per variant and a plain value in every cell (no embedded JSON), so you can sort and filter it in a spreadsheet or load it as a table. CSV and Excel (XLSX) always use it; JSONL, JSON and XML use it with `--schema unified`. The product's columns repeat on each of its variant rows, and a product without variants still gets one row. Every platform shares the same columns, so one file can hold Shopify, WooCommerce, Magento, BigCommerce, generic, Squarespace, PrestaShop and Wix items. Squarespace, PrestaShop, Wix and Magento items read from product pages fill the Generic column; the Squarespace column is for `format_json` items, the PrestaShop column for `category_listing` items, and the Wix column for `catalog_api` items. A column a platform lacks is blank on its rows (empty in CSV and XML, `null` in JSON).
 
 | Column | Shopify | WooCommerce | Magento | BigCommerce | Generic | Squarespace (`format_json`) | PrestaShop (`category_listing`) | Wix (`catalog_api`) |
 |---|---|---|---|---|---|---|---|---|
