@@ -246,6 +246,44 @@ def test_bigcommerce_reuses_the_detection_homepage():
     assert store_of(detected).status == "ok"
 
 
+def test_products_json_redirected_to_the_homepage_is_reused():
+    # drawnandquarterly.com's /products.json answers 302 to / (#179)
+    def routes():
+        return {
+            bulk_url(1): (302, "", {"Location": "/"}),
+            HOME: bc_homepage(TOKEN),
+            ("POST", bigcommerce_api()): GraphQL({None: bc_page(2)}),
+        }
+
+    detected, pinned = both(routes, "bigcommerce")
+    assert_parity(detected, pinned, "bigcommerce")
+    assert detected[2].count(HOME) == 1
+    assert store_of(detected).responses_by_status == store_of(pinned).responses_by_status
+
+
+def test_homepage_redirect_to_the_products_json_landing_page_is_reused():
+    # jococups.com sends both /products.json and / to /usa/
+    usa = f"{STORE}/usa/"
+    routes = woo_store(
+        (301, "", {"Location": "/usa/"}),
+        **{bulk_url(1): (302, "", {"Location": "/usa/"}), usa: WOO_HOME},
+    )
+    _, result, fetcher = auto(routes)
+    [s] = result.stores
+    assert (s.platform, s.status, s.items) == ("woocommerce", "ok", 2)
+    assert (fetcher.count(HOME), fetcher.count(usa)) == (1, 1)
+
+
+def test_challenge_page_products_json_landed_on_isnt_reused():
+    challenge = (200, "<title>Just a moment...</title>", {"cf-mitigated": "challenge"})
+    routes = woo_store(
+        **{bulk_url(1): (302, "", {"Location": "/"}), HOME: Seq([challenge, WOO_HOME])}
+    )
+    _, result, fetcher = auto(routes)
+    assert result.stores[0].platform == "woocommerce"
+    assert fetcher.count(HOME) == 2
+
+
 @pytest.mark.parametrize(
     "meta",
     [
@@ -749,10 +787,27 @@ def test_detection_failure_keeps_the_status(routes, status):
 
 
 def test_products_json_hang_past_bail_times_out():
-    _, result, fetcher = auto({bulk_url(1): hang()}, bail=0.3)
+    # Cut short, /products.json and then the homepage leave the endpoint probes the
+    # rest of the time, as a slow store isn't a refusing one
+    routes = {url: hang() for url in (bulk_url(1), HOME, STORE_API_PROBE, STORE_CONFIG)}
+    _, result, fetcher = auto(routes, bail=0.3)
     [s] = result.stores
     assert (s.status, s.platform, s.detection) == ("timed_out", "auto", "failed")
-    assert fetcher.count(HOME) == 0
+    assert s.detection_note == (
+        "/products.json didn't answer within 0.1s (a third of the remaining bail time); "
+        "the homepage didn't answer within 0.1s (half the remaining bail time); "
+        "cut short waiting on the WooCommerce probe"
+    )
+    assert fetcher.count(HOME) == 1
+
+
+def test_slow_products_json_404_leaves_the_homepage_time():
+    # A store slow to say 404 (#180): the probe gets a third of the bail time
+    routes = woo_store(**{bulk_url(1): slow((404, ""), 0.5)})
+    _, result, fetcher = auto(routes, bail=0.6)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status, s.items) == ("woocommerce", "detected", "ok", 2)
+    assert 0.2 <= s.detection_seconds < 0.35
 
 
 @pytest.mark.parametrize(
@@ -1105,11 +1160,13 @@ def test_generic_store_scrapes_as_pinned_after_a_slow_detection(passes):
 
 def test_dead_store_gives_up_within_twice_the_bail():
     # Detection uses most of its limit, then the chosen adapter gets the full bail
-    routes = woo_store(**{bulk_url(1): slow((404, ""), 0.5), WOO_FIRST: hang()})
+    routes = woo_store(
+        slow(WOO_HOME, 0.2), **{bulk_url(1): slow((404, ""), 0.15), WOO_FIRST: hang()}
+    )
     _, result, _ = auto(routes, bail=0.6)
     [s] = result.stores
     assert (s.platform, s.detection, s.status) == ("woocommerce", "detected", "timed_out")
-    assert 1.0 < s.duration < 1.2
+    assert 0.9 < s.duration < 1.2
 
 
 def test_no_bail_limits_neither_detection_nor_the_adapter():

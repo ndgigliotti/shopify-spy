@@ -42,6 +42,7 @@ from shopify_spy._session import (
     StoreContext,
     StoreStats,
 )
+from shopify_spy._utils import canonicalize_url
 
 logger = logging.getLogger("shopify_spy")
 
@@ -116,7 +117,18 @@ _BLIND_PROBES = ("woocommerce", "magento", "wix")
 # answered had one, so a Wix probe there would cost each generic store a request
 _MARKERLESS_PROBES = tuple(p for p in ORDER if p != "wix")
 _NO_RESPONSE = "no response"
+# The share of the store's remaining bail time /products.json gets: a store that is
+# slow to answer it 404 (WordPress, say) would otherwise leave the homepage none
+_PRODUCTS_SHARE = 1 / 3
 _NOT_CONFIRMED = "not confirmed"
+
+
+class _CapExpired(Exception):  # noqa: N818 - control flow, not an error
+    """A detection request ran past its share of the bail time."""
+
+    def __init__(self, budget: float) -> None:
+        super().__init__(f"no answer within {budget:.1f}s")
+        self.budget = budget
 
 
 def markers(text: str) -> list[str]:
@@ -163,6 +175,7 @@ class _Detection:
         # The counted request in flight, whose counts join if detection is cancelled
         self.in_flight: StoreStats | None = None
         self.answered = False  # /products.json got a response that wasn't a refusal
+        self.products_slow = False  # /products.json ran past its share of the bail time
         # The homepage got an HTTP error response, whose counts name the failure (a
         # 200 challenge page's don't: alone they would make the store "empty")
         self.homepage_failed = False
@@ -172,6 +185,8 @@ class _Detection:
         self.inconclusive = False  # a request was refused, failed or ran out of time
         self.waiting_on: str | None = None
         self.probed: dict[str, list[str]] = {}  # probe names by outcome, until noted
+        # The 2xx page /products.json ended on, past any redirect
+        self.landed: Response | None = None
 
     def note(self, fact: str, *, inconclusive: bool = True) -> None:
         self.facts.append(fact)
@@ -215,10 +230,22 @@ class _Detection:
         self.in_flight = self.products_stats
         self.waiting_on = "/products.json"
         try:
-            response = await self.session.get(url, kind=DETECT_PRODUCTS, stats=self.products_stats)
+            response = await self.get_within(
+                _PRODUCTS_SHARE, url, kind=DETECT_PRODUCTS, stats=self.products_stats
+            )
         except RequestFailed as exc:
             logger.info("Detection: %s failed: %s", url, exc)
             self.note("/products.json got no response")
+            response = None
+        except _CapExpired as exc:
+            # A store that takes this long to say 404 is seldom Shopify; leave the
+            # homepage its time
+            logger.info("Detection: no answer from %s within %.1fs", url, exc.budget)
+            self.note(
+                f"/products.json didn't answer within {exc.budget:.1f}s "
+                "(a third of the remaining bail time)"
+            )
+            self.products_slow = True
             response = None
         else:
             if (outcome := _outcome(response)) is not None:
@@ -227,6 +254,9 @@ class _Detection:
         self.answered = not _refused(response)
         if response is None:
             return None
+        if response.ok and not is_challenge(response):
+            # Where a redirect took it, such as the homepage, which step 2 needn't fetch again
+            self.landed = response
         # A 403 was never retried on a switched profile, so a Shopify adapter chosen
         # later fetches page 1 itself, as a pinned run would
         if ctx.products and response.status != 403:
@@ -273,12 +303,11 @@ class _Detection:
             self.note("the homepage had no platform markers", inconclusive=False)
         return await self.read_markers(found)
 
-    async def fetch_homepage(self, url: str) -> tuple[Response | None, str | None]:
-        """The homepage's response, or why there is none when it failed or ran past
-        its time cap: with --bail, half the store's remaining bail time, since a slow
-        homepage leaves the JSON endpoints time to answer."""
+    async def get_within(self, share: float, url: str, **kwargs: Any) -> Response | None:
+        """``session.get`` capped, with --bail, at ``share`` of the store's remaining
+        bail time; raises _CapExpired when the cap ends it."""
         left = self.session.bail_time_left()
-        budget = None if left is None else left / 2
+        budget = None if left is None else left * share
         deadline = asyncio.timeout(None)
         loop = asyncio.get_running_loop()
         bail_at = self.session.bail_deadline
@@ -296,31 +325,51 @@ class _Detection:
             else:
                 deadline.reschedule(loop.time())
 
-        self.in_flight = self.homepage_stats
-        self.waiting_on = "the homepage"
         try:
             async with deadline:
                 if cap is not None:
                     timer = loop.call_at(cap, expire)
                 try:
-                    response = await self.session.get(
-                        url, kind=DETECT_HOMEPAGE, stats=self.homepage_stats
-                    )
+                    return await self.session.get(url, **kwargs)
                 finally:
                     if timer is not None:
                         timer.cancel()
         except TimeoutError:
             if not deadline.expired():
                 raise
-            response, why = None, f"no answer from {url} within {budget:.1f}s"
+            assert budget is not None
+            raise _CapExpired(budget) from None
+
+    async def fetch_homepage(self, url: str) -> tuple[Response | None, str | None]:
+        """The homepage's response, or why there is none when it failed or ran past
+        its time cap: with --bail, half the store's remaining bail time, since a slow
+        homepage leaves the JSON endpoints time to answer. A response /products.json
+        was redirected to is reused rather than fetched again."""
+        known = None
+        if self.landed is not None:
+            known = {canonicalize_url(self.landed.url): self.landed}
+        self.in_flight = self.homepage_stats
+        self.waiting_on = "the homepage"
+        try:
+            response = await self.get_within(
+                0.5, url, kind=DETECT_HOMEPAGE, stats=self.homepage_stats, known=known
+            )
+        except _CapExpired as exc:
+            response, why = None, f"no answer from {url} within {exc.budget:.1f}s"
             self.note(
-                f"the homepage didn't answer within {budget:.1f}s (half the remaining bail time)"
+                f"the homepage didn't answer within {exc.budget:.1f}s "
+                "(half the remaining bail time)"
             )
         except RequestFailed as exc:
             response, why = None, f"{url} failed: {exc}"
             self.note("the homepage got no response")
         else:
             why = None
+            if response is not None and response is self.landed:
+                # Counted for the homepage too, as its own request would have been: only
+                # one of the two joins the store's (the adapter takes one prefetch)
+                self.homepage_stats.responses += 1
+                self.homepage_stats.by_status[response.status] += 1
         # Not in a finally: a cancellation leaves it set, for detect() to join
         self.in_flight = None
         return response, why
@@ -350,9 +399,9 @@ class _Detection:
 
     async def no_homepage(self, why: str) -> str | None:
         """The homepage failed or ran past its time cap: nothing refused if
-        /products.json answered, so probe and fall back to generic."""
+        /products.json answered or was only slow, so probe and fall back to generic."""
         logger.info("Detection: %s", why)
-        if not self.answered:
+        if not (self.answered or self.products_slow):
             return self.failed(why)
         self.restore_identity()
         return await self.probe(_BLIND_PROBES) or self.not_detected()
