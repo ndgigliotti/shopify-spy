@@ -11,7 +11,6 @@ import http.client
 import http.server
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
@@ -31,12 +30,6 @@ DISALLOW_ALL = b"User-agent: *\nDisallow: /\n"
 SITE_OWNER_BLOCK_ALL = "User-agent: shopify-spy\nDisallow: /\n"
 SITE_OWNER_BLOCK_PATH = "User-agent: shopify-spy\nDisallow: /products.json\n"
 SITE_OWNER_CRAWL_DELAY = "User-agent: shopify-spy\nCrawl-delay: {}\n"
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _woo_prices(price, regular):
