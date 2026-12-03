@@ -7,17 +7,34 @@ on:
     branches: [master]
 
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
 
     steps:
       - uses: actions/checkout@v4
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Lint
+        run: uv run --only-dev ruff check . && uv run --only-dev ruff format --check .
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        suite: [unit, e2e]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
 
       - name: Set up Python ${{ matrix.python-version }}
         run: uv python install ${{ matrix.python-version }}
@@ -25,14 +42,10 @@ jobs:
       - name: Install dependencies
         run: uv sync --python ${{ matrix.python-version }}
 
-      - name: Lint
-        run: uv run ruff check . && uv run ruff format --check .
-
-      - name: Test
-        run: uv run pytest -v
-
-      - name: End-to-end diagnosis tests
-        run: uv run pytest -v -m e2e
+      # The tests mostly wait on timers and local sockets, so twice as many workers as
+      # the runner's 4 cores still finish faster; the timing tests hold up under that
+      - name: Test (${{ matrix.suite }})
+        run: uv run pytest -v -n 8 ${{ matrix.suite == 'e2e' && '-m e2e' || '' }}
 
   platforms:
     # Signals, paths and event loops differ on Windows and macOS
@@ -46,6 +59,8 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
 
       - name: Set up Python
         run: uv python install 3.13
@@ -54,10 +69,10 @@ jobs:
         run: uv sync --python 3.13
 
       - name: Test
-        run: uv run pytest -v
+        run: uv run pytest -v -n 8
 
       - name: curl_cffi fetcher tests
-        run: uv run pytest -v -m e2e tests/test_fetch_curl_cffi.py
+        run: uv run pytest -v -n 8 -m e2e tests/test_fetch_curl_cffi.py
 
   secrets:
     runs-on: ubuntu-latest
@@ -90,5 +105,6 @@ jobs:
       - name: Install Nix
         uses: cachix/install-nix-action@v31
 
+      # The check phase runs the unit and e2e suites under pytest-xdist
       - name: Build and test the flake
         run: nix flake check -L
