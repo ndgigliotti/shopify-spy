@@ -29,7 +29,7 @@ from shopify_spy._shopify import _looks_like_woocommerce
 from shopify_spy._utils import dicts, normalize_url, origin
 from shopify_spy._woocommerce import _looks_like_shopify
 
-__all__ = ["get_api_url", "run"]
+__all__ = ["get_api_url", "get_count_url", "run"]
 
 logger = logging.getLogger("shopify_spy")
 
@@ -39,11 +39,12 @@ PAGE_SIZE = 100
 STORE_CONFIG_PATH = f"{API_PATH}?{urllib.parse.urlencode({'query': '{storeConfig{store_name}}'})}"
 
 # Only fields every 2.4.x release from 2.4.1 (which added uid) has on
-# ProductInterface: an unknown field fails the whole query. %d slots, not
-# str.format, because of GraphQL's braces
-_QUERY = " ".join(
+# ProductInterface, since an unknown field fails the whole query, plus the
+# module-added _OPTIONAL_FIELDS, which a store without the module rejects. The
+# listing argument goes in front of this selection (see _query)
+_SELECTION = tuple(
     """
-{ products(search: "", pageSize: %d, currentPage: %d) {
+{
     total_count
     page_info { current_page page_size total_pages }
     items {
@@ -70,6 +71,13 @@ _QUERY = " ".join(
 } }
 """.split()
 )
+# Fields a Magento module adds (stock_status: Magento_CatalogInventoryGraphQl), left
+# out of the query once a store rejects them
+_OPTIONAL_FIELDS = frozenset({"stock_status"})
+_UNKNOWN_FIELD = re.compile(r'Cannot query field "(\w+)" on type')
+# filter: {} lists the catalog-visible products; search: "" the search-visible ones,
+# which leaves out products whose visibility is "Catalog" only
+_LISTINGS = {"filter": "filter: {}", "search": 'search: ""'}
 
 _PAGE_SIZE_ERROR = re.compile(r"page ?size", re.I)
 # "currentPage value 5 specified is greater than the 4 page(s) available."
@@ -80,11 +88,37 @@ class MagentoError(Exception):
     """The store's ``/graphql`` answered the first page without products."""
 
 
-def get_api_url(store_url: str, page: int = 1, page_size: int = PAGE_SIZE) -> str:
-    """Build the GraphQL GET URL for the given store, page and page size."""
+def get_api_url(
+    store_url: str,
+    page: int = 1,
+    page_size: int = PAGE_SIZE,
+    *,
+    listing: str = "filter",
+    dropped: frozenset[str] = frozenset(),
+) -> str:
+    """Build the GraphQL GET URL for the given store, page and page size, paging
+    ``listing`` (``"filter"`` or ``"search"``) without the ``dropped`` fields."""
+    return _url(store_url, _query(listing, page_size, page, dropped))
+
+
+def get_count_url(store_url: str, listing: str = "search") -> str:
+    """Build the GraphQL GET URL that asks only for ``listing``'s ``total_count``."""
+    return _url(
+        store_url,
+        f"{{ products({_LISTINGS[listing]}, pageSize: 1, currentPage: 1) {{ total_count }} }}",
+    )
+
+
+def _query(listing: str, page_size: int, page: int, dropped: frozenset[str]) -> str:
+    selection = " ".join(token for token in _SELECTION if token not in dropped)
+    head = f"products({_LISTINGS[listing]}, pageSize: {page_size}, currentPage: {page})"
+    return f"{{ {head} {selection}"
+
+
+def _url(store_url: str, query: str) -> str:
     parsed = normalize_url(store_url)
-    query = urllib.parse.urlencode({"query": _QUERY % (page_size, page)})
-    return urllib.parse.urlunparse((parsed.scheme, parsed.netloc, API_PATH, "", query, ""))
+    encoded = urllib.parse.urlencode({"query": query})
+    return urllib.parse.urlunparse((parsed.scheme, parsed.netloc, API_PATH, "", encoded, ""))
 
 
 async def run(ctx: StoreContext, emit: Emit) -> bool:
