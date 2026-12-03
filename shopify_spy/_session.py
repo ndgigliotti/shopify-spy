@@ -388,6 +388,26 @@ async def _fetch_robots(
     return rules, landed
 
 
+def _visit(url: str, visits: Counter[str]) -> str:
+    """Count a hop to ``url``; return its canonical form, or raise RequestFailed
+    when redirects keep coming back to it."""
+    key = canonicalize_url(url)
+    visits[key] += 1
+    if visits[key] > MAX_VISITS_PER_URL:
+        raise RequestFailed(url, "redirect loop")
+    return key
+
+
+def _followed_redirect(url: str, response: Response) -> str | None:
+    """The URL a response redirects to, or None if it ends the request."""
+    if response.status not in REDIRECT_STATUSES:
+        return None
+    target = _redirect_target(url, response.location)
+    if target is not None:
+        logger.debug("Redirecting (%d) to %s from %s", response.status, target, url)
+    return target
+
+
 def _redirect_target(url: str, location: str | None) -> str | None:
     """The absolute http(s) URL a redirect points to, or None if it can't be followed."""
     if not location:
@@ -588,25 +608,18 @@ class StoreSession:
         if kind.dedupe and self._is_duplicate(url):
             return None
         visits: Counter[str] = Counter()
+        stats = self.stats if stats is None else stats
         for _ in range(MAX_REDIRECTS + 1):
-            key = canonicalize_url(url)
-            if known is not None and (response := known.get(key)) is not None:
+            key = _visit(url, visits)
+            if (reused := (known or {}).get(key)) is not None:
                 logger.debug("Reusing the response already fetched from %s", url)
-                return response
-            visits[key] += 1
-            if visits[key] > MAX_VISITS_PER_URL:
-                raise RequestFailed(url, "redirect loop")
-            response = await self._fetch_with_retries(
-                url, kind, self.stats if stats is None else stats, headers=headers
-            )
+                return reused
+            response = await self._fetch_with_retries(url, kind, stats, headers=headers)
             if response is None:
                 return None
-            if not (follow_redirects and response.status in REDIRECT_STATUSES):
-                return response
-            target = _redirect_target(url, response.location)
+            target = _followed_redirect(url, response) if follow_redirects else None
             if target is None:
                 return response
-            logger.debug("Redirecting (%d) to %s from %s", response.status, target, url)
             # Several URLs redirecting to one page yield it once, like Scrapy's dupefilter
             if kind.dedupe and self._is_duplicate(target):
                 return None
