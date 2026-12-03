@@ -25,6 +25,7 @@ from tests.flow_support import (
     bc_token,
     bigcommerce_api,
     bulk_url,
+    magento_count_url,
     magento_url,
     product_page,
     products,
@@ -1013,6 +1014,7 @@ def test_crawl_delay_waits_during_detection_are_excused_from_bail(rule):
         STORE_API_PROBE,
         STORE_CONFIG,
         magento_url(1),
+        magento_count_url(),
     ]
 
 

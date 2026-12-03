@@ -533,7 +533,14 @@ _SCRAPE_DOC = """
             in the Store API's shape with ``source="product_page"``. Magento
             stores are read through the
             storefront GraphQL API at ``/graphql``, in the default store view and
-            its currency; there are no Magento collections. BigCommerce stores are
+            its currency; there are no Magento collections. It pages the
+            catalog-visible products (``filter: {{}}``), then asks for the
+            search-visible count and pages that listing too when it is larger;
+            ``stock_status`` is left out on a store without the inventory module.
+            When the first page can't be used (a 404, a robots.txt rule against
+            the query, or a GraphQL error), the product pages are read instead, as
+            ``generic`` reads them (``source="product_page"``, and
+            ``StoreResult.products_from`` says ``product pages``). BigCommerce stores are
             read through the Storefront GraphQL API at ``/graphql`` (or the
             ``mybigcommerce.com`` endpoint a headless storefront's page names), with
             the public API token the storefront's homepage carries, in the default
@@ -730,7 +737,8 @@ _SCRAPE_DOC = """
     (429), not found, unavailable (5xx), times out, can't be reached, or errors
     (status ``error``: an unexpected error, a Shopify store whose sitemap lists
     products but none could be read, a Magento store whose ``/graphql`` answered
-    without products, with the GraphQL message in ``StoreResult.errors``, a
+    without products and whose product pages gave none, with the GraphQL message
+    and the product pages' outcome in ``StoreResult.errors``, a
     BigCommerce store without a token on its homepage, or whose ``/graphql``
     answered without products, a generic store whose sitemaps weren't found, a
     generic or Squarespace store whose pages have no Product data (with robots.txt
@@ -752,7 +760,9 @@ _SCRAPE_DOC = """
     says which, and the ``hint`` carries it. A store's ``hint`` and ``products_from``
     also name the ``myshopify.com`` domain a headless store's products came from, or
     say that a PrestaShop store's came from its product pages (``products_from`` is
-    then "product pages", as it is for a Wix store read from its product pages), and
+    then "product pages", as it is for a Wix store read from its product pages;
+    a store read from its product pages with a ``stop_note`` gets that as its
+    ``hint`` instead), and
     a challenged store's ``hint`` and ``challenge`` the kind of Cloudflare challenge
     it answered with. Invalid URLs and options raise
     ValueError at call time. Requests to non-public addresses (loopback, private
@@ -765,7 +775,7 @@ _SCRAPE_DOC = """
     and ``image_urls`` (Magento, BigCommerce, generic, Squarespace, PrestaShop and
     Wix items also get ``html_url``; a generic item is the page's schema.org Product
     or ProductGroup node, with ``@type``, ``name``, ``offers`` and so on, and so is
-    a Squarespace, PrestaShop or Wix item with ``source="product_page"``; one with
+    a Squarespace, PrestaShop, Wix or Magento item with ``source="product_page"``; one with
     ``source="format_json"`` is the Squarespace product record, one with
     ``source="category_listing"`` the PrestaShop listing entry without its cart
     URLs, and one with ``source="catalog_api"`` the Wix catalog product, with its
