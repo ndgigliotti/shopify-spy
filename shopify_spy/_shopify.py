@@ -454,11 +454,10 @@ async def _page_products(
         pages += 1
         first = pages == 1
         base = origin(response.url)
-        if (unlisted := _unlisted(response, label, url, first)) is not None:
-            return done(unlisted)
-        data = response.json_or_none()
-        products = data.get("products") if isinstance(data, dict) else None
-        if products == [] and not first:
+        products = _listed_products(response, label, url, first)
+        if isinstance(products, Paging):
+            return done(products)
+        if not products:
             if sitemap is None:
                 return done(Paging.COMPLETE)
             if remaining is None:
@@ -469,13 +468,6 @@ async def _page_products(
             url = next_page_url(response.url)
             continue
         empty_run = 0
-        if not isinstance(products, list) or not products:
-            logger.info("%s empty for %s", label, url)
-            return done(Paging.FAILED)
-
-        parsed = urllib.parse.urlsplit(response.url)
-        store = parsed.netloc
-        base_url = f"{parsed.scheme}://{store}/products/"
         products = [p for p in products if isinstance(p, dict)]
         handles = {str(p["handle"]).lower() for p in products if p.get("handle")}
         new = handles - seen.handles
@@ -485,7 +477,7 @@ async def _page_products(
         # A server that ignores `page` would otherwise repeat this page forever. A
         # repeated bulk page says nothing about the products past it, so the sitemap
         # still has to fill the gap; a collection's are left to the sitemap anyway
-        if handles and (handles == previous if overlapping else not new):
+        if _repeated(handles, previous, new, overlapping=overlapping):
             logger.warning("%s page repeated earlier products; stopping at %s", label, response.url)
             return done(Paging.COMPLETE if overlapping else Paging.FAILED)
         previous = handles
@@ -498,23 +490,37 @@ async def _page_products(
         emitted = _unemitted(products, new, handleless=not overlapping)
         # Only emitted products' IDs: one a collection leaves out is read from the sitemap
         seen.ids |= {str(p["id"]) for p in emitted if p.get("id") is not None}
-        for product in emitted:
-            handle = product.get("handle", "")
-            await emit(
-                {
-                    "product": product,
-                    "url": f"{base_url}{handle}.json",
-                    "store": store,
-                    "platform": "shopify",
-                    "image_urls": image_urls(product, ctx.images),
-                }
-            )
+        await _emit_products(ctx, emit, emitted, response.url)
         if remaining == set():
             return done(Paging.COMPLETE)
         if pages >= MAX_PAGES:
             logger.info("%s reached Shopify's 100-page limit at %s", label, response.url)
             return done(Paging.CAPPED)
         url = next_page_url(response.url)
+
+
+def _repeated(handles: set[str], previous: set[str], new: set[str], *, overlapping: bool) -> bool:
+    """Whether a page repeats earlier products: a collection page the one before it,
+    a bulk page when none of its products is new."""
+    return bool(handles) and (handles == previous if overlapping else not new)
+
+
+async def _emit_products(
+    ctx: StoreContext, emit: Emit, products: list[dict[str, Any]], page_url: str
+) -> None:
+    """Emit a list page's products under the host that answered it."""
+    parsed = urllib.parse.urlsplit(page_url)
+    base_url = f"{parsed.scheme}://{parsed.netloc}/products/"
+    for product in products:
+        await emit(
+            {
+                "product": product,
+                "url": f"{base_url}{product.get('handle', '')}.json",
+                "store": parsed.netloc,
+                "platform": "shopify",
+                "image_urls": image_urls(product, ctx.images),
+            }
+        )
 
 
 def _empty_page_ends(
@@ -558,6 +564,19 @@ def _unemitted(
             pending.discard(handle)
             kept.append(product)
     return kept
+
+
+def _listed_products(response: Response, label: str, url: str, first: bool) -> list[Any] | Paging:
+    """A list page's products, empty past the first page at the end of the list, or
+    how paging ends on an answer that isn't a list page."""
+    if (unlisted := _unlisted(response, label, url, first)) is not None:
+        return unlisted
+    data = response.json_or_none()
+    products = data.get("products") if isinstance(data, dict) else None
+    if not isinstance(products, list) or (first and not products):
+        logger.info("%s empty for %s", label, url)
+        return Paging.FAILED
+    return products
 
 
 def _unlisted(response: Response, label: str, url: str, first: bool) -> Paging | None:
