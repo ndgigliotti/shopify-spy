@@ -91,7 +91,7 @@ def stores():
 
     def start(scenario="shopify"):
         handler = type(f"S_{scenario}", (_Store,), {"scenario": scenario, "arrivals": []})
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
@@ -134,7 +134,7 @@ def proxies():
 
     def start(mode="forward"):
         handler = type(f"P_{mode}", (_Proxy,), {"mode": mode, "records": [], "seen": []})
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)

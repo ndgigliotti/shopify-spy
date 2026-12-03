@@ -15,7 +15,7 @@ import pytest
 
 from shopify_spy._wix import API_PATH, PAGE_SIZE, STORES_APP_ID, TOKENS_PATH
 from tests.flow_support import product_page, sitemapindex, urlset, wix_page, wix_product
-from tests.test_e2e_diagnosis import _free_port, _run_entries
+from tests.test_e2e_diagnosis import _run_entries
 
 pytestmark = pytest.mark.e2e
 
@@ -144,7 +144,7 @@ def stores():
     def start(scenario):
         state = new_state()
         handler = type(f"W_{scenario}", (_Handler,), {"scenario": scenario, "state": state})
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)

@@ -321,7 +321,7 @@ def stores():
     def start(scenario):
         attrs = {"scenario": scenario, "hits": {}, "agents": [], "arrivals": []}
         handler = type(f"H_{scenario}", (_Handler,), attrs)
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers[scenario] = server
@@ -582,7 +582,7 @@ class _ForwardingProxy(http.server.BaseHTTPRequestHandler):
 @pytest.fixture
 def forwarding_proxy():
     handler = type("Proxy", (_ForwardingProxy,), {"records": []})
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server.server_address[1], handler.records
@@ -658,7 +658,7 @@ class _MyshopifyProxy(_ForwardingProxy):
 @pytest.fixture
 def myshopify_proxy():
     handler = type("Proxy", (_MyshopifyProxy,), {"records": []})
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server.server_address[1], handler.records
