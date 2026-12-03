@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from shopify_spy._fetch import Response
-from shopify_spy._session import Emit, RequestFailed, StoreContext
+from shopify_spy._session import Emit, FieldErrors, RequestFailed, StoreContext, plural
 from shopify_spy._shopify import _looks_like_woocommerce
 from shopify_spy._utils import dicts, normalize_url, origin
 from shopify_spy._woocommerce import _looks_like_shopify
@@ -183,7 +183,9 @@ class _Reader:
         self.listing: _Listing = "filter"
         self.dropped: frozenset[str] = frozenset()
         self.emitted: set[str] = set()  # product keys emitted by any listing
-        self.missed = False  # whether a resolver failed on an item
+        self.missed = 0  # items a resolver failed on
+        self.missed_first = ""  # where the first was, and the GraphQL message
+        self.field_errors = FieldErrors("listing")
 
     def url(self, page: int, listing: _Listing | None = None) -> str:
         listing = listing or self.listing
@@ -320,36 +322,70 @@ class _Reader:
 
     async def _page_listing(self, listing: _Listing, first: _First | None = None) -> _Pass:
         """Page ``listing`` from page 1 (``first`` when it was already read),
-        emitting the products no listing emitted before."""
+        emitting the products no listing emitted before. A listing that stops short
+        sets its own ``"listing:<listing>"`` note."""
         seen = _Seen()
         page, total = 1, None
         while True:
-            answer: _Answer | None = first or await self._get_page(listing, page)
+            answer = first or await self._get_page(listing, page)
             first = None
-            if answer is None:
-                return _Pass(False, False, total, seen.unique)
+            if isinstance(answer, str):
+                where = _where(self.url(page, listing), page, listing)
+                ended = _Pass(False, False, total, seen.unique)
+                return self._stopped(listing, where, answer, ended)
             response, products, problem = answer
-            where = f"{_endpoint(response.url)} page {page}"
-            if listing != "filter":
-                where += f" of the {listing} listing"
+            where = _where(response.url, page, listing)
             if products is None:
-                return _unread_page(response, problem, where, total, seen.unique)
-            self.missed = _missed_items(response, products["items"], problem, where) or self.missed
+                why = _unread_page(response, problem, where)
+                ended = _Pass(why is None, why is None, total, seen.unique)
+                return self._stopped(listing, where, why, ended)
+            self._count_errors(response, products["items"], problem, where)
             if page == 1:
                 self.size = _effective_page_size(products, self.size, where)
             total = _int(products.get("total_count"))
             ended = await self._take_page(response, products, seen, where, page)
             if ended is not None:
-                return ended
+                return self._stopped(listing, where, ended[1], ended[0])
             page += 1
             # Past a redirect (http to https, apex to www), not through it on every page
             self.base = origin(response.url)
 
-    async def _get_page(self, listing: _Listing, page: int) -> _Answer | None:
-        response = await _get(self.ctx, self.url(page, listing))
+    async def _get_page(self, listing: _Listing, page: int) -> _Answer | str:
+        """The page's answer, or why there is none."""
+        stats = self.ctx.session.stats
+        blocked = stats.robots_disallowed
+        try:
+            response = await self.ctx.session.get(self.url(page, listing))
+        except RequestFailed as exc:
+            logger.info("Magento GraphQL request failed: %s", exc)
+            return f"request failed: {exc}"
         if response is None:
-            return None
+            return "blocked by robots.txt" if stats.robots_disallowed > blocked else "no response"
         return response, *_read_page(response)
+
+    def _stopped(self, listing: _Listing, where: str, why: str | None, ended: _Pass) -> _Pass:
+        """Note why ``listing`` stopped short, when it did (``why``); return ``ended``."""
+        if why is not None:
+            self.ctx.note(f"listing:{listing}", f"{listing} listing stopped at {where}: {why}")
+        return ended
+
+    def _count_errors(
+        self, response: Response, items: list[Any], problem: str | None, where: str
+    ) -> None:
+        """Count a page's GraphQL errors before its products are emitted: items a
+        resolver failed on, else fields an error nulled."""
+        if problem is None:
+            return
+        if failed := _missed_items(response, items, problem, where):
+            self.missed += failed
+            self.missed_first = self.missed_first or f"{where}: {problem}"
+            self.ctx.note(
+                "unresolved",
+                f"{plural(self.missed, 'product')} failed to resolve "
+                f"(first on {self.missed_first})",
+            )
+        else:
+            self.field_errors.add(self.ctx, where, problem)
 
     async def _take_page(
         self,
@@ -358,20 +394,22 @@ class _Reader:
         seen: _Seen,
         where: str,
         page: int,
-    ) -> _Pass | None:
-        """Emit a page's new products; return how the listing ended, or None to read
-        the next page."""
+    ) -> tuple[_Pass, str | None] | None:
+        """Emit a page's new products; return how the listing ended and why it fell
+        short, if it did, or None to read the next page."""
         total = _int(products.get("total_count"))
         last = _int(_dig(products, "page_info", "total_pages"))
         batch = dicts(products["items"])
         if not batch:
-            return _Pass(seen.finish(total, where), True, total, seen.unique)
+            why = seen.finish(total, where)
+            return _Pass(why is None, True, total, seen.unique), why
         logger.info("Magento: %d products from %s", len(batch), where)
         fresh = seen.fresh(batch)
         if fresh is None:
             # A server ignoring currentPage would otherwise repeat this page forever
             logger.warning("Page repeated earlier products; stopping at %s", where)
-            return _Pass(False, False, total, seen.unique)
+            why = "the page repeated earlier products"
+            return _Pass(False, False, total, seen.unique), why
         for product in fresh:
             key = _key(product)
             if key is not None:
@@ -380,7 +418,8 @@ class _Reader:
                 self.emitted.add(key)
             await self.emit(_item(product, response, self.ctx.images))
         if _last_page(page, self.size, total, last):
-            return _Pass(seen.finish(total, where), True, total, seen.unique)
+            why = seen.finish(total, where)
+            return _Pass(why is None, True, total, seen.unique), why
         return None
 
     async def _search_too(self, listed: _Pass) -> bool:
@@ -427,17 +466,20 @@ def _last_page(page: int, size: int, total: int | None, last: int | None) -> boo
     return total is not None and page * size >= total
 
 
-def _unread_page(
-    response: Response, problem: str | None, where: str, total: int | None, unique: int
-) -> _Pass:
-    """How a listing ended on a page without products: past its end, or failed."""
+def _where(url: str, page: int, listing: _Listing) -> str:
+    where = f"{_endpoint(url)} page {page}"
+    return where if listing == "filter" else f"{where} of the {listing} listing"
+
+
+def _unread_page(response: Response, problem: str | None, where: str) -> str | None:
+    """Why a listing failed on a page without products; None past its end."""
     if problem is not None and _PAST_END_ERROR.search(problem):
-        return _Pass(True, True, total, unique)
+        return None
     if problem is None:
         logger.info("Magento GraphQL returned %d for %s", response.status, where)
-    else:
-        logger.warning("Magento GraphQL failed for %s: %s", where, problem)
-    return _Pass(False, False, total, unique)
+        return f"HTTP {response.status}"
+    logger.warning("Magento GraphQL failed for %s: %s", where, problem)
+    return problem
 
 
 async def _product_pages(ctx: StoreContext, emit: Emit, reason: str, *, may_return: bool) -> bool:
@@ -521,14 +563,12 @@ def _effective_page_size(products: dict[str, Any], size: int, where: str) -> int
     return answered
 
 
-def _missed_items(response: Response, items: list[Any], problem: str | None, where: str) -> bool:
-    """Log a page's GraphQL errors; return whether a resolver failed on an item."""
-    if problem is None:
-        return False
+def _missed_items(response: Response, items: list[Any], problem: str, where: str) -> int:
+    """Log a page's GraphQL errors; return how many items a resolver failed on."""
     logger.warning("Magento GraphQL answered with errors for %s: %s", where, problem)
     if failed := _failed_items(response, items):
         logger.warning("Magento: %d products failed to resolve on %s", failed, where)
-    return failed > 0
+    return failed
 
 
 def _failed_items(response: Response, items: list[Any]) -> int:
@@ -580,8 +620,8 @@ class _Seen:
             fresh.append(product)
         return fresh
 
-    def finish(self, total: int | None, where: str) -> bool:
-        """Whether the store got to the end, now that paging has.
+    def finish(self, total: int | None, where: str) -> str | None:
+        """Why the store didn't get to the end, now that paging has; None if it did.
 
         Fewer products than ``total_count`` can be ones the storefront hides (such
         as out-of-stock ones); with a repeat, the page order shifted between pages,
@@ -589,15 +629,18 @@ class _Seen:
         """
         unique = self.unique
         if total is None or unique >= total:
-            return True
+            return None
+        shifted = "some repeated, so the page order shifted"
         logger.warning(
             "Magento: %d products, fewer than total_count %d, from %s%s",
             unique,
             total,
             where,
-            "; some repeated, so the page order shifted" if self.repeats else "",
+            f"; {shifted}" if self.repeats else "",
         )
-        return not self.repeats
+        if not self.repeats:
+            return None
+        return f"{unique} products, fewer than total_count {total}, and {shifted}"
 
 
 def _key(product: dict[str, Any]) -> str | None:

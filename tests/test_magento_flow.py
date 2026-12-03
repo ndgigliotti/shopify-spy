@@ -50,6 +50,9 @@ def errors(*messages):
     return {"errors": [{"message": m} for m in messages]}
 
 
+ENDPOINT = f"{STORE}/graphql"
+
+
 def scrape_mg(routes, **options):
     return scrape(routes, platform="magento", **options)
 
@@ -224,6 +227,7 @@ def test_later_page_without_products_is_partial(spec, caplog):
     assert fetcher.count(magento_url(3)) == 0
     assert result.stores[0].status == "partial"
     assert "Magento GraphQL failed" in caplog.text
+    assert result.stores[0].stop_note.startswith(f"filter listing stopped at {ENDPOINT} page 2: ")
 
 
 def test_errors_alongside_items_are_logged(caplog):
@@ -233,6 +237,10 @@ def test_errors_alongside_items_are_logged(caplog):
     assert len(items) == 1
     assert result.stores[0].status == "ok"
     assert "Could not resolve image" in caplog.text
+    assert result.stores[0].stop_note == (
+        "1 listing page answered with GraphQL errors, so some product fields are missing "
+        f"(first on {ENDPOINT} page 1: Could not resolve image)"
+    )
 
 
 @pytest.mark.parametrize(
@@ -281,6 +289,21 @@ def test_failure_on_a_later_page_is_partial(failure):
     assert fetcher.count(magento_url(3)) == 0
     assert result.stores[0].status == "partial"
     assert not result.stores[0].complete
+    note = result.stores[0].stop_note
+    assert note.startswith(f"filter listing stopped at {ENDPOINT} page 2: ")
+    assert ("request failed" if isinstance(failure, Exception) else "HTTP ") in note
+
+
+def test_robots_txt_on_a_later_page_is_noted():
+    routes = {
+        f"{STORE}/robots.txt": (200, "User-agent: *\nDisallow: /*2%29"),
+        magento_url(1): page(100, 0, 300),
+        magento_url(2): page(100, 100, 300),
+    }
+    items, result, _ = scrape_mg(routes)
+    assert len(items) == 100
+    note = result.stores[0].stop_note
+    assert note == f"filter listing stopped at {ENDPOINT} page 2: blocked by robots.txt"
 
 
 def test_robots_txt_blocks_graphql():
@@ -328,6 +351,9 @@ def test_repeated_page_stops(caplog):
     assert fetcher.count(magento_url(3)) == 0
     assert result.stores[0].status == "partial"
     assert "repeated" in caplog.text
+    assert result.stores[0].stop_note == (
+        f"filter listing stopped at {ENDPOINT} page 2: the page repeated earlier products"
+    )
 
 
 def test_shortfall_without_repeats_stays_ok(caplog):
@@ -338,6 +364,7 @@ def test_shortfall_without_repeats_stays_ok(caplog):
     assert result.stores[0].status == "ok"
     assert result.stores[0].complete
     assert "100 products, fewer than total_count 250" in caplog.text
+    assert result.stores[0].stop_note is None
 
 
 def test_shortfall_with_a_repeat_is_partial(caplog):
@@ -351,6 +378,10 @@ def test_shortfall_with_a_repeat_is_partial(caplog):
     assert result.stores[0].status == "partial"
     assert not result.stores[0].complete
     assert "199 products, fewer than total_count 200" in caplog.text
+    assert result.stores[0].stop_note == (
+        f"filter listing stopped at {ENDPOINT} page 2: 199 products, fewer than "
+        "total_count 200, and some repeated, so the page order shifted"
+    )
 
 
 def test_limit_stops_exactly():
@@ -416,6 +447,28 @@ def test_a_null_item_with_an_error_is_partial(caplog):
     assert [i["sku"] for i in items] == ["SKU1"]
     assert result.stores[0].status == "partial"
     assert not result.stores[0].complete
+    assert result.stores[0].stop_note == (
+        f"1 product failed to resolve (first on {ENDPOINT} page 1: Internal server error)"
+    )
+
+
+def test_null_items_on_later_pages_add_up():
+    error = {"message": "Internal server error", "path": ["products", "items", 35, "price_range"]}
+    second = [*(mg_product(i) for i in range(100, 135)), None, mg_product(136)]
+    third = [None, mg_product(201)]
+    later = {"message": "Other", "path": ["products", "items", 0]}
+    routes = {
+        magento_url(1): page(100, 0, 202),
+        magento_url(2): answer(second, 202, errors=[error]),
+        magento_url(3): answer(third, 202, errors=[later]),
+    }
+    items, result, _ = scrape_mg(routes)
+    assert len(items) == 137
+    [s] = result.stores
+    assert (s.status, s.complete) == ("partial", False)
+    assert s.stop_note == (
+        f"2 products failed to resolve (first on {ENDPOINT} page 2: Internal server error)"
+    )
 
 
 def test_a_null_item_without_an_error_stays_complete():
@@ -731,6 +784,28 @@ def test_failed_search_pass_is_partial():
     assert len(items) == 3
     assert result.stores[0].status == "partial"
     assert not result.stores[0].complete
+    assert result.stores[0].stop_note == (
+        f"search listing stopped at {ENDPOINT} page 1 of the search listing: HTTP 503"
+    )
+
+
+def test_filter_and_search_listings_stopping_short_keep_both_reasons():
+    # The filter listing reads to its end short of total_count with a repeat
+    second = answer([mg_product(99)] + [mg_product(i) for i in range(100, 199)], 200)
+    routes = {
+        magento_url(1): page(100, 0, 200),
+        magento_url(2): second,
+        magento_count_url(): count(400),
+        search_url(1): page(100, 0, 400),
+        search_url(2): (502, ""),
+    }
+    items, result, _ = scrape_mg(routes, retries=0)
+    assert len(items) == 199
+    assert result.stores[0].stop_note == (
+        f"filter listing stopped at {ENDPOINT} page 2: 199 products, fewer than total_count "
+        "200, and some repeated, so the page order shifted; "
+        f"search listing stopped at {ENDPOINT} page 2 of the search listing: HTTP 502"
+    )
 
 
 @pytest.mark.parametrize("total", [3, 2])
