@@ -38,7 +38,7 @@ Design history and remaining roadmap: `.context/httpx-library-rewrite.md`.
 uv run --no-config pytest -m integration
 ```
 
-Tests marked `e2e` (`tests/test_e2e_*.py`) run the CLI against local HTTP servers that each play one store scenario (robots.txt blocks, redirects, retried 403s, hangs, a store past the 25,000-product bulk limit) and check the per-store status and output. They are also deselected by default. Servers bind port 0 and output goes under `tmp_path`, so tests stay safe under pytest-xdist. Run them after changing the diagnosis, the session layer or an adapter:
+Tests marked `e2e` (`tests/test_e2e_*.py`) run the CLI against local HTTP servers that each play one store scenario (robots.txt blocks, redirects, retried 403s, hangs, a store past the 25,000-product bulk limit) and check the per-store status and output. They are also deselected by default. Servers bind port 0, ports meant to refuse connections stay bound for the whole test, and output goes under `tmp_path`, so tests stay safe under pytest-xdist. Run them after changing the diagnosis, the session layer or an adapter:
 
 ```bash
 uv run --no-config pytest -n 8 -m e2e
