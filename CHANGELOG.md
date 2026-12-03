@@ -60,10 +60,10 @@
   that robots.txt fetched again on the first request there
   ([#179](https://github.com/ndgigliotti/shopify-spy/issues/179)).
 - A `/products.json` slow to answer 404 no longer uses up detection's bail-length
-  limit before the homepage is read: with `--bail`, it gets a third of the store's
-  remaining bail time to answer at all (retries after an answer aren't cut short),
-  and once cut short, a homepage that doesn't answer either
-  is followed by the endpoint probes. The default `--bail` is unchanged
+  limit before the homepage is read: with `--bail`, once it has taken a third of
+  the store's remaining bail time, the homepage is requested alongside it, and one
+  platform's homepage markers other than Shopify's settle detection without
+  waiting for it. The default `--bail` is unchanged
   ([#180](https://github.com/ndgigliotti/shopify-spy/issues/180)).
 - WooCommerce paging stops at the last page the Store API's `X-WP-TotalPages`
   header names, rather than spending a request on an empty page past it

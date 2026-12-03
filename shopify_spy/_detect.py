@@ -1,7 +1,9 @@
 """Platform detection for ``platform="auto"``: pick a store's adapter before scraping.
 
 1. ``/products.json``: a products list means Shopify, and that page is page 1 of the
-   bulk pass.
+   bulk pass. Past a third of the bail time, step 2 starts alongside it, and waits
+   for it unless the homepage markers name one platform other than Shopify; a page
+   it redirects to, such as the homepage, isn't requested again.
 2. The homepage, read for each platform's markers.
 3. Endpoint probes (the WooCommerce Store API, Magento's ``storeConfig``) when the
    markers are missing or conflict, or the homepage refused, failed or was slow
@@ -32,7 +34,7 @@ from shopify_spy import _shopify as shopify
 from shopify_spy import _wix as wix
 from shopify_spy import _woocommerce as woocommerce
 from shopify_spy._fetch import Response
-from shopify_spy._policy import is_challenge
+from shopify_spy._policy import is_challenge, now
 from shopify_spy._proxies import ProxySnapshot
 from shopify_spy._session import (
     DETECT_HOMEPAGE,
@@ -117,9 +119,9 @@ _BLIND_PROBES = ("woocommerce", "magento", "wix")
 # answered had one, so a Wix probe there would cost each generic store a request
 _MARKERLESS_PROBES = tuple(p for p in ORDER if p != "wix")
 _NO_RESPONSE = "no response"
-# The share of the store's remaining bail time /products.json gets before its first
-# response: a store that is slow to answer it 404 (WordPress, say) would otherwise
-# leave the homepage none
+# The share of the store's remaining bail time /products.json gets alone; then the
+# homepage is requested alongside it, so a store slow to answer it 404 (WordPress,
+# say) can't use up detection's time before the homepage is read
 _PRODUCTS_SHARE = 1 / 3
 _NOT_CONFIRMED = "not confirmed"
 
@@ -142,6 +144,14 @@ def markers(text: str) -> list[str]:
     if WEAK_SHOPIFY.search(text):
         return ["shopify"]
     return []
+
+
+def _page_markers(response: Response | None) -> list[str]:
+    """The platforms whose markers a homepage response carries; none for a challenge
+    or an error page."""
+    if response is None or not response.ok or is_challenge(response):
+        return []
+    return markers(response.text)
 
 
 def _join(names: list[str]) -> str:
@@ -173,10 +183,12 @@ class _Detection:
         self.session = ctx.session
         self.products_stats = StoreStats()
         self.homepage_stats = StoreStats()
-        # The counted request in flight, whose counts join if detection is cancelled
-        self.in_flight: StoreStats | None = None
+        # The counted requests in flight, whose counts join if detection is cancelled
+        self.in_flight: list[StoreStats] = []
         self.answered = False  # /products.json got a response that wasn't a refusal
-        self.products_slow = False  # /products.json ran past its share of the bail time
+        # /products.json, while the homepage is requested alongside it
+        self.pending: asyncio.Future[str | None] | None = None
+        self.leading = 0  # facts about /products.json, which come first
         # The homepage got an HTTP error response, whose counts name the failure (a
         # 200 challenge page's don't: alone they would make the store "empty")
         self.homepage_failed = False
@@ -192,6 +204,13 @@ class _Detection:
     def note(self, fact: str, *, inconclusive: bool = True) -> None:
         self.facts.append(fact)
         self.inconclusive = self.inconclusive or inconclusive
+
+    def note_products(self, fact: str) -> None:
+        """Note what /products.json got ahead of the homepage, which may have answered
+        first."""
+        self.note(fact)
+        self.facts.insert(self.leading, self.facts.pop())
+        self.leading += 1
 
     def summary(self) -> str | None:
         return "; ".join(self.facts) or None
@@ -217,9 +236,45 @@ class _Detection:
             self.session.stats.add(self.products_stats)
 
     async def run(self) -> str | None:
-        if (platform := await self.products()) is not None:
-            return platform
-        return await self.homepage()
+        probe = asyncio.ensure_future(self.products())
+        try:
+            if await self.probe_answered(probe):
+                return probe.result() or await self.homepage()
+            logger.info("Detection: requesting %s/ alongside a slow /products.json", self.ctx.url)
+            self.pending = probe
+            return await self.homepage()
+        finally:
+            probe.cancel()
+            # Left behind once a verdict came without it, so its error is no one's
+            probe.add_done_callback(lambda task: task.cancelled() or task.exception())
+
+    async def probe_answered(self, probe: asyncio.Future[str | None]) -> bool:
+        """Wait for the /products.json probe; False once it has had, with --bail, its
+        share of the store's remaining bail time, moved like the homepage's cap by
+        waits excused from --bail."""
+        left = self.session.bail_time_left()
+        bail_at = self.session.bail_deadline
+        if left is None or bail_at is None:
+            await probe
+            return True
+        end = now() + left * _PRODUCTS_SHARE
+        while not probe.done():
+            remaining = end + (self.session.bail_deadline or bail_at) - bail_at - now()
+            if remaining <= 0:
+                return False
+            await asyncio.wait({probe}, timeout=remaining)
+        return True
+
+    async def products_verdict(self, found: list[str]) -> str | None:
+        """The pending /products.json probe's platform, once it ends; not waited for
+        when the homepage markers ``found`` name one platform other than Shopify,
+        which settles it."""
+        if self.pending is None or (len(found) == 1 and found != ["shopify"]):
+            return None
+        self.waiting_on = "/products.json"
+        platform = await self.pending
+        self.pending = None
+        return platform
 
     async def products(self) -> str | None:
         """Step 1: "shopify" if /products.json answers a products list, else None."""
@@ -228,34 +283,20 @@ class _Detection:
             url = shopify.get_bulk_products_url(ctx.url)
         else:  # the collections-only adapter never pages products
             url = f"{ctx.url}/products.json?limit=1"
-        self.in_flight = self.products_stats
+        self.in_flight.append(self.products_stats)
         self.waiting_on = "/products.json"
         try:
-            response = await self.get_within(
-                _PRODUCTS_SHARE,
-                url,
-                kind=DETECT_PRODUCTS,
-                stats=self.products_stats,
-                unanswered=self.products_stats,
-            )
+            response = await self.session.get(url, kind=DETECT_PRODUCTS, stats=self.products_stats)
         except RequestFailed as exc:
             logger.info("Detection: %s failed: %s", url, exc)
-            self.note("/products.json got no response")
-            response = None
-        except _CapExpired as exc:
-            # A store that takes this long to say 404 is seldom Shopify; leave the
-            # homepage its time
-            logger.info("Detection: no answer from %s within %.1fs", url, exc.budget)
-            self.note(
-                f"/products.json didn't answer within {exc.budget:.1f}s "
-                "(a third of the remaining bail time)"
-            )
-            self.products_slow = True
+            self.note_products("/products.json got no response")
             response = None
         else:
             if (outcome := _outcome(response)) is not None:
-                self.note(f"/products.json {outcome}")
-        self.in_flight = None
+                self.note_products(f"/products.json {outcome}")
+        self.in_flight.remove(self.products_stats)
+        if self.pending is not None:
+            self.waiting_on = "the homepage"
         self.answered = not _refused(response)
         if response is None:
             return None
@@ -277,6 +318,9 @@ class _Detection:
         if self.session.proxy is not None:
             self.proxy_before = self.session.proxy.snapshot()
         response, why = await self.fetch_homepage(url)
+        found = _page_markers(response) if why is None else []
+        if (platform := await self.products_verdict(found)) is not None:
+            return platform
         if why is not None:
             return await self.no_homepage(why)
         if response is None:  # robots.txt disallows it
@@ -303,18 +347,13 @@ class _Detection:
         if _refused(response):
             return self.failed(f"{url} returned {status}")
         self.ctx.prefetch(url, response, self.homepage_stats)
-        found = markers(response.text) if response.ok else []
         if response.ok and not found:
             self.note("the homepage had no platform markers", inconclusive=False)
         return await self.read_markers(found)
 
-    async def get_within(
-        self, share: float, url: str, *, unanswered: StoreStats | None = None, **kwargs: Any
-    ) -> Response | None:
+    async def get_within(self, share: float, url: str, **kwargs: Any) -> Response | None:
         """``session.get`` capped, with --bail, at ``share`` of the store's remaining
-        bail time; raises _CapExpired when the cap ends it. With ``unanswered``, the
-        cap ends it only while those stats have no response: a store retried on a 429
-        or 5xx has answered, and its retries keep the time --bail allows."""
+        bail time; raises _CapExpired when the cap ends it."""
         left = self.session.bail_time_left()
         budget = None if left is None else left * share
         deadline = asyncio.timeout(None)
@@ -331,7 +370,7 @@ class _Detection:
             end = cap + (self.session.bail_deadline or bail_at) - bail_at
             if loop.time() < end:
                 timer = loop.call_at(end, expire)
-            elif unanswered is None or not unanswered.responses:
+            else:
                 deadline.reschedule(loop.time())
 
         try:
@@ -357,8 +396,10 @@ class _Detection:
         known = None
         if self.landed is not None:
             known = {canonicalize_url(self.landed.url): self.landed}
-        self.in_flight = self.homepage_stats
-        self.waiting_on = "the homepage"
+        self.in_flight.append(self.homepage_stats)
+        self.waiting_on = (
+            "the homepage" if self.pending is None else "/products.json and the homepage"
+        )
         try:
             response = await self.get_within(
                 0.5, url, kind=DETECT_HOMEPAGE, stats=self.homepage_stats, known=known
@@ -379,8 +420,8 @@ class _Detection:
                 # one of the two joins the store's (the adapter takes one prefetch)
                 self.homepage_stats.responses += 1
                 self.homepage_stats.by_status[response.status] += 1
-        # Not in a finally: a cancellation leaves it set, for detect() to join
-        self.in_flight = None
+        # Not in a finally: a cancellation leaves it in, for detect() to join
+        self.in_flight.remove(self.homepage_stats)
         return response, why
 
     async def refused_homepage(self, why: str) -> str | None:
@@ -408,9 +449,9 @@ class _Detection:
 
     async def no_homepage(self, why: str) -> str | None:
         """The homepage failed or ran past its time cap: nothing refused if
-        /products.json answered or was only slow, so probe and fall back to generic."""
+        /products.json answered, so probe and fall back to generic."""
         logger.info("Detection: %s", why)
-        if not (self.answered or self.products_slow):
+        if not self.answered:
             return self.failed(why)
         self.restore_identity()
         return await self.probe(_BLIND_PROBES) or self.not_detected()
@@ -476,7 +517,7 @@ async def detect(ctx: StoreContext) -> str | None:
     has already set "failed"). Counts join the store's like this: a reused response's
     when its adapter takes it (``StoreContext.take_prefetched``); on a failed
     verdict, the homepage's, and the /products.json probe's unless the homepage got an
-    HTTP error response; when detection is cancelled or raises, only the counted request in
+    HTTP error response; when detection is cancelled or raises, only the counted requests in
     flight's. An uncounted endpoint probe joins only a 429 that ended it, as
     ``rate_limits``.
 
@@ -487,8 +528,8 @@ async def detect(ctx: StoreContext) -> str | None:
     try:
         return await detection.run()
     except BaseException:
-        if detection.in_flight is not None:
-            ctx.session.stats.add(detection.in_flight)
+        for stats in detection.in_flight:
+            ctx.session.stats.add(stats)
         detection.note_probes()
         if detection.waiting_on is not None:
             detection.facts.append(f"cut short waiting on {detection.waiting_on}")

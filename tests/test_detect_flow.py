@@ -799,27 +799,50 @@ def test_detection_failure_keeps_the_status(routes, status):
 
 
 def test_products_json_hang_past_bail_times_out():
-    # Cut short, /products.json and then the homepage leave the endpoint probes the
-    # rest of the time, as a slow store isn't a refusing one
-    routes = {url: hang() for url in (bulk_url(1), HOME, STORE_API_PROBE, STORE_CONFIG)}
-    _, result, fetcher = auto(routes, bail=0.3)
+    # After a third of the bail time the homepage is requested alongside it
+    _, result, fetcher = auto({bulk_url(1): hang(), HOME: hang()}, bail=0.3)
     [s] = result.stores
     assert (s.status, s.platform, s.detection) == ("timed_out", "auto", "failed")
     assert s.detection_note == (
-        "/products.json didn't answer within 0.1s (a third of the remaining bail time); "
         "the homepage didn't answer within 0.1s (half the remaining bail time); "
-        "cut short waiting on the WooCommerce probe"
+        "cut short waiting on /products.json"
     )
     assert fetcher.count(HOME) == 1
 
 
 def test_slow_products_json_404_leaves_the_homepage_time():
-    # A store slow to say 404 (#180): the probe gets a third of the bail time
+    # A store slow to say 404 (#180): past a third of the bail time the homepage is
+    # requested alongside, and its one platform's markers don't wait for the probe
     routes = woo_store(**{bulk_url(1): slow((404, ""), 0.5)})
     _, result, fetcher = auto(routes, bail=0.6)
     [s] = result.stores
     assert (s.platform, s.detection, s.status, s.items) == ("woocommerce", "detected", "ok", 2)
-    assert 0.2 <= s.detection_seconds < 0.35
+    assert 0.2 <= s.detection_seconds < 0.3
+    assert fetcher.count(HOME) == 1
+
+
+def test_slow_products_json_still_settles_shopify():
+    # The homepage alongside it has no markers, so the probe is waited for and reused
+    routes = {bulk_url(1): slow(products(2), 0.4), HOME: html("<body></body>")}
+    _, result, fetcher = auto(routes, bail=0.6)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status, s.items) == ("shopify", "detected", "ok", 2)
+    assert fetcher.count(bulk_url(1)) == 1
+    assert fetcher.count(HOME) == 1
+
+
+def test_slow_products_json_answer_comes_first_in_the_note():
+    routes = {
+        bulk_url(1): slow((503, ""), 0.4),
+        HOME: html("<body></body>"),
+        STORE_API_PROBE: (404, ""),
+        STORE_CONFIG: (404, ""),
+    }
+    _, result, _ = auto(routes, bail=0.6, retries=0)
+    [s] = result.stores
+    assert s.detection_note.startswith(
+        "/products.json answered 503; the homepage had no platform markers"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1168,15 +1191,6 @@ def test_generic_store_scrapes_as_pinned_after_a_slow_detection(passes):
     assert (a.status, a.items) == (p.status, p.items)
     if not passes:
         assert a.hint.startswith(f"no platform detected in {a.detection_seconds:.1f}s; ")
-
-
-def test_products_json_retried_past_its_share_is_not_cut():
-    # A store that answered has its retries kept to --bail, not the probe's share
-    routes = woo_store(**{bulk_url(1): Seq([slow((503, ""), 0.15), slow((404, ""), 0.15)])})
-    _, result, fetcher = auto(routes, bail=0.6)
-    [s] = result.stores
-    assert (s.platform, s.status, s.detection_note) == ("woocommerce", "ok", None)
-    assert fetcher.count(bulk_url(1)) == 2
 
 
 def test_dead_store_gives_up_within_twice_the_bail():
