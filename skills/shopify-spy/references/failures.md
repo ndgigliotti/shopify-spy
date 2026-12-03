@@ -19,7 +19,7 @@ Read the hint first: it is specific to the store and usually names the fix.
 | `code` | What to do |
 |---|---|
 | `ok` | Nothing; items were scraped. |
-| `partial` | Items were kept, but part of the catalog couldn't be read. Use them, tell the user the catalog may be incomplete, and say why: `stop_note` (in the status file and `StoreResult`) names the page a pager stopped at or the details lost, such as WooCommerce variations without prices. A later run may get the rest. A generic store whose `stop_note` says it stopped after 100 pages without a new product won't give more with a larger `--limit` or `--bail`. |
+| `partial` | Items were kept, but part of the catalog couldn't be read. Use them, tell the user the catalog may be incomplete, and say why: `stop_note` (in the status file and `StoreResult`) names the page a pager stopped at or the details lost, such as WooCommerce variations without prices; a Shopify or PrestaShop store, or a Squarespace collection page, doesn't set it, so read the log there. A later run may get the rest. A generic store whose `stop_note` says it stopped after 100 pages without a new product won't give more with a larger `--limit` or `--bail`. |
 | `empty` | The store answered but listed no products. Check the URL is the store itself, not a page on another site. |
 | `timed_out` | No item within `--bail` seconds (30 by default). For a slow or large store, retry with a larger `--bail` (`bail=` in the library), or name the platform to skip detection. |
 | `forbidden` | The store refused (403), also after one retry as another browser profile, or answered with a bot challenge. Report it; don't try to get around it. |

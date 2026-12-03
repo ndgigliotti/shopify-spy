@@ -83,9 +83,10 @@ class StoreResult:
 
     ``complete`` is False when the store stopped early: item limit, bail, shutdown,
     close, or an error (``finish_reason`` says which), when part of its catalog
-    couldn't be read, or when its status is a failure. Whenever part of the catalog
-    couldn't be read, ``stop_note`` says why, on a complete store too (a known gap
-    such as listed product pages that answered 404).
+    couldn't be read, or when its status is a failure. ``stop_note`` says why part
+    of the catalog couldn't be read, on a complete store too (a known gap such as
+    listed product pages that answered 404). Shopify and PrestaShop stores and
+    Squarespace collection pages don't set it, so a partial store can have none.
     """
 
     input_url: str  # as given
