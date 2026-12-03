@@ -113,6 +113,7 @@ async def _store_api(ctx: StoreContext, emit: Emit) -> bool | None:
     variations = True  # until a variation listing fails
     url = get_api_url(ctx.url)
     first = True
+    page = 1
     seen_ids: set[Any] = set()
     while True:
         try:
@@ -161,8 +162,14 @@ async def _store_api(ctx: StoreContext, emit: Emit) -> bool | None:
             variations = await _add_variations(ctx, response.url, products[: ctx.items_left], by_id)
         for product in products:
             await emit(_item(product, store, ctx.images))
+        # The header says when this was the last page, sparing the request for an
+        # empty one; without it, page until one comes back empty
+        last = _int(response.headers.get("x-wp-totalpages"))
+        if last is not None and page >= last:
+            return True
         url = next_page_url(response.url)
         first = False
+        page += 1
 
 
 async def _add_variations(
