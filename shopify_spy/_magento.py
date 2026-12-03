@@ -159,7 +159,9 @@ class _Pass:
     unique: int  # distinct products the listing gave
 
 
-# Page 1's answer: its response, ``data.products`` and first GraphQL error
+# A page's answer: its response, ``data.products`` and first GraphQL error
+_Answer = tuple[Response, dict[str, Any] | None, str | None]
+# Page 1's answer with products
 _First = tuple[Response, dict[str, Any], str | None]
 
 
@@ -194,30 +196,46 @@ class _Reader:
         """Page 1's answer with products, after the retries it allows; else whether
         the store got to the end without it (the product pages' result included)."""
         stats = self.ctx.session.stats
-        resized = False
         while True:
             url, blocked = self.url(1), stats.robots_disallowed
             response = await _get(self.ctx, url)
             if response is None:
-                if stats.robots_disallowed > blocked:
-                    return await self._disallowed(url)
-                if resized:
-                    raise MagentoError(f"{_endpoint(url)}: request failed after a page-size retry")
-                return False
+                return await self._first_skipped(url, stats.robots_disallowed > blocked)
             products, problem = _read_page(response)
             if products is not None:
                 return response, products, problem
-            if (smaller := _smaller_page_size(1, self.size, problem)) is not None:
-                logger.info("Magento page size limit (%s); retrying with %d", problem, smaller)
-                self.size, resized = smaller, True
-                continue
-            if (field := self._optional_field(problem)) is not None:
-                logger.info("Magento rejected %s (%s); retrying without it", field, problem)
-                self.dropped |= {field}
+            if self._retry_first(problem):
                 continue
             if self._may_search(problem) and (found := await self._search_instead()):
                 return found
-            return await self._unusable(response, problem, resized)
+            return await self._unusable(response, problem)
+
+    @property
+    def resized(self) -> bool:
+        """Whether a page-size error shrank the page size (only page 1 does)."""
+        return self.size != PAGE_SIZE
+
+    async def _first_skipped(self, url: str, disallowed: bool) -> bool:
+        """End a store whose first page got no response: robots.txt reads the product
+        pages; a failed request is left to diagnose(), unless after a page-size retry."""
+        if disallowed:
+            return await self._disallowed(url)
+        if self.resized:
+            raise MagentoError(f"{_endpoint(url)}: request failed after a page-size retry")
+        return False
+
+    def _retry_first(self, problem: str | None) -> bool:
+        """Whether to ask for page 1 again after its GraphQL error: smaller after a
+        page-size error, or without an optional field the store rejected."""
+        if (smaller := _smaller_page_size(1, self.size, problem)) is not None:
+            logger.info("Magento page size limit (%s); retrying with %d", problem, smaller)
+            self.size = smaller
+            return True
+        if (field := self._optional_field(problem)) is not None:
+            logger.info("Magento rejected %s (%s); retrying without it", field, problem)
+            self.dropped |= {field}
+            return True
+        return False
 
     def _optional_field(self, problem: str | None) -> str | None:
         """The optional field a "Cannot query field" error names, if not yet dropped."""
@@ -256,18 +274,18 @@ class _Reader:
             reason = f"robots.txt disallows {API_PATH}"
         return await _product_pages(self.ctx, self.emit, reason, may_return=True)
 
-    async def _unusable(self, response: Response, problem: str | None, resized: bool) -> bool:
+    async def _unusable(self, response: Response, problem: str | None) -> bool:
         """Whether the store got to the end, given a first page without products.
 
         A 404 or 410, or a GraphQL error, reads the product pages, unless the store
         looks like another platform. Other HTTP failures are left to diagnose(),
-        except after a ``resized`` first page, whose page-size error's 200 already
+        except after a resized first page, whose page-size error's 200 already
         counted as a success, which raises MagentoError.
         """
         ctx, endpoint = self.ctx, _endpoint(response.url)
         if problem is None:  # an HTTP failure
             logger.info("Magento GraphQL returned %d for %s page 1", response.status, endpoint)
-            if resized:
+            if self.resized:
                 raise MagentoError(f"{endpoint}: HTTP {response.status} after a page-size retry")
             if response.status not in (404, 410):
                 return False
@@ -290,24 +308,16 @@ class _Reader:
         seen = _Seen()
         page, total = 1, None
         while True:
-            if first is not None:
-                (response, products, problem), first = first, None
-            else:
-                response = await _get(self.ctx, self.url(page, listing))
-                if response is None:
-                    return _Pass(False, False, total, seen.unique)
-                products, problem = _read_page(response)
+            answer: _Answer | None = first or await self._get_page(listing, page)
+            first = None
+            if answer is None:
+                return _Pass(False, False, total, seen.unique)
+            response, products, problem = answer
             where = f"{_endpoint(response.url)} page {page}"
             if listing != "filter":
                 where += f" of the {listing} listing"
             if products is None:
-                if problem is not None and _PAST_END_ERROR.search(problem):
-                    return _Pass(True, True, total, seen.unique)
-                if problem is None:
-                    logger.info("Magento GraphQL returned %d for %s", response.status, where)
-                else:
-                    logger.warning("Magento GraphQL failed for %s: %s", where, problem)
-                return _Pass(False, False, total, seen.unique)
+                return _unread_page(response, problem, where, total, seen.unique)
             self.missed = _missed_items(response, products["items"], problem, where) or self.missed
             if page == 1:
                 self.size = _effective_page_size(products, self.size, where)
@@ -318,6 +328,12 @@ class _Reader:
             page += 1
             # Past a redirect (http to https, apex to www), not through it on every page
             self.base = origin(response.url)
+
+    async def _get_page(self, listing: str, page: int) -> _Answer | None:
+        response = await _get(self.ctx, self.url(page, listing))
+        if response is None:
+            return None
+        return response, *_read_page(response)
 
     async def _take_page(
         self,
@@ -347,9 +363,7 @@ class _Reader:
                     continue
                 self.emitted.add(key)
             await self.emit(_item(product, response, self.ctx.images))
-        if (last is not None and last > 0 and page >= last) or (
-            (last is None or last <= 0) and total is not None and page * self.size >= total
-        ):
+        if _last_page(page, self.size, total, last):
             return _Pass(seen.finish(total, where), True, total, seen.unique)
         return None
 
@@ -387,6 +401,27 @@ class _Reader:
                 why = _first_error(data) or "no total_count"
             logger.info("Magento search count unavailable (%s); not checking it", why)
         return count
+
+
+def _last_page(page: int, size: int, total: int | None, last: int | None) -> bool:
+    """Whether ``page`` is the listing's last, by ``total_pages`` (``last``) when the
+    answer gives one, else by ``total_count``."""
+    if last is not None and last > 0:
+        return page >= last
+    return total is not None and page * size >= total
+
+
+def _unread_page(
+    response: Response, problem: str | None, where: str, total: int | None, unique: int
+) -> _Pass:
+    """How a listing ended on a page without products: past its end, or failed."""
+    if problem is not None and _PAST_END_ERROR.search(problem):
+        return _Pass(True, True, total, unique)
+    if problem is None:
+        logger.info("Magento GraphQL returned %d for %s", response.status, where)
+    else:
+        logger.warning("Magento GraphQL failed for %s: %s", where, problem)
+    return _Pass(False, False, total, unique)
 
 
 async def _product_pages(ctx: StoreContext, emit: Emit, reason: str, *, may_return: bool) -> bool:

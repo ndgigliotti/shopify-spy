@@ -125,7 +125,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._send(503, b"<html>Maintenance</html>", "text/html")
         if s == "errors_only":
             return self._json(200, {"errors": [{"message": "The GraphQL module is disabled"}]})
-        text = urllib.parse.parse_qs(query).get("query", [""])[0]
+        self._products(urllib.parse.parse_qs(query).get("query", [""])[0])
+
+    def _products(self, text):
+        s = self.scenario
         size = int(re.search(r"pageSize: (\d+)", text).group(1))
         page = int(re.search(r"currentPage: (\d+)", text).group(1))
         if s == "page_size_3" and size > MAX_PAGE_SIZE:
