@@ -231,6 +231,7 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
             reason = " (a Stencil theme that doesn't expose one)"
         elif _CATALYST.search(response.text):
             # No probes: the meta says BigCommerce
+            ctx.suggested_platform = "generic"
             reason = (
                 " (a Catalyst storefront, which keeps its token on its server; try the "
                 "generic platform, which reads product pages)"

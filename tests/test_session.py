@@ -44,6 +44,7 @@ from shopify_spy._session import (
     StoreStats,
 )
 from shopify_spy._session import STORE as STORE_KIND
+from shopify_spy._utils import canonicalize_url
 from shopify_spy._woocommerce import VARIATIONS
 from tests.test_address import NON_PUBLIC_URLS, PUBLIC_URLS
 
@@ -135,6 +136,42 @@ async def test_robots_fetched_once_per_origin_under_concurrency():
     assert fetcher.count(f"{STORE}/robots.txt") == 1
     assert [r.status for r in results[:5]] == [404] * 5
     assert results[5] is None
+
+
+async def test_robots_redirected_to_another_origin_are_that_origins_rules_too(caplog):
+    caplog.set_level("INFO", logger="shopify_spy")
+    apex = "https://apex.test"
+    session, fetcher = make_session(
+        {
+            f"{STORE}/robots.txt": (301, "", {"Location": f"{apex}/robots.txt"}),
+            f"{apex}/robots.txt": (200, "User-agent: *\nDisallow: /private\nCrawl-delay: 2\n"),
+        }
+    )
+    async with asyncio.timeout(2):
+        assert await session.get(f"{STORE}/private/1") is None
+        assert await session.get(f"{apex}/private/1") is None
+    assert fetcher.count(f"{apex}/robots.txt") == 1
+    assert session.registry.slot(apex).crawl_delay == 2.0
+    delays = [r.getMessage() for r in caplog.records if "robots.txt delay" in r.getMessage()]
+    assert delays == [
+        f"Using robots.txt delay of 2s for {STORE}",
+        f"Using robots.txt delay of 2s for {apex}",
+    ]
+
+
+async def test_robots_redirect_leaves_rules_the_target_origin_already_has():
+    apex = "https://apex.test"
+    session, fetcher = make_session(
+        {
+            f"{STORE}/robots.txt": (301, "", {"Location": f"{apex}/robots.txt"}),
+            f"{apex}/robots.txt": Seq([DISALLOW_PRIVATE, (200, "User-agent: *\nAllow: /\n")]),
+        }
+    )
+    async with asyncio.timeout(2):
+        assert await session.get(f"{apex}/private/1") is None
+        assert (await session.get(f"{STORE}/private/1")).status == 404
+        assert await session.get(f"{apex}/private/2") is None
+    assert fetcher.count(f"{apex}/robots.txt") == 2
 
 
 async def test_robots_404_html_body_allows():
@@ -468,6 +505,16 @@ async def test_non_http_location_returned_as_is():
     session, _ = make_session({f"{STORE}/m": (302, "", {"Location": "mailto:a@b.test"})})
     response = await get(session, f"{STORE}/m")
     assert response.status == 302
+
+
+async def test_known_response_reused_for_the_first_url_or_a_redirect_hop():
+    landed = Response(f"{STORE}/usa/", 200, {}, b"home")
+    known = {canonicalize_url(landed.url): landed}
+    session, fetcher = make_session({f"{STORE}/": (301, "", {"Location": "/usa/"})})
+    assert await get(session, f"{STORE}/usa/", kind=PROBE, known=known) is landed
+    assert await get(session, f"{STORE}/", kind=PROBE, known=known) is landed
+    assert fetcher.count(f"{STORE}/") == 1
+    assert fetcher.count(f"{STORE}/usa/") == 0
 
 
 async def test_follow_redirects_false_returns_redirect():

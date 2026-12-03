@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from shopify_spy._images import ImageDownloader, image_extension
-from tests.flow_support import bulk_url, redirect, scrape
+from tests.flow_support import bulk_url, catalog, redirect, scrape
 
 PNG = b"\x89PNG\r\n\x1a\nfake-png-bytes"
 WEBP = b"RIFF\x00\x00\x00\x00WEBPfake"
@@ -41,7 +41,7 @@ def shop(*image_lists):
         {"id": i, "handle": f"p{i}", "images": [{"src": u} for u in urls]}
         for i, urls in enumerate(image_lists)
     ]
-    return {bulk_url(1): {"products": products}}
+    return catalog({"products": products})
 
 
 def run_images(routes, images_dir):

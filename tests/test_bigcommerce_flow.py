@@ -349,6 +349,7 @@ def test_no_token_is_an_error(stencil, reason):
     assert fetcher.count(API, "POST") == 0
     # Only a page with no platform meta may be another platform's
     assert (fetcher.count(f"{STORE}/products.json") == 0) is bool(stencil)
+    assert (store.suggested_platform == "generic") is (stencil == CATALYST)
 
 
 def test_decoy_jwts_only_is_an_error():

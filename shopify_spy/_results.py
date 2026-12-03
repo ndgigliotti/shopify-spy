@@ -95,12 +95,15 @@ class StoreResult:
     status: StoreStatus
     complete: bool
     finish_reason: str  # finished, item_limit, bail, shutdown, closed, error
-    suggested_platform: str | None = None  # set when the store looks like another platform
+    # Set when the store looks like another platform, or "generic" when the platform
+    # is right but its catalog API can't read the store (BigCommerce Catalyst)
+    suggested_platform: str | None = None
     # Where products came from when not the platform's usual source: the host whose
     # bulk products a Shopify store's 404ing /products.json was read from, e.g.
     # "acme.myshopify.com" for a headless store, or "product pages" for a PrestaShop
-    # store read from its product pages rather than its category listings or a Wix
-    # store whose catalog API gave none
+    # store read from its product pages rather than its category listings, a Wix
+    # store whose catalog API gave none, or a Magento store whose storefront GraphQL
+    # query couldn't be used
     products_from: str | None = None
     # robots.txt disallowed the GraphQL query URL but not /graphql itself, as rules
     # against query strings (``Disallow: /*?``) do
@@ -157,6 +160,14 @@ class StoreResult:
     @property
     def hint(self) -> str | None:
         """Readable advice, e.g. "looks like WooCommerce; use the woocommerce platform"."""
+        if self.suggested_platform == "generic":
+            # Set by an adapter that found the platform right but its catalog API
+            # unreadable, such as a BigCommerce Catalyst storefront
+            name = _PLATFORM_NAMES.get(self.platform, self.platform)
+            return (
+                f"{name}'s catalog API can't be read on this store; use the generic "
+                "platform, which reads product pages"
+            )
         if self.suggested_platform is not None:
             name = _PLATFORM_NAMES.get(self.suggested_platform, self.suggested_platform)
             return f"looks like {name}; use the {self.suggested_platform} platform"
@@ -170,19 +181,36 @@ class StoreResult:
                 "the store's robots.txt disallows URLs with query strings, which covers "
                 "the GraphQL query, so its catalog can't be read with robots.txt obeyed"
             )
-        if self.products_from is not None and self.platform == "prestashop":
-            return "products came from product pages, not the category listings"
-        if self.products_from is not None and self.platform == "shopify":
-            return (
-                f"products came from {self.products_from}; "
-                "the store's own /products.json was not found"
-            )
+        if (source := self._products_from_hint()) is not None:
+            return source
         # Detection got past a challenge only its homepage request got, so it didn't
         # fail the store
         got_past = self.challenged_homepage_only and self.detection != "failed"
         if self.challenge is not None and self.failed and not got_past:
             return challenge_hint(self)
         return fallback_hint(self)
+
+    def _products_from_hint(self) -> str | None:
+        """The hint naming where products came from, when not the usual source."""
+        if self.products_from is None:
+            return None
+        if self.platform == "shopify":
+            return (
+                f"products came from {self.products_from}; "
+                "the store's own /products.json was not found"
+            )
+        if self.stop_note is not None:
+            return None
+        return _PRODUCT_PAGES_HINTS.get(self.platform)
+
+
+# The hint for a store whose products came from product pages, by platform; Wix's
+# gets none. A stop note takes its place, since the summary already shows "(from
+# product pages)" and the note is why the store is incomplete
+_PRODUCT_PAGES_HINTS = {
+    "prestashop": "products came from product pages, not the category listings",
+    "magento": "products came from product pages, not the storefront GraphQL API",
+}
 
 
 def fallback_hint(store: StoreResult) -> str | None:

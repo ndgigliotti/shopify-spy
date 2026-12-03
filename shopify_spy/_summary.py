@@ -122,11 +122,10 @@ def is_bigcommerce(item: dict[str, Any]) -> bool:
 
 def is_generic(item: dict[str, Any]) -> bool:
     """Whether ``item`` is a scraped schema.org product, from the ``generic`` platform or
-    a Squarespace, PrestaShop or Wix product page (``summarize().asdict()``
+    a Squarespace, PrestaShop, Wix or Magento product page (``summarize().asdict()``
     has a ``platform`` but no ``@type``)."""
-    return (
-        item.get("platform") in ("generic", "squarespace", "prestashop", "wix") and "@type" in item
-    )
+    platforms = ("generic", "squarespace", "prestashop", "wix", "magento")
+    return item.get("platform") in platforms and "@type" in item
 
 
 def is_prestashop(item: dict[str, Any]) -> bool:

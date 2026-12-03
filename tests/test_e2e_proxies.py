@@ -65,7 +65,7 @@ class _Store(http.server.BaseHTTPRequestHandler):
         if path != "/products.json":
             return self._send(404)
         query = urllib.parse.urlsplit(self.path).query.split("&")
-        # The pacing store fills page 1, so the adapter asks for page 2
+        # Page 1 has products, so the adapter asks for page 2, which is empty
         count = 250 if self.scenario == "paged" else 1
         page = [{"id": i, "handle": f"p{i}", "title": f"P{i}"} for i in range(count)]
         return self._send(200, json.dumps({"products": page if "page=1" in query else []}).encode())

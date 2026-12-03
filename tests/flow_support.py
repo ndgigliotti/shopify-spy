@@ -10,7 +10,7 @@ from xml.sax.saxutils import escape
 import shopify_spy as spy
 from shopify_spy import _bigcommerce, _wix
 from shopify_spy._fetch import FakeFetcher
-from shopify_spy._magento import get_api_url
+from shopify_spy._magento import get_api_url, get_count_url
 
 STORE = "https://shop.test"
 WOO_API = "/wp-json/wc/store/v1/products"
@@ -31,8 +31,19 @@ def woo_url(page: int, store: str = STORE) -> str:
     return f"{store}{WOO_API}?per_page=100&page={page}&orderby=id&order=asc"
 
 
-def magento_url(page: int, page_size: int = 100, store: str = STORE) -> str:
-    return get_api_url(store, page, page_size)
+def magento_url(
+    page: int,
+    page_size: int = 100,
+    store: str = STORE,
+    *,
+    listing: str = "filter",
+    dropped: frozenset[str] = frozenset(),
+) -> str:
+    return get_api_url(store, page, page_size, listing=listing, dropped=dropped)
+
+
+def magento_count_url(store: str = STORE) -> str:
+    return get_count_url(store)
 
 
 def bigcommerce_api(store: str = STORE) -> str:
@@ -62,6 +73,13 @@ def product(i: int | str, **extra: Any) -> dict[str, Any]:
 
 def products(n: int, start: int = 0) -> dict[str, Any]:
     return {"products": [product(i) for i in range(start, start + n)]}
+
+
+def catalog(page_1: Any, store: str = STORE) -> dict[str, Any]:
+    """Bulk routes for a one-page catalog: ``page_1`` (a product count or a route),
+    then the empty page 2 that ends it."""
+    first = products(page_1) if isinstance(page_1, int) else page_1
+    return {bulk_url(1, store): first, bulk_url(2, store): products(0)}
 
 
 def urlset(*locs: str) -> tuple[int, str, dict[str, str]]:
