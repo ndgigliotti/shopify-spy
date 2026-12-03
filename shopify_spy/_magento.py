@@ -5,11 +5,27 @@ number written into its text, so each page has its own URL and the session's ded
 robots.txt, retries and redirects apply as for any other request. No ``Store``
 header is sent, so the default store view and its currency are scraped.
 
+It pages the ``filter: {}`` listing, every catalog-visible product. Products visible
+in search only aren't in it, so once it ends, one request asks for the ``search:
+""`` listing's ``total_count``; when that is larger, the search listing is paged too
+and only products not yet emitted are emitted. Being a net count, it misses
+search-only products when catalog-only ones are at least as many. A store that
+rejects the filter listing on the first page with a GraphQL error is paged with the
+search listing instead.
+
 Paging ends at the answer's ``page_info.total_pages``, else when ``currentPage *
 pageSize`` reaches ``total_count``, or when a page comes back empty. A page-size
 limit named in a GraphQL error on the first page, or a smaller ``page_info.page_size``
 than asked for in its answer (a store that caps it silently), shrinks the page size;
-later pages keep it, since changing it would shift every later offset.
+later pages keep it, since changing it would shift every later offset. A first page
+that rejects an optional field (``stock_status``, which the inventory module adds)
+is asked again without it, as are later pages.
+
+When the first page can't be used (``/graphql`` answers 404 or 410, robots.txt
+disallows the query, or the answer is a GraphQL error) and the store doesn't look
+like another platform, the product pages are read with the ``generic`` platform's
+reader instead, each item the page's Product node with ``platform="magento"`` and
+``source="product_page"``.
 
 An item a resolver failed on comes back null, with an error whose ``path`` names
 it; the store is then incomplete. A null without such an error is a product the
@@ -21,7 +37,9 @@ from __future__ import annotations
 import logging
 import re
 import urllib.parse
-from typing import Any
+from collections import Counter
+from dataclasses import dataclass
+from typing import Any, Literal
 
 from shopify_spy._fetch import Response
 from shopify_spy._session import Emit, RequestFailed, StoreContext
@@ -29,7 +47,7 @@ from shopify_spy._shopify import _looks_like_woocommerce
 from shopify_spy._utils import dicts, normalize_url, origin
 from shopify_spy._woocommerce import _looks_like_shopify
 
-__all__ = ["get_api_url", "run"]
+__all__ = ["get_api_url", "get_count_url", "run"]
 
 logger = logging.getLogger("shopify_spy")
 
@@ -39,11 +57,12 @@ PAGE_SIZE = 100
 STORE_CONFIG_PATH = f"{API_PATH}?{urllib.parse.urlencode({'query': '{storeConfig{store_name}}'})}"
 
 # Only fields every 2.4.x release from 2.4.1 (which added uid) has on
-# ProductInterface: an unknown field fails the whole query. %d slots, not
-# str.format, because of GraphQL's braces
-_QUERY = " ".join(
+# ProductInterface, since an unknown field fails the whole query, plus the
+# module-added _OPTIONAL_FIELDS, which a store without the module rejects. The
+# listing argument goes in front of this selection (see _query)
+_SELECTION = tuple(
     """
-{ products(search: "", pageSize: %d, currentPage: %d) {
+{
     total_count
     page_info { current_page page_size total_pages }
     items {
@@ -70,6 +89,20 @@ _QUERY = " ".join(
 } }
 """.split()
 )
+# Fields a Magento module adds (stock_status: Magento_CatalogInventoryGraphQl), left
+# out of the query once a store rejects them
+_OPTIONAL_FIELDS = frozenset({"stock_status"})
+_UNKNOWN_FIELD = re.compile(r'Cannot query field "(\w+)" on type')
+# filter: {} lists the catalog-visible products; search: "" the search-visible ones,
+# which leaves out products whose visibility is "Catalog" only
+_Listing = Literal["filter", "search"]
+_LISTINGS: dict[_Listing, str] = {"filter": "filter: {}", "search": 'search: ""'}
+
+# Why a 200 answer has no products when it carries no GraphQL error: the answer
+# isn't GraphQL's, so neither the search listing nor the product pages are tried
+_NOT_JSON = "not JSON"
+_NO_PRODUCTS = "no products in the answer"
+_NOT_GRAPHQL = frozenset({_NOT_JSON, _NO_PRODUCTS})
 
 _PAGE_SIZE_ERROR = re.compile(r"page ?size", re.I)
 # "currentPage value 5 specified is greater than the 4 page(s) available."
@@ -80,53 +113,379 @@ class MagentoError(Exception):
     """The store's ``/graphql`` answered the first page without products."""
 
 
-def get_api_url(store_url: str, page: int = 1, page_size: int = PAGE_SIZE) -> str:
-    """Build the GraphQL GET URL for the given store, page and page size."""
+def get_api_url(
+    store_url: str,
+    page: int = 1,
+    page_size: int = PAGE_SIZE,
+    *,
+    listing: _Listing = "filter",
+    dropped: frozenset[str] = frozenset(),
+) -> str:
+    """Build the GraphQL GET URL for the given store, page and page size, paging
+    ``listing`` (``"filter"`` or ``"search"``) without the ``dropped`` fields."""
+    return _url(store_url, _query(listing, page_size, page, dropped))
+
+
+def get_count_url(store_url: str) -> str:
+    """Build the GraphQL GET URL that asks only for the search listing's ``total_count``."""
+    return _url(
+        store_url,
+        f"{{ products({_LISTINGS['search']}, pageSize: 1, currentPage: 1) {{ total_count }} }}",
+    )
+
+
+def _query(listing: _Listing, page_size: int, page: int, dropped: frozenset[str]) -> str:
+    selection = " ".join(token for token in _SELECTION if token not in dropped)
+    head = f"products({_LISTINGS[listing]}, pageSize: {page_size}, currentPage: {page})"
+    return f"{{ {head} {selection}"
+
+
+def _url(store_url: str, query: str) -> str:
     parsed = normalize_url(store_url)
-    query = urllib.parse.urlencode({"query": _QUERY % (page_size, page)})
-    return urllib.parse.urlunparse((parsed.scheme, parsed.netloc, API_PATH, "", query, ""))
+    encoded = urllib.parse.urlencode({"query": query})
+    return urllib.parse.urlunparse((parsed.scheme, parsed.netloc, API_PATH, "", encoded, ""))
 
 
 async def run(ctx: StoreContext, emit: Emit) -> bool:
     """Emit every product from the store; return whether it got to the end.
 
-    A first page without products raises MagentoError, so the store reports
+    A first page without products reads the product pages instead; when they give
+    no item either, a GraphQL error raises MagentoError, so the store reports
     ``error`` with Magento's message rather than ``empty``.
     """
-    base = ctx.url
-    page, size = 1, PAGE_SIZE
-    seen = _Seen()
-    missed = False  # whether a resolver failed on an item
-    while (response := await _get(ctx, get_api_url(base, page, size))) is not None:
-        where = f"{_endpoint(response.url)} page {page}"
-        products, problem = _read(response)
-        if products is None:
-            smaller = _smaller_page_size(page, size, problem)
-            if smaller is None:
-                ended = await _failed(ctx, response, where, page, problem, size != PAGE_SIZE)
-                return ended and not missed
+    return await _Reader(ctx, emit).run()
+
+
+@dataclass
+class _Pass:
+    """How paging one listing ended."""
+
+    complete: bool  # whether the store got to the end of the listing
+    ended: bool  # whether paging reached the listing's end, not cut short
+    total: int | None  # the listing's total_count
+    unique: int  # distinct products the listing gave
+
+
+# A page's answer: its response, ``data.products`` and first GraphQL error
+_Answer = tuple[Response, dict[str, Any] | None, str | None]
+# Page 1's answer with products
+_First = tuple[Response, dict[str, Any], str | None]
+
+
+class _Reader:
+    """One store's run: the first page and its retries, the listings, the fallback."""
+
+    def __init__(self, ctx: StoreContext, emit: Emit) -> None:
+        self.ctx = ctx
+        self.emit = emit
+        self.base = ctx.url
+        self.size = PAGE_SIZE
+        self.listing: _Listing = "filter"
+        self.dropped: frozenset[str] = frozenset()
+        self.emitted: set[str] = set()  # product keys emitted by any listing
+        self.missed = False  # whether a resolver failed on an item
+
+    def url(self, page: int, listing: _Listing | None = None) -> str:
+        listing = listing or self.listing
+        return get_api_url(self.base, page, self.size, listing=listing, dropped=self.dropped)
+
+    async def run(self) -> bool:
+        first = await self._first_page()
+        if isinstance(first, bool):
+            return first
+        listed = await self._page_listing(self.listing, first)
+        complete = listed.complete
+        if listed.ended and self.listing == "filter":
+            complete = await self._search_too(listed) and complete
+        return complete and not self.missed
+
+    async def _first_page(self) -> _First | bool:
+        """Page 1's answer with products, after the retries it allows; else whether
+        the store got to the end without it (the product pages' result included)."""
+        stats = self.ctx.session.stats
+        while True:
+            url, blocked = self.url(1), stats.robots_disallowed
+            response = await _get(self.ctx, url)
+            if response is None:
+                return await self._first_skipped(url, stats.robots_disallowed > blocked)
+            products, problem = _read_page(response)
+            if products is not None:
+                return response, products, problem
+            if self._retry_first(problem):
+                continue
+            if self._may_search(problem) and (found := await self._search_instead()):
+                return found
+            return await self._unusable(response, problem)
+
+    @property
+    def retried(self) -> str | None:
+        """The retry page 1 got after a 200 that already counted as a success (a
+        page-size error or a rejected optional field), for diagnose(); else None."""
+        if self.size != PAGE_SIZE:
+            return "a page-size retry"
+        if self.dropped:
+            return f"a retry without {', '.join(sorted(self.dropped))}"
+        return None
+
+    async def _first_skipped(self, url: str, disallowed: bool) -> bool:
+        """End a store whose first page got no response: robots.txt reads the product
+        pages; a failed request is left to diagnose(), unless after a retry."""
+        if disallowed:
+            return await self._disallowed(url)
+        if (retry := self.retried) is not None:
+            raise MagentoError(f"{_endpoint(url)}: request failed after {retry}")
+        return False
+
+    def _retry_first(self, problem: str | None) -> bool:
+        """Whether to ask for page 1 again after its GraphQL error: smaller after a
+        page-size error, or without an optional field the store rejected."""
+        if (smaller := _smaller_page_size(self.size, problem)) is not None:
             logger.info("Magento page size limit (%s); retrying with %d", problem, smaller)
-            size = smaller
-            continue
-        if problem is not None and not dicts(products["items"]):
-            # Resolver errors null out the items they hit, so this is a failed page
-            return await _failed(ctx, response, where, page, problem) and not missed
-        missed = _missed_items(response, products["items"], problem, where) or missed
-        if page == 1:
-            size = _effective_page_size(products, size, where)
-        done = await _take_page(ctx, emit, response, products, seen, where, page, size)
-        if done is not None:
-            return done and not missed
-        page += 1
-        # Past a redirect (http to https, apex to www), not through it on every page
-        base = origin(response.url)
-    if page == 1 and ctx.session.stats.robots_disallowed:
-        await _note_query_disallowed(ctx, get_api_url(base, page, size))
-    if page == 1 and size != PAGE_SIZE:
-        raise MagentoError(
-            f"{_endpoint(get_api_url(base))}: request failed after a page-size retry"
+            self.size = smaller
+            return True
+        if (field := self._optional_field(problem)) is not None:
+            logger.info("Magento rejected %s (%s); retrying without it", field, problem)
+            self.dropped |= {field}
+            return True
+        return False
+
+    def _optional_field(self, problem: str | None) -> str | None:
+        """The optional field a "Cannot query field" error names, if not yet dropped."""
+        match = _UNKNOWN_FIELD.search(problem or "")
+        field = match.group(1) if match else None
+        return field if field in _OPTIONAL_FIELDS - self.dropped else None
+
+    def _may_search(self, problem: str | None) -> bool:
+        """Whether a first page's GraphQL error is worth retrying with the search
+        listing: a store whose search engine rejects the empty filter."""
+        return (
+            problem is not None
+            and problem not in _NOT_GRAPHQL
+            and self.listing == "filter"
+            and not _PAST_END_ERROR.search(problem)
         )
-    return False
+
+    async def _search_instead(self) -> _First | None:
+        """Page 1 of the search listing, when it gives products; else None, its
+        answer discarded so the filter listing's problem stays the reason."""
+        response = await _get(self.ctx, self.url(1, "search"))
+        if response is None:
+            return None
+        products, problem = _read_page(response)
+        if products is None or not dicts(products["items"]):
+            why = problem or f"HTTP {response.status}"
+            logger.info("Magento search listing gave no products either: %s", why)
+            return None
+        logger.info("Magento rejected the filter listing; paging the search listing")
+        self.listing = "search"
+        return response, products, problem
+
+    async def _disallowed(self, url: str) -> bool:
+        """Read the product pages of a store whose robots.txt disallows the query."""
+        await _note_query_disallowed(self.ctx, url)
+        if self.ctx.query_disallowed:
+            reason = "robots.txt disallows the GraphQL query"
+        else:
+            reason = f"robots.txt disallows {API_PATH}"
+        return await _product_pages(self.ctx, self.emit, reason, may_return=True)
+
+    async def _unusable(self, response: Response, problem: str | None) -> bool:
+        """Whether the store got to the end, given a first page without products.
+
+        A 404 or 410, or a GraphQL error, reads the product pages, unless the store
+        looks like another platform; a 200 that isn't a GraphQL answer raises
+        MagentoError. Other HTTP failures are left to diagnose(),
+        except after a retry, whose error's 200 already counted as a success, which
+        raises MagentoError.
+        """
+        ctx, endpoint = self.ctx, _endpoint(response.url)
+        if problem is None:  # an HTTP failure
+            logger.info("Magento GraphQL returned %d for %s page 1", response.status, endpoint)
+            if (retry := self.retried) is not None:
+                raise MagentoError(f"{endpoint}: HTTP {response.status} after {retry}")
+            if response.status not in (404, 410):
+                return False
+            await probe_others(ctx)
+            if ctx.suggested_platform is not None:
+                return False
+            reason = f"{endpoint}: HTTP {response.status}"
+            return await _product_pages(ctx, self.emit, reason, may_return=True)
+        if _PAST_END_ERROR.search(problem):
+            return True
+        await probe_others(ctx)
+        reason = f"{endpoint}: {problem}"
+        if ctx.suggested_platform is not None or problem in _NOT_GRAPHQL:
+            raise MagentoError(reason)
+        return await _product_pages(ctx, self.emit, reason, may_return=False)
+
+    async def _page_listing(self, listing: _Listing, first: _First | None = None) -> _Pass:
+        """Page ``listing`` from page 1 (``first`` when it was already read),
+        emitting the products no listing emitted before."""
+        seen = _Seen()
+        page, total = 1, None
+        while True:
+            answer: _Answer | None = first or await self._get_page(listing, page)
+            first = None
+            if answer is None:
+                return _Pass(False, False, total, seen.unique)
+            response, products, problem = answer
+            where = f"{_endpoint(response.url)} page {page}"
+            if listing != "filter":
+                where += f" of the {listing} listing"
+            if products is None:
+                return _unread_page(response, problem, where, total, seen.unique)
+            self.missed = _missed_items(response, products["items"], problem, where) or self.missed
+            if page == 1:
+                self.size = _effective_page_size(products, self.size, where)
+            total = _int(products.get("total_count"))
+            ended = await self._take_page(response, products, seen, where, page)
+            if ended is not None:
+                return ended
+            page += 1
+            # Past a redirect (http to https, apex to www), not through it on every page
+            self.base = origin(response.url)
+
+    async def _get_page(self, listing: _Listing, page: int) -> _Answer | None:
+        response = await _get(self.ctx, self.url(page, listing))
+        if response is None:
+            return None
+        return response, *_read_page(response)
+
+    async def _take_page(
+        self,
+        response: Response,
+        products: dict[str, Any],
+        seen: _Seen,
+        where: str,
+        page: int,
+    ) -> _Pass | None:
+        """Emit a page's new products; return how the listing ended, or None to read
+        the next page."""
+        total = _int(products.get("total_count"))
+        last = _int(_dig(products, "page_info", "total_pages"))
+        batch = dicts(products["items"])
+        if not batch:
+            return _Pass(seen.finish(total, where), True, total, seen.unique)
+        logger.info("Magento: %d products from %s", len(batch), where)
+        fresh = seen.fresh(batch)
+        if fresh is None:
+            # A server ignoring currentPage would otherwise repeat this page forever
+            logger.warning("Page repeated earlier products; stopping at %s", where)
+            return _Pass(False, False, total, seen.unique)
+        for product in fresh:
+            key = _key(product)
+            if key is not None:
+                if key in self.emitted:  # an earlier listing emitted it
+                    continue
+                self.emitted.add(key)
+            await self.emit(_item(product, response, self.ctx.images))
+        if _last_page(page, self.size, total, last):
+            return _Pass(seen.finish(total, where), True, total, seen.unique)
+        return None
+
+    async def _search_too(self, listed: _Pass) -> bool:
+        """Page the search listing too when its ``total_count`` is larger than the
+        filter listing's, for products visible in search only; return whether that
+        pass, if any, got to the end.
+
+        Seeing only the net count, this misses search-only products when there are
+        no more of them than catalog-only ones.
+        """
+        count = await self._search_count()
+        catalog = listed.total if listed.total is not None else listed.unique
+        if count is None or count <= catalog:
+            return True
+        logger.warning(
+            "Magento: %d search-visible vs %d catalog-visible products; "
+            "reading the search listing too",
+            count,
+            catalog,
+        )
+        return (await self._page_listing("search")).complete
+
+    async def _search_count(self) -> int | None:
+        """The search listing's ``total_count``; None, logged, when it isn't known."""
+        response = await _get(self.ctx, get_count_url(self.base))
+        data = response.json_or_none() if response is not None and response.ok else None
+        count = _int(_dig(data, "data", "products", "total_count"))
+        if count is None:
+            if response is None:
+                why = "no answer"
+            elif not response.ok:
+                why = f"HTTP {response.status}"
+            else:
+                why = _first_error(data) or "no total_count"
+            logger.info("Magento search count unavailable (%s); not checking it", why)
+        return count
+
+
+def _last_page(page: int, size: int, total: int | None, last: int | None) -> bool:
+    """Whether ``page`` is the listing's last, by ``total_pages`` (``last``) when the
+    answer gives one, else by ``total_count``."""
+    if last is not None and last > 0:
+        return page >= last
+    return total is not None and page * size >= total
+
+
+def _unread_page(
+    response: Response, problem: str | None, where: str, total: int | None, unique: int
+) -> _Pass:
+    """How a listing ended on a page without products: past its end, or failed."""
+    if problem is not None and _PAST_END_ERROR.search(problem):
+        return _Pass(True, True, total, unique)
+    if problem is None:
+        logger.info("Magento GraphQL returned %d for %s", response.status, where)
+    else:
+        logger.warning("Magento GraphQL failed for %s: %s", where, problem)
+    return _Pass(False, False, total, unique)
+
+
+async def _product_pages(ctx: StoreContext, emit: Emit, reason: str, *, may_return: bool) -> bool:
+    """Read the product pages' schema.org Product data as ``generic`` does, since
+    the GraphQL query couldn't be used (``reason``).
+
+    With no item, raise MagentoError naming both reasons, unless ``may_return``
+    (the query 404ed or robots.txt disallowed it) and no 2xx was counted, which
+    returns False so diagnose() reports the 404 or robots.txt.
+    """
+    # Both import this module at module level
+    from shopify_spy import _generic as generic
+    from shopify_spy._wix import _sitemap_outcome
+
+    logger.warning("Magento %s: %s; reading product pages instead", ctx.url, reason)
+    ctx.no_item_reason = reason
+    stats = ctx.session.stats
+    before = (stats.successes, Counter(stats.by_status), stats.robots_disallowed)
+    emitted = False
+
+    async def emit_page(item: dict[str, Any]) -> None:
+        nonlocal emitted
+        # Set before the first item is handed off, so it survives a StopStore
+        ctx.products_from = "product pages"
+        emitted = True
+        await emit(item)
+
+    try:
+        # hint=False: generic's wrong-platform probe would suggest Magento itself
+        complete = await generic.read_pages(
+            ctx,
+            emit_page,
+            platform="magento",
+            source="product_page",
+            reason_prefix=reason,
+            hint=False,
+        )
+    except generic.GenericError as exc:
+        text = str(exc)
+        message = text if text.startswith(f"{reason}; ") else f"{reason}; {text}"
+    else:
+        if emitted:
+            return complete
+        message = f"{reason}; no product pages read ({_sitemap_outcome(stats, *before)})"
+    if may_return and stats.successes == 0:
+        logger.warning("Magento %s: %s", ctx.url, message)
+        return False
+    raise MagentoError(message)
 
 
 async def _get(ctx: StoreContext, url: str) -> Response | None:
@@ -146,39 +505,6 @@ async def _note_query_disallowed(ctx: StoreContext, url: str) -> None:
     agents = session.robots_agents
     if not rules.allowed(url, *agents) and rules.allowed(_endpoint(url), *agents):
         ctx.query_disallowed = True
-
-
-async def _take_page(
-    ctx: StoreContext,
-    emit: Emit,
-    response: Response,
-    products: dict[str, Any],
-    seen: _Seen,
-    where: str,
-    page: int,
-    size: int,
-) -> bool | None:
-    """Emit a page's new products; return whether the store got to the end, or None
-    to read the next page."""
-    total = _int(products.get("total_count"))
-    last = _int(_dig(products, "page_info", "total_pages"))
-    batch = dicts(products["items"])
-    if not batch:
-        return seen.finish(total, where)
-    logger.info("Magento: %d products from %s", len(batch), where)
-    fresh = seen.fresh(batch)
-    if fresh is None:
-        # A server ignoring currentPage would otherwise repeat this page forever
-        logger.warning("Page repeated earlier products; stopping at %s", where)
-        return False
-    for product in fresh:
-        await emit(_item(product, response, ctx.images))
-    if last is not None and last > 0:
-        if page >= last:
-            return seen.finish(total, where)
-    elif total is not None and page * size >= total:
-        return seen.finish(total, where)
-    return None
 
 
 def _int(value: Any) -> int | None:
@@ -220,38 +546,6 @@ def _failed_items(response: Response, items: list[Any]) -> int:
     return len(failed)
 
 
-async def _failed(
-    ctx: StoreContext,
-    response: Response,
-    where: str,
-    page: int,
-    problem: str | None,
-    resized: bool = False,
-) -> bool:
-    """Whether the store got to the end, given an answer without products.
-
-    Raises MagentoError for a first page that isn't an HTTP failure, which
-    diagnose() would otherwise call ``empty``. So does an HTTP failure after a
-    ``resized`` first page: the page-size error's 200 already counted as a success.
-    """
-    if problem is None:  # an HTTP failure for diagnose() to report
-        logger.info("Magento GraphQL returned %d for %s", response.status, where)
-        if page == 1 and resized:
-            raise MagentoError(
-                f"{_endpoint(response.url)}: HTTP {response.status} after a page-size retry"
-            )
-        if page == 1 and response.status == 404:
-            await probe_others(ctx)
-        return False
-    if _PAST_END_ERROR.search(problem):
-        return True
-    if page > 1:
-        logger.warning("Magento GraphQL failed for %s: %s", where, problem)
-        return False
-    await probe_others(ctx)
-    raise MagentoError(f"{_endpoint(response.url)}: {problem}")
-
-
 def _endpoint(url: str) -> str:
     """A GraphQL URL without its query string, which is most of it."""
     return url.split("?", 1)[0]
@@ -264,6 +558,10 @@ class _Seen:
         self.keys: set[str] = set()
         self.unkeyed = 0
         self.repeats = False
+
+    @property
+    def unique(self) -> int:
+        return len(self.keys) + self.unkeyed
 
     def fresh(self, batch: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
         """The products not emitted before; None if every one was."""
@@ -289,7 +587,7 @@ class _Seen:
         as out-of-stock ones); with a repeat, the page order shifted between pages,
         so products were likely missed.
         """
-        unique = len(self.keys) + self.unkeyed
+        unique = self.unique
         if total is None or unique >= total:
             return True
         logger.warning(
@@ -310,6 +608,15 @@ def _key(product: dict[str, Any]) -> str | None:
     return None
 
 
+def _read_page(response: Response) -> tuple[dict[str, Any] | None, str | None]:
+    """``_read``, with a page whose items a GraphQL error nulled out all of read as
+    one without products: resolver errors null out the items they hit."""
+    products, problem = _read(response)
+    if products is not None and problem is not None and not dicts(products["items"]):
+        return None, problem
+    return products, problem
+
+
 def _read(response: Response) -> tuple[dict[str, Any] | None, str | None]:
     """The answer's ``data.products`` (when its ``items`` is a list) and its first
     GraphQL error, or why there are no products.
@@ -324,11 +631,11 @@ def _read(response: Response) -> tuple[dict[str, Any] | None, str | None]:
         graphql_error = response.status == 400 or response.status >= 500
         return None, error if graphql_error else None
     if data is None:
-        return None, "not JSON"
+        return None, _NOT_JSON
     products = _dig(data, "data", "products")
     if isinstance(products, dict) and isinstance(products.get("items"), list):
         return products, error
-    return None, error or "no products in the answer"
+    return None, error or _NO_PRODUCTS
 
 
 def _dig(data: Any, *keys: str) -> Any:
@@ -348,15 +655,12 @@ def _first_error(data: Any) -> str | None:
     return message if isinstance(message, str) and message else str(first)
 
 
-def _smaller_page_size(page: int, size: int, problem: str | None) -> int | None:
+def _smaller_page_size(size: int, problem: str | None) -> int | None:
     """The page size to retry the first page with after a page-size error: the
     largest number in the error below ``size`` (a message can echo the size asked
-    for beside the limit), else half, at least 1.
-
-    None when this isn't one, or it's too late: changing the page size after the
-    first page would shift every later offset.
+    for beside the limit), else half, at least 1; None when this isn't one.
     """
-    if problem is None or page > 1 or size <= 1 or not _PAGE_SIZE_ERROR.search(problem):
+    if problem is None or size <= 1 or not _PAGE_SIZE_ERROR.search(problem):
         return None
     named = max((n for n in map(int, re.findall(r"\d+", problem)) if n < size), default=None)
     return max(1, size // 2 if named is None else named)

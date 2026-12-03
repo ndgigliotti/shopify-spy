@@ -46,10 +46,12 @@ jq 'select(.platform == "woocommerce") | {name, price: ((.prices.price | tonumbe
 
 ## Magento
 
-Products from the storefront GraphQL `products` query.
+Products from the storefront GraphQL `products` query, catalog-visible
+products first, then any search-only ones the search listing adds.
 
 - `.uid`, `.sku`, `.name`, `.url_key`, `.stock_status` (`IN_STOCK` or
-  `OUT_OF_STOCK`), `.html_url`, `.categories[].name`
+  `OUT_OF_STOCK`; missing on a store without Magento's inventory GraphQL
+  module), `.html_url`, `.categories[].name`
 - `.price_range.minimum_price.final_price.value` and `.currency`; also
   `.regular_price` and `.maximum_price`. Prices are numbers in the default
   store view's currency.
@@ -57,6 +59,9 @@ Products from the storefront GraphQL `products` query.
 - `.__typename` is `ConfigurableProduct` for products with variants:
   `.configurable_options[].label` and `.variants[].product` (`.sku`,
   `.stock_status`, `.price_range`), with `.variants[].attributes[].label`
+
+When the GraphQL query can't be used, items come from product pages instead:
+the generic shape with `"platform": "magento"` and `"source": "product_page"`.
 
 ```bash
 jq 'select(.platform == "magento") | {name, sku, price: .price_range.minimum_price.final_price.value}'
