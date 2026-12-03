@@ -18,7 +18,7 @@ import asyncio
 import html
 import logging
 import urllib.parse
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -245,7 +245,7 @@ class _Variations:
         self,
         page_url: str,
         products: list[dict[str, Any]],
-        emit: Callable[[dict[str, Any]], Awaitable[None]],
+        emit: Emit,
     ) -> dict[str, Any] | None:
         """Replace each product's variation entries with the variations' own records,
         keeping the entry's attributes. Return the product emitted ahead of the page,
@@ -339,7 +339,7 @@ class _Variations:
         products: list[dict[str, Any]],
         wanted: dict[Any, set[str]],
         records: dict[str, dict[str, Any]],
-        emit: Callable[[dict[str, Any]], Awaitable[None]],
+        emit: Emit,
     ) -> dict[str, Any]:
         """After a listing ran out of time before the first item: emit one product,
         which lifts --bail, then list the rest of the page's variations again with no
