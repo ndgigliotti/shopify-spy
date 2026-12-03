@@ -2,8 +2,9 @@
 
 1. ``/products.json``: a products list means Shopify, and that page is page 1 of the
    bulk pass. Past a third of the bail time, step 2 starts alongside it, and waits
-   for it unless the homepage markers name one platform other than Shopify; a page
-   it redirects to, such as the homepage, isn't requested again.
+   for it unless the homepage markers name one platform other than Shopify, while a
+   Shopify answer ends step 2; a page it redirects to, such as the homepage, isn't
+   requested again.
 2. The homepage, read for each platform's markers.
 3. Endpoint probes (the WooCommerce Store API, Magento's ``storeConfig``) when the
    markers are missing or conflict, or the homepage refused, failed or was slow
@@ -240,11 +241,26 @@ class _Detection:
                 return probe.result() or await self.homepage()
             logger.info("Detection: requesting %s/ alongside a slow /products.json", self.ctx.url)
             self.pending = probe
-            return await self.homepage()
+            return await self.homepage_alongside(probe)
         finally:
             probe.cancel()
             # Left behind once a verdict came without it, so its error is no one's
             probe.add_done_callback(lambda task: task.cancelled() or task.exception())
+
+    async def homepage_alongside(self, probe: asyncio.Future[str | None]) -> str | None:
+        """Steps 2 and 3, ended early when the slow /products.json answers Shopify
+        first: a homepage that hangs then needn't hold up that verdict."""
+        home = asyncio.ensure_future(self.homepage())
+        try:
+            await asyncio.wait({home, probe}, return_when=asyncio.FIRST_COMPLETED)
+            if not home.done() and (platform := probe.result()) is not None:
+                return platform
+            return await home
+        finally:
+            if not home.done():
+                home.cancel()
+                # Its requests' cleanup counts what they got, for detect() to join
+                await asyncio.wait({home})
 
     async def probe_answered(self, probe: asyncio.Future[str | None]) -> bool:
         """Wait for the /products.json probe; False once it has had, with --bail, its

@@ -831,6 +831,16 @@ def test_slow_products_json_still_settles_shopify():
     assert fetcher.count(HOME) == 1
 
 
+def test_slow_products_json_shopify_answer_doesnt_wait_on_the_homepage():
+    # The homepage alongside it hangs past the probe's answer, until its cap at 0.8s
+    routes = {bulk_url(1): slow(products(2), 0.5), HOME: hang()}
+    _, result, fetcher = auto(routes, bail=1.2)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status, s.items) == ("shopify", "detected", "ok", 2)
+    assert 0.5 <= s.detection_seconds < 0.7
+    assert fetcher.count(HOME) == 1
+
+
 def test_slow_products_json_answer_comes_first_in_the_note():
     routes = {
         bulk_url(1): slow((503, ""), 0.4),

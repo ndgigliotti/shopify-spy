@@ -63,7 +63,8 @@
   limit before the homepage is read: with `--bail`, once it has taken a third of
   the store's remaining bail time, the homepage is requested alongside it, and one
   platform's homepage markers other than Shopify's settle detection without
-  waiting for it. The default `--bail` is unchanged
+  waiting for it, while a Shopify answer from it doesn't wait on the homepage.
+  The default `--bail` is unchanged
   ([#180](https://github.com/ndgigliotti/shopify-spy/issues/180)).
 - WooCommerce paging stops at the last page the Store API's `X-WP-TotalPages`
   header names, rather than spending a request on an empty page past it
