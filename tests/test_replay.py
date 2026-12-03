@@ -144,14 +144,15 @@ def test_replay_matches_snapshot(name, tmp_path):
 
 
 def test_collections_come_from_the_list_alone():
-    # The corpus has no /collections/<handle>.json or sitemap: Shopify answers the
-    # former 429 (issue #64), and a complete bulk run leaves the sitemap nothing to add
+    # The corpus has no /collections/<handle>.json, which Shopify answers 429 (issue
+    # #64), and no sitemap: bulk checks it at its empty last page, and finding none
+    # takes the list as complete
     corpus, urls, options = CASES["collections"]
     fetcher = ReplayFetcher(load_case(corpus))
     spy.scrape(
         urls, fetcher_factory=lambda: fetcher, _backoff=False, throttle=False, **options
     ).collect()
-    assert not fetcher.misses
+    assert [m for m in fetcher.misses if not m.endswith("/sitemap.xml")] == []
 
 
 def test_woocommerce_variations_have_their_own_prices():

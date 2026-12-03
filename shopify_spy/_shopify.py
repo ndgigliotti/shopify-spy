@@ -42,6 +42,9 @@ COLLECTION_CONCURRENCY = 4
 YIELD_WINDOW = 10
 # Sitemap documents fetched at once per store (the session's slots still apply)
 FETCH_CONCURRENCY = 32
+# Empty bulk pages in a row that end the list while the sitemap still lists unread
+# products; some stores answer a couple of empty pages before the end (issue #181)
+EMPTY_RUN = 5
 
 # Shopify child sitemaps that never list products; collections come from
 # /collections.json, since /collections/<handle>.json answers 429 (issue #64)
@@ -146,6 +149,46 @@ class Seen:
     ids: set[str] = field(default_factory=set)
 
 
+class StoreSitemap:
+    """The store's own sitemap product entries, walked once and shared: bulk paging
+    lists them to check whether its list really ended, and the steps past bulk read
+    the same listing instead of walking the sitemap again (the session requests a
+    URL only once)."""
+
+    def __init__(self, ctx: StoreContext) -> None:
+        self._walk = _sitemap_walk(ctx)
+        self._locs: list[str] | None = None
+
+    async def listed(self) -> list[str]:
+        """Every product entry, walking the whole sitemap the first time."""
+        if self._locs is None:
+            self._locs = [loc async for loc in _product_locs(self._walk)]
+        return self._locs
+
+    def locs(self) -> AsyncIterator[str]:
+        """The product entries, streamed from the sitemap unless already listed."""
+        return _each(self._locs) if self._locs is not None else _product_locs(self._walk)
+
+    async def handles(self) -> set[str] | None:
+        """The listed products' handles, or None if the sitemap couldn't be read."""
+        locs = await self.listed()
+        return {h for loc in locs if (h := _listed_handle(loc))} if self.root_ok else None
+
+    async def missing(self, seen: Seen) -> set[str] | None:
+        """Listed products not read yet, or None if the sitemap couldn't be read."""
+        handles = await self.handles()
+        return None if handles is None else handles - seen.handles
+
+    @property
+    def root_ok(self) -> bool:
+        return self._walk.root_ok
+
+    @property
+    def unread(self) -> bool:
+        """Whether a child sitemap couldn't be read."""
+        return bool(self._walk.unread)
+
+
 async def run(ctx: StoreContext, emit: Emit) -> bool:
     """Emit a store's products (and collections, if enabled).
 
@@ -154,6 +197,7 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
     for couldn't be read to its end.
     """
     seen = Seen()
+    store_sitemap = StoreSitemap(ctx)
     covered = True
     own_bulk = Paging.FAILED  # the store's own /products.json
     base = ctx.url
@@ -166,17 +210,19 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
         url = get_bulk_products_url(ctx.url)
         # Detection's /products.json probe, when it requested this page
         page_1 = ctx.take_prefetched(url, count=True, success=True)
-        paged = await _page_products(ctx, emit, seen, url, "Bulk", first_response=page_1)
+        paged = await _page_products(
+            ctx, emit, seen, url, "Bulk", first_response=page_1, sitemap=store_sitemap
+        )
         own_bulk = paged.outcome
         if own_bulk is Paging.NOT_FOUND and not hostname(ctx.url).endswith(".myshopify.com"):
-            rehosted = await _myshopify_bulk(ctx, emit, seen, paged.origin)
+            rehosted = await _myshopify_bulk(ctx, emit, seen, paged.origin, store_sitemap)
             if rehosted is not None:
                 paged, listing_emit = rehosted
                 kind = MYSHOPIFY
         base = paged.origin
         if paged.outcome is not Paging.COMPLETE:
             covered, collections = await _past_bulk(
-                ctx, emit, seen, paged, kind=kind, listing_emit=listing_emit
+                ctx, emit, seen, paged, store_sitemap, kind=kind, listing_emit=listing_emit
             )
     if ctx.collections:
         if collections is None:
@@ -189,7 +235,7 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
 
 
 async def _myshopify_bulk(
-    ctx: StoreContext, emit: Emit, seen: Seen, own_origin: str
+    ctx: StoreContext, emit: Emit, seen: Seen, own_origin: str, store_sitemap: StoreSitemap
 ) -> tuple[Paged, Emit] | None:
     """Page /products.json on the myshopify.com domain the homepage names (issue #92).
 
@@ -218,7 +264,13 @@ async def _myshopify_bulk(
             host = f"{handle}.myshopify.com"
             url = get_bulk_products_url(f"{scheme}://{host}")
             paged = await _page_products(
-                ctx, listing_emit, seen, url, "myshopify.com bulk", kind=MYSHOPIFY
+                ctx,
+                listing_emit,
+                seen,
+                url,
+                "myshopify.com bulk",
+                kind=MYSHOPIFY,
+                sitemap=store_sitemap,
             )
     except TimeoutError:
         if not deadline.expired():
@@ -292,6 +344,7 @@ async def _past_bulk(
     emit: Emit,
     seen: Seen,
     paged: Paged,
+    store_sitemap: StoreSitemap,
     *,
     kind: RequestKind = STORE,
     listing_emit: Emit | None = None,
@@ -307,22 +360,20 @@ async def _past_bulk(
     collections = None
     if paged.outcome is Paging.CAPPED and ctx.item_limit is None:
         # List the sitemap first, so collections know which products are missing
-        walk = _sitemap_walk(ctx)
-        locs = [loc async for loc in _product_locs(walk)]
-        listed = {h for loc in locs if (h := _listed_handle(loc))} if walk.root_ok else None
+        listed = await store_sitemap.handles()
         collections = await _collections(ctx, listing_emit, seen, paged.origin, listed, kind=kind)
-        failed = await _fetch_documents(ctx, emit, _each(locs), seen)
+        failed = await _fetch_documents(ctx, emit, store_sitemap.locs(), seen)
         _raise_if_none_read(ctx, failed)
-        return walk.root_ok and not walk.unread and not failed, collections
+        return store_sitemap.root_ok and not store_sitemap.unread and not failed, collections
     if paged.outcome is Paging.CAPPED:
         # With an item limit the catalog may be far bigger than needed (millions of
         # products), so don't read the whole sitemap up front; it's streamed below
         collections = await _collections(ctx, listing_emit, seen, paged.origin, None, kind=kind)
-    walk = _sitemap_walk(ctx)
     none_read = not seen.handles  # before the sitemap's products are added
-    failed = await _fetch_documents(ctx, emit, _product_locs(walk), seen)
+    failed = await _fetch_documents(ctx, emit, store_sitemap.locs(), seen)
     _raise_if_none_read(ctx, failed)
-    return (none_read or walk.root_ok) and not walk.unread and not failed, collections
+    covered = (none_read or store_sitemap.root_ok) and not store_sitemap.unread
+    return covered and not failed, collections
 
 
 async def _page_products(
@@ -336,13 +387,20 @@ async def _page_products(
     remaining: set[str] | None = None,
     kind: RequestKind = STORE,
     first_response: Response | None = None,
+    sitemap: StoreSitemap | None = None,
 ) -> Paged:
     """Page through a product list from its first page.
 
     A failed request, non-2xx, non-JSON or an empty first page stops paging
-    partway. Only an empty page ends the list: Shopify can answer with fewer than
-    250 products before the end (issue #181). Page 100 is as far as Shopify goes
-    (page 101 answers 400).
+    partway. A short page doesn't end the list: Shopify can answer with fewer than
+    250 products, or even an empty page, before the end (issue #181). Page 100 is
+    as far as Shopify goes (page 101 answers 400).
+
+    Without a ``sitemap`` an empty page ends the list. With one (the bulk list), the
+    sitemap is listed at the first empty page: if it lists products not read yet,
+    paging goes on past empty pages until they are all read, which ends the list,
+    or until EMPTY_RUN empty pages in a row or page 100, which stops it partway so
+    the sitemap fetches the rest.
 
     An ``overlapping`` list (a collection) shares products with lists paged before
     it, so only products not seen yet are emitted. It is paged to the end even
@@ -353,7 +411,7 @@ async def _page_products(
     ``first_response``, when given, is the first page's response, already fetched.
     """
     base = origin(url)
-    pages = found = 0
+    pages = found = empty_run = 0
     previous: set[str] = set()
 
     def done(outcome: Paging) -> Paged:
@@ -378,7 +436,16 @@ async def _page_products(
         data = response.json_or_none()
         products = data.get("products") if isinstance(data, dict) else None
         if products == [] and not first:
-            return done(Paging.COMPLETE)
+            if sitemap is None:
+                return done(Paging.COMPLETE)
+            if remaining is None:
+                remaining = await sitemap.missing(seen)
+            empty_run += 1
+            if ended := _empty_page_ends(label, response.url, remaining, empty_run, pages):
+                return done(ended)
+            url = next_page_url(response.url)
+            continue
+        empty_run = 0
         if not isinstance(products, list) or not products:
             logger.info("%s empty for %s", label, url)
             return done(Paging.FAILED)
@@ -425,6 +492,26 @@ async def _page_products(
             logger.info("%s reached Shopify's 100-page limit at %s", label, response.url)
             return done(Paging.CAPPED)
         url = next_page_url(response.url)
+
+
+def _empty_page_ends(
+    label: str, url: str, missing: set[str] | None, empty_run: int, pages: int
+) -> Paging | None:
+    """How an empty bulk page ends paging, or None to page on, given the sitemap's
+    products not read yet (``missing``, None if the sitemap couldn't be read)."""
+    if not missing:
+        return Paging.COMPLETE
+    if empty_run >= EMPTY_RUN or pages >= MAX_PAGES:
+        logger.info("%s ended at %s with %d sitemap products unread", label, url, len(missing))
+        return Paging.FAILED
+    if empty_run == 1:
+        logger.info(
+            "%s empty at %s, but the sitemap lists %d products not read yet; paging on",
+            label,
+            url,
+            len(missing),
+        )
+    return None
 
 
 async def _fetched(

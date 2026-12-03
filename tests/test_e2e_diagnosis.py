@@ -441,7 +441,8 @@ def test_min_delay_spaces_requests(tmp_path, stores):
     statuses = _run(tmp_path, [url], *SHOPIFY, "--min-delay", "1.5", throttle_floors=True)
     assert statuses[url] == "ok"
     arrivals = [t for _, t in stores.servers["spaced"].RequestHandlerClass.arrivals]
-    assert len(arrivals) == 3  # robots.txt and two pages
+    # robots.txt, two pages and the sitemap, checked at the empty page 2
+    assert len(arrivals) == 4
     assert all(b - a >= 1.4 for a, b in zip(arrivals, arrivals[1:]))
 
 
@@ -703,7 +704,9 @@ def test_headless_store_products_come_from_its_myshopify_domain(tmp_path, stores
     items = [json.loads(line) for line in output.read_text().splitlines()]
     assert [i["url"] for i in items] == [f"{url}/products/p{i}.json" for i in range(3)]
     hits = stores.servers["headless_myshopify"].RequestHandlerClass.hits
-    assert "/sitemap.xml" not in hits
+    # The sitemap is checked once at the empty page; it lists nothing more to fetch
+    assert hits.get("/sitemap.xml") == 1
+    assert not [p for p in hits if p.startswith("/products/")]
 
 
 def test_non_public_redirect_refused(tmp_path, stores, forwarding_proxy):
