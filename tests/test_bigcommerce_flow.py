@@ -407,6 +407,8 @@ def test_two_401s_on_a_later_page_are_partial():
     assert len(items) == 2
     assert result.stores[0].status == "partial"
     assert len(graphql.sent) == 3
+    note = result.stores[0].stop_note
+    assert note.startswith(f"stopped at {API} page 2: Storefront API token rejected (401)")
 
 
 def test_401_without_a_graphql_message():
@@ -470,6 +472,7 @@ def test_redirect_on_a_later_page_is_partial():
     items, result, _, _ = scrape_bc({None: page(2, 0, "c1"), "c1": redirect("/login", 302)})
     assert len(items) == 2
     assert result.stores[0].status == "partial"
+    assert result.stores[0].stop_note == f"stopped at {API} page 2: redirected (302) to /login"
 
 
 def test_complexity_error_halves_the_page_size():
@@ -519,7 +522,10 @@ def test_http_failure_after_a_400_complexity_error_is_left_to_diagnose():
     ("spec", "reason"),
     [
         (errors("Field 'nope' doesn't exist"), "Field 'nope'"),
-        ((200, "<html>maintenance</html>"), "not JSON"),
+        (
+            (200, "<html>maintenance</html>", {"Content-Type": "text/html"}),
+            "not JSON (HTTP 200, 24 bytes, text/html)",
+        ),
         ({"data": None}, "no products in the answer"),
         ((400, errors("Argument 'first' cannot exceed 50")), "cannot exceed 50"),
         (answer([{"node": None}], errors=["Internal error"]), "Internal error"),
@@ -539,6 +545,49 @@ def test_later_page_graphql_error_is_partial(caplog):
     assert len(items) == 2
     assert result.stores[0].status == "partial"
     assert "Boom" in caplog.text
+    assert result.stores[0].stop_note == f"stopped at {API} page 2: Boom"
+
+
+def test_a_later_page_that_isnt_json_once_is_sent_again():
+    pages = {None: page(2, 0, "c1"), "c1": Seq([(200, "<html>"), page(2, 2)])}
+    items, result, _, graphql = scrape_bc(pages)
+    assert len(items) == 4
+    assert [v["after"] for _, v in graphql.sent] == [None, "c1", "c1"]
+    [s] = result.stores
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+
+
+def test_a_first_page_that_isnt_json_once_is_sent_again():
+    items, result, _, graphql = scrape_bc({None: Seq([(200, "<html>"), page(2)])})
+    assert len(items) == 2
+    assert len(graphql.sent) == 2
+    assert result.stores[0].status == "ok"
+
+
+def test_a_first_page_that_isnt_json_twice_is_an_error():
+    _, result, _, graphql = scrape_bc({None: (200, "<html>")})
+    assert len(graphql.sent) == 2
+    assert result.stores[0].status == "error"
+    assert "not JSON (HTTP 200," in result.stores[0].errors[-1]
+
+
+def test_a_later_page_that_isnt_json_twice_is_partial(caplog):
+    body = (200, '{"data": {"site"', {"Content-Type": "application/json"})
+    with caplog.at_level(logging.WARNING, logger="shopify_spy"):
+        items, result, _, graphql = scrape_bc({None: page(2, 0, "c1"), "c1": body})
+    assert len(items) == 2
+    assert len(graphql.sent) == 3
+    [s] = result.stores
+    assert (s.status, s.complete) == ("partial", False)
+    detail = "not JSON (HTTP 200, 16 bytes, application/json)"
+    assert s.stop_note == f"stopped at {API} page 2: {detail}"
+    assert detail in caplog.text
+
+
+def test_a_page_that_isnt_json_is_not_sent_again_without_retries():
+    _, result, _, graphql = scrape_bc({None: page(2, 0, "c1"), "c1": (200, "<html>")}, retries=0)
+    assert len(graphql.sent) == 2
+    assert result.stores[0].status == "partial"
 
 
 @pytest.mark.parametrize(
@@ -578,6 +627,15 @@ def test_request_failure_on_a_later_page_is_partial():
     items, result, _, _ = scrape_bc(pages, retries=0)
     assert len(items) == 2
     assert result.stores[0].status == "partial"
+    note = result.stores[0].stop_note
+    assert note.startswith(f"stopped at {API} page 2: request failed: ")
+    assert "reset" in note
+
+
+def test_http_failure_on_a_later_page_is_noted():
+    pages = {None: page(2, 0, "c1"), "c1": (503, "")}
+    _, result, _, _ = scrape_bc(pages, retries=0)
+    assert result.stores[0].stop_note == f"stopped at {API} page 2: HTTP 503"
 
 
 @pytest.mark.parametrize(
@@ -592,6 +650,7 @@ def test_bad_end_cursor_stops(second, caplog):
     assert len(items) in (3, 4)
     assert result.stores[0].status == "partial"
     assert "no new endCursor" in caplog.text
+    assert result.stores[0].stop_note == f"stopped at {API} page 2: no new endCursor"
 
 
 def test_null_nodes_are_skipped():
@@ -608,6 +667,21 @@ def test_errors_alongside_products_are_logged(caplog):
     assert len(items) == 1
     assert result.stores[0].status == "ok"
     assert "Could not resolve image" in caplog.text
+    assert result.stores[0].stop_note == (
+        "1 catalog page answered with GraphQL errors, so some product fields are missing "
+        f"(first on {API} page 1: Could not resolve image)"
+    )
+
+
+def test_errors_alongside_products_on_two_pages_count_both():
+    first = answer([{"node": bc_product(0)}], "c1", errors=["Could not resolve image"])
+    second = answer([{"node": bc_product(1)}], errors=["Other"])
+    items, result, _, _ = scrape_bc({None: first, "c1": second})
+    assert len(items) == 2
+    [s] = result.stores
+    assert (s.status, s.complete) == ("ok", True)
+    assert s.stop_note.startswith("2 catalog pages answered with GraphQL errors")
+    assert s.stop_note.endswith(f"(first on {API} page 1: Could not resolve image)")
 
 
 def variant(i):
@@ -701,6 +775,7 @@ def test_variants_failure_keeps_what_was_read_and_is_partial(spec, reason, caplo
     assert not result.stores[0].complete
     assert "BigCommerce product 0: only the first " in caplog.text
     assert reason in caplog.text
+    assert result.stores[0].stop_note == "1 product kept only part of its variants"
 
 
 def test_variants_401_refreshes_the_token():
