@@ -119,11 +119,11 @@ def get_api_url(
     return _url(store_url, _query(listing, page_size, page, dropped))
 
 
-def get_count_url(store_url: str, listing: str = "search") -> str:
-    """Build the GraphQL GET URL that asks only for ``listing``'s ``total_count``."""
+def get_count_url(store_url: str) -> str:
+    """Build the GraphQL GET URL that asks only for the search listing's ``total_count``."""
     return _url(
         store_url,
-        f"{{ products({_LISTINGS[listing]}, pageSize: 1, currentPage: 1) {{ total_count }} }}",
+        f"{{ products({_LISTINGS['search']}, pageSize: 1, currentPage: 1) {{ total_count }} }}",
     )
 
 
@@ -232,7 +232,7 @@ class _Reader:
     def _retry_first(self, problem: str | None) -> bool:
         """Whether to ask for page 1 again after its GraphQL error: smaller after a
         page-size error, or without an optional field the store rejected."""
-        if (smaller := _smaller_page_size(1, self.size, problem)) is not None:
+        if (smaller := _smaller_page_size(self.size, problem)) is not None:
             logger.info("Magento page size limit (%s); retrying with %d", problem, smaller)
             self.size = smaller
             return True
@@ -644,15 +644,12 @@ def _first_error(data: Any) -> str | None:
     return message if isinstance(message, str) and message else str(first)
 
 
-def _smaller_page_size(page: int, size: int, problem: str | None) -> int | None:
+def _smaller_page_size(size: int, problem: str | None) -> int | None:
     """The page size to retry the first page with after a page-size error: the
     largest number in the error below ``size`` (a message can echo the size asked
-    for beside the limit), else half, at least 1.
-
-    None when this isn't one, or it's too late: changing the page size after the
-    first page would shift every later offset.
+    for beside the limit), else half, at least 1; None when this isn't one.
     """
-    if problem is None or page > 1 or size <= 1 or not _PAGE_SIZE_ERROR.search(problem):
+    if problem is None or size <= 1 or not _PAGE_SIZE_ERROR.search(problem):
         return None
     named = max((n for n in map(int, re.findall(r"\d+", problem)) if n < size), default=None)
     return max(1, size // 2 if named is None else named)
