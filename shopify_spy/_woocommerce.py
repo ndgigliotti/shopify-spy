@@ -113,6 +113,7 @@ async def _store_api(ctx: StoreContext, emit: Emit) -> bool | None:
     variations = True  # until a variation listing fails
     url = get_api_url(ctx.url)
     first = True
+    page = 1
     seen_ids: set[Any] = set()
     while True:
         try:
@@ -137,13 +138,8 @@ async def _store_api(ctx: StoreContext, emit: Emit) -> bool | None:
                 # still falls back, since it's usually the API alone that's down
                 return False
             return None if first else False
-        products = response.json_or_none()
+        products = _product_list(response, url)
         if products is None:
-            logger.warning("Store API returned non-JSON for %s", url)
-            return None if first else False
-        if not isinstance(products, list):
-            # e.g. {"code": "rest_disabled"} from a security plugin
-            logger.warning("Store API returned no product list for %s", url)
             return None if first else False
         if not products:
             return True
@@ -161,8 +157,31 @@ async def _store_api(ctx: StoreContext, emit: Emit) -> bool | None:
             variations = await _add_variations(ctx, response.url, products[: ctx.items_left], by_id)
         for product in products:
             await emit(_item(product, store, ctx.images))
+        if _last_page(response, page):
+            return True
         url = next_page_url(response.url)
         first = False
+        page += 1
+
+
+def _product_list(response: Response, url: str) -> list[Any] | None:
+    """The Store API page's product list, or None (logged) when it has none."""
+    products = response.json_or_none()
+    if products is None:
+        logger.warning("Store API returned non-JSON for %s", url)
+        return None
+    if not isinstance(products, list):
+        # e.g. {"code": "rest_disabled"} from a security plugin
+        logger.warning("Store API returned no product list for %s", url)
+        return None
+    return products
+
+
+def _last_page(response: Response, page: int) -> bool:
+    """Whether X-WP-TotalPages says page ``page`` is the last, sparing the request
+    for an empty one; without the header, paging goes on until a page is empty."""
+    last = _int(response.headers.get("x-wp-totalpages"))
+    return last is not None and page >= last
 
 
 async def _add_variations(

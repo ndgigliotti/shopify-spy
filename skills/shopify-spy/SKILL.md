@@ -64,7 +64,9 @@ platforms. Naming one skips detection: `shopify`, `woocommerce`, `magento`,
 know it, or when a store's hint or `detection: failed` says to.
 
 - `shopify`, `woocommerce`, `magento` and `bigcommerce` read the platform's own
-  API: many products per request, with variants and stock.
+  API: many products per request, with variants and stock. When Magento's
+  GraphQL query 404s, is disallowed by robots.txt or answers an error, it reads
+  product pages instead (`products_from` is `product pages`).
 - `prestashop` pages each category's listing as JSON, many products per
   request but without stock, and falls back to product pages when no listing
   answers JSON. A product is emitted once, with its default `category_name`.

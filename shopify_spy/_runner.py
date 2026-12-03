@@ -71,7 +71,7 @@ ADAPTERS: dict[str, Callable[[StoreContext, Emit], Awaitable[bool]]] = {
 
 
 # The adapters that take a detection response (StoreContext.take_prefetched)
-_REUSES_PREFETCHED = frozenset({"shopify", "bigcommerce", "generic", "prestashop"})
+_REUSES_PREFETCHED = frozenset({"shopify", "bigcommerce", "generic", "prestashop", "magento"})
 
 
 async def _auto(ctx: StoreContext, emit: Emit) -> bool:

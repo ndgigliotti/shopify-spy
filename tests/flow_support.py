@@ -10,7 +10,7 @@ from xml.sax.saxutils import escape
 import shopify_spy as spy
 from shopify_spy import _bigcommerce, _wix
 from shopify_spy._fetch import FakeFetcher
-from shopify_spy._magento import get_api_url
+from shopify_spy._magento import get_api_url, get_count_url
 
 STORE = "https://shop.test"
 WOO_API = "/wp-json/wc/store/v1/products"
@@ -31,8 +31,19 @@ def woo_url(page: int, store: str = STORE) -> str:
     return f"{store}{WOO_API}?per_page=100&page={page}&orderby=id&order=asc"
 
 
-def magento_url(page: int, page_size: int = 100, store: str = STORE) -> str:
-    return get_api_url(store, page, page_size)
+def magento_url(
+    page: int,
+    page_size: int = 100,
+    store: str = STORE,
+    *,
+    listing: str = "filter",
+    dropped: frozenset[str] = frozenset(),
+) -> str:
+    return get_api_url(store, page, page_size, listing=listing, dropped=dropped)
+
+
+def magento_count_url(store: str = STORE) -> str:
+    return get_count_url(store)
 
 
 def bigcommerce_api(store: str = STORE) -> str:

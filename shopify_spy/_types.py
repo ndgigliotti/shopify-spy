@@ -69,7 +69,11 @@ class MagentoProductItem(TypedDict, total=False):
     aren't disabled, ordered by ``position``. A ``ConfigurableProduct`` also has
     ``configurable_options`` and ``variants``, each with the variant's
     ``attributes`` and its own ``product`` (``uid``, ``sku``, ``stock_status``,
-    ``image``, ``price_range``)."""
+    ``image``, ``price_range``). ``stock_status`` is absent, on the product and its
+    variants, on a store without Magento's inventory GraphQL module.
+
+    Products read from product pages, when the GraphQL query can't be used, are
+    ``GenericProductItem``s with ``platform="magento"`` and ``source="product_page"``."""
 
     uid: str
     sku: str
@@ -125,7 +129,7 @@ GenericProductItem = TypedDict(
         "brand": Any,
         "hasVariant": list[dict[str, Any]],
         "store": str,
-        "platform": Literal["generic", "squarespace", "prestashop", "wix"],
+        "platform": Literal["generic", "squarespace", "prestashop", "wix", "magento"],
         "html_url": str,
         "image_urls": list[str],
         "scraped_images": list[ScrapedImage],
@@ -146,7 +150,9 @@ robots.txt obeyed, or when no ``?format=json`` collection gave a product), with
 platform when its catalog API fails, with ``platform="wix"``; ``generic`` items have
 no ``source``. The ``prestashop`` platform gives it when no category listing gave a
 product, or the sitemap uses custom routes, with ``platform="prestashop"`` and
-``source="product_page"``.
+``source="product_page"``. The ``magento`` platform gives it when the storefront
+GraphQL query can't be used (a 404, a robots.txt rule or a GraphQL error on its first
+page), with ``platform="magento"`` and ``source="product_page"``.
 
 ``html_url`` is the page the node came from, without its fragment. ``image_urls``
 lists ``image`` and then each ``hasVariant`` entry's images not already listed.

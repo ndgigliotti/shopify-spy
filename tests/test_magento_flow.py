@@ -1,11 +1,22 @@
 """Magento adapter flows through spy.scrape with a FakeFetcher."""
 
 import logging
+import urllib.parse
 
 import pytest
 
 from shopify_spy._fetch import FetchConnectionError
-from tests.flow_support import STORE, magento_url, redirect, requested, scrape
+from tests.flow_support import (
+    STORE,
+    magento_count_url,
+    magento_url,
+    product_page,
+    redirect,
+    requested,
+    scrape,
+    sitemapindex,
+    urlset,
+)
 
 
 def mg_product(i, **extra):
@@ -51,7 +62,12 @@ def test_pages_until_total_count():
     }
     items, result, fetcher = scrape_mg(routes)
     assert len(items) == 205
-    assert requested(fetcher) == [magento_url(1), magento_url(2), magento_url(3)]
+    assert requested(fetcher) == [
+        magento_url(1),
+        magento_url(2),
+        magento_url(3),
+        magento_count_url(),
+    ]
     assert fetcher.count(magento_url(4)) == 0
     assert result.stores[0].status == "ok"
     assert result.stores[0].complete
@@ -376,7 +392,7 @@ def test_a_smaller_effective_page_size_drives_paging():
     }
     items, result, fetcher = scrape_mg(routes)
     assert [i["sku"] for i in items] == ["SKU1", "SKU2"]
-    assert requested(fetcher) == [magento_url(1), magento_url(2, 1)]
+    assert requested(fetcher) == [magento_url(1), magento_url(2, 1), magento_count_url()]
     assert result.stores[0].status == "ok"
     assert result.stores[0].complete
 
@@ -421,3 +437,375 @@ def test_a_null_item_stays_partial_when_the_next_page_is_past_the_end():
     assert len(items) == 99
     assert result.stores[0].status == "partial"
     assert not result.stores[0].complete
+
+
+SITEMAP = f"{STORE}/sitemap.xml"
+SLUGS = ["tee", "mug"]
+REJECTED_FILTER = "Field filter is not supported"
+
+
+def page_url(slug):
+    return f"{STORE}/{slug}.html"
+
+
+def node(slug):
+    return {
+        "@context": "https://schema.org",
+        "@type": "Product",
+        "name": slug.title(),
+        "sku": slug.upper(),
+        "offers": {"@type": "Offer", "price": "20.00", "priceCurrency": "EUR"},
+    }
+
+
+def pages(slugs=SLUGS, page=None):
+    """A sitemap listing a product page per slug (``page`` overrides each)."""
+    routes = {SITEMAP: urlset(*map(page_url, slugs))}
+    for slug in slugs:
+        routes[page_url(slug)] = page or product_page(node(slug))
+    return routes
+
+
+def search_url(page, page_size=100):
+    return magento_url(page, page_size, listing="search")
+
+
+def test_get_api_url_pages_the_catalog_listing():
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(magento_url(1)).query)["query"][0]
+    assert "products(filter: {}, pageSize: 100, currentPage: 1)" in query
+    assert "search:" not in query
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_missing_graphql_reads_product_pages(status):
+    items, result, _ = scrape_mg({magento_url(1): (status, "")} | pages())
+    assert sorted(i["name"] for i in items) == ["Mug", "Tee"]
+    assert {(i["platform"], i["source"]) for i in items} == {("magento", "product_page")}
+    store = result.stores[0]
+    assert store.status == "ok"
+    assert store.products_from == "product pages"
+    assert store.hint == "products came from product pages, not the storefront GraphQL API"
+
+
+@pytest.mark.parametrize(
+    ("rule", "query_disallowed"),
+    [("/*?", True), ("/graphql", False)],
+    ids=["query_strings", "graphql"],
+)
+def test_robots_txt_rule_reads_product_pages(rule, query_disallowed):
+    routes = {f"{STORE}/robots.txt": (200, f"User-agent: *\nDisallow: {rule}")} | pages()
+    items, result, fetcher = scrape_mg(routes)
+    assert len(items) == 2
+    assert not any("/graphql" in url for url in requested(fetcher))
+    store = result.stores[0]
+    assert store.status == "ok"
+    assert store.products_from == "product pages"
+    assert store.query_disallowed is query_disallowed
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        errors("The GraphQL module is disabled"),
+        (500, errors("Query is too complex")),
+        (400, errors("Max Aliases in query should be 10")),
+    ],
+    ids=["errors_only", "500_json_errors", "400_json_errors"],
+)
+def test_graphql_error_reads_product_pages(spec):
+    items, result, fetcher = scrape_mg({magento_url(1): spec} | pages())
+    assert len(items) == 2
+    assert fetcher.count(search_url(1)) == 1
+    assert result.stores[0].status == "ok"
+    assert result.stores[0].products_from == "product pages"
+
+
+@pytest.mark.parametrize(
+    ("spec", "reason"),
+    [
+        ((200, "<html>maintenance</html>"), "not JSON"),
+        ({"data": {"products": None}}, "no products in the answer"),
+    ],
+    ids=["non_json", "no_products"],
+)
+def test_answer_that_is_not_graphql_reads_no_pages(spec, reason):
+    items, result, fetcher = scrape_mg({magento_url(1): spec} | pages())
+    assert items == []
+    assert fetcher.count(search_url(1)) == 0
+    assert fetcher.count(SITEMAP) == 0
+    assert result.stores[0].status == "error"
+    assert reason in result.stores[0].errors[-1]
+
+
+def test_graphql_error_on_a_shopify_store_reads_no_pages():
+    routes = {
+        magento_url(1): errors("Cannot query field products"),
+        f"{STORE}/products.json": {"products": [{"id": 1}]},
+    } | pages()
+    items, result, fetcher = scrape_mg(routes)
+    assert items == []
+    store = result.stores[0]
+    assert store.status == "error"
+    assert store.suggested_platform == "shopify"
+    assert fetcher.count(SITEMAP) == 0
+
+
+def test_404_without_a_sitemap_stays_not_found():
+    items, result, _ = scrape_mg({magento_url(1): (404, "")})
+    assert items == []
+    assert result.stores[0].status == "not_found"
+
+
+GRAPHQL_404 = f"{STORE}/graphql: HTTP 404"
+
+
+def last_error(store):
+    """The message of the MagentoError that ended the store."""
+    line = store.errors[-1].rstrip().splitlines()[-1]
+    prefix = "shopify_spy._magento.MagentoError: "
+    assert line.startswith(prefix)
+    return line.removeprefix(prefix)
+
+
+def test_404_with_pages_without_product_data_names_both_reasons():
+    routes = {magento_url(1): (404, "")} | pages(page=product_page({"@type": "WebPage"}))
+    items, result, _ = scrape_mg(routes)
+    assert items == []
+    store = result.stores[0]
+    assert store.status == "error"
+    assert last_error(store) == (
+        f"{GRAPHQL_404}; no schema.org Product JSON-LD or microdata on 2 of 2 product pages "
+        f"checked ({SITEMAP}); no more pages listed; then followed links from the homepage: "
+        "1 pages checked, none with a Product: 1 answered 404"
+    )
+
+
+def test_404_with_only_off_site_pages_names_both_reasons():
+    routes = {magento_url(1): (404, ""), SITEMAP: urlset("https://other.test/tee.html")}
+    items, result, _ = scrape_mg(routes)
+    assert items == []
+    store = result.stores[0]
+    assert store.status == "error"
+    assert last_error(store) == (
+        f"{GRAPHQL_404}; no product pages read (the sitemap lists no product page)"
+    )
+
+
+def test_404_with_an_unreadable_sitemap_names_both_reasons():
+    child = f"{STORE}/sitemap-products.xml"
+    routes = {magento_url(1): (404, ""), SITEMAP: sitemapindex(child), child: (500, "")}
+    items, result, _ = scrape_mg(routes, retries=0)
+    assert items == []
+    store = result.stores[0]
+    assert store.status == "error"
+    assert last_error(store) == (
+        f"{GRAPHQL_404}; no page listed; unreadable sitemaps: {STORE}/sitemap-products.xml"
+    )
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        ((401, ""), "empty"),
+        ((403, ""), "forbidden"),
+        ((429, ""), "rate_limited"),
+        ((503, ""), "unavailable"),
+        (FetchConnectionError("reset"), "no_response"),
+    ],
+    ids=["401", "403", "429", "503", "transport"],
+)
+def test_refusals_and_outages_read_no_pages(spec, expected):
+    items, result, fetcher = scrape_mg({magento_url(1): spec} | pages(), retries=0)
+    assert items == []
+    assert SITEMAP not in requested(fetcher)
+    assert fetcher.count(search_url(1)) == 0
+    assert result.stores[0].status == expected
+
+
+def test_page_size_retry_that_404s_reads_no_pages():
+    routes = {magento_url(1): errors("Maximum pageSize is 30"), magento_url(1, 30): (404, "")}
+    items, result, fetcher = scrape_mg(routes | pages())
+    assert items == []
+    assert result.stores[0].status == "error"
+    assert "after a page-size retry" in result.stores[0].errors[-1]
+    assert fetcher.count(SITEMAP) == 0
+
+
+def test_failure_on_a_later_page_reads_no_pages():
+    routes = {magento_url(1): page(100, 0, 300), magento_url(2): (404, "")} | pages()
+    items, result, fetcher = scrape_mg(routes)
+    assert len(items) == 100
+    assert fetcher.count(SITEMAP) == 0
+    assert fetcher.count(magento_count_url()) == 0
+    assert result.stores[0].status == "partial"
+
+
+STOCK = frozenset({"stock_status"})
+NO_STOCK_MODULE = 'Cannot query field "stock_status" on type "ProductInterface".'
+
+
+def test_store_without_the_stock_module_is_read_without_stock_status():
+    routes = {
+        magento_url(1): errors(NO_STOCK_MODULE),
+        magento_url(1, dropped=STOCK): page(100, 0, 150),
+        magento_url(2, dropped=STOCK): page(50, 100, 150),
+    }
+    items, result, fetcher = scrape_mg(routes)
+    assert len(items) == 150
+    assert not any("stock_status" in item for item in items)
+    graphql = [url for url in requested(fetcher) if "/graphql" in url]
+    assert graphql[0] == magento_url(1)
+    assert not any("stock_status" in url for url in graphql[1:])
+    assert result.stores[0].status == "ok"
+    assert result.stores[0].complete
+
+
+def test_a_rejected_core_field_is_not_dropped():
+    routes = {magento_url(1): errors('Cannot query field "uid" on type "ProductInterface".')}
+    items, result, fetcher = scrape_mg(routes)
+    assert items == []
+    assert all("stock_status" in url for url in requested(fetcher) if "/graphql" in url)
+    assert result.stores[0].status == "error"
+    assert "uid" in result.stores[0].errors[-1]
+
+
+def test_an_optional_field_is_dropped_once():
+    routes = {
+        magento_url(1): errors(NO_STOCK_MODULE),
+        magento_url(1, dropped=STOCK): errors(NO_STOCK_MODULE),
+    }
+    items, result, fetcher = scrape_mg(routes)
+    assert items == []
+    assert fetcher.count(magento_url(1, dropped=STOCK)) == 1
+    assert result.stores[0].status == "error"
+
+
+@pytest.mark.parametrize(
+    "retry", [(403, ""), (503, ""), FetchConnectionError("reset")], ids=["403", "503", "failed"]
+)
+def test_failed_retry_without_an_optional_field_is_an_error(retry):
+    routes = {magento_url(1): errors(NO_STOCK_MODULE), magento_url(1, dropped=STOCK): retry}
+    items, result, _ = scrape_mg(routes | pages(), retries=0)
+    assert items == []
+    assert result.stores[0].status == "error"
+    assert "after a retry without stock_status" in result.stores[0].errors[-1]
+
+
+def count(total):
+    return {"data": {"products": {"total_count": total}}}
+
+
+def test_larger_search_count_pages_the_search_listing_too(caplog):
+    routes = {
+        magento_url(1): page(3),
+        magento_count_url(): count(5),
+        search_url(1): answer([mg_product(i) for i in (0, 3, 1, 4, 2)], 5),
+    }
+    with caplog.at_level(logging.WARNING, logger="shopify_spy"):
+        items, result, _ = scrape_mg(routes)
+    assert [i["sku"] for i in items] == ["SKU0", "SKU1", "SKU2", "SKU3", "SKU4"]
+    assert "5 search-visible vs 3 catalog-visible" in caplog.text
+    assert result.stores[0].status == "ok"
+    assert result.stores[0].complete
+
+
+def test_search_page_of_emitted_products_keeps_paging(caplog):
+    routes = {
+        magento_url(1): page(100, 0, 150),
+        magento_url(2): page(50, 100, 150),
+        magento_count_url(): count(160),
+        search_url(1): page(100, 0, 160),
+        search_url(2): page(60, 100, 160),
+    }
+    with caplog.at_level(logging.WARNING, logger="shopify_spy"):
+        items, result, _ = scrape_mg(routes)
+    assert len(items) == 160
+    assert len({i["uid"] for i in items}) == 160
+    assert "repeated" not in caplog.text
+    assert result.stores[0].complete
+
+
+def test_failed_search_pass_is_partial():
+    routes = {magento_url(1): page(3), magento_count_url(): count(5), search_url(1): (503, "")}
+    items, result, _ = scrape_mg(routes, retries=0)
+    assert len(items) == 3
+    assert result.stores[0].status == "partial"
+    assert not result.stores[0].complete
+
+
+@pytest.mark.parametrize("total", [3, 2])
+def test_search_count_not_larger_reads_no_search_page(total):
+    routes = {magento_url(1): page(3), magento_count_url(): count(total)}
+    items, result, fetcher = scrape_mg(routes)
+    assert len(items) == 3
+    assert fetcher.count(search_url(1)) == 0
+    assert result.stores[0].complete
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [(500, ""), errors("Something broke"), {"data": {"products": {}}}],
+    ids=["500", "graphql_error", "no_total_count"],
+)
+def test_failed_search_count_keeps_the_filter_result(spec, caplog):
+    routes = {magento_url(1): page(3), magento_count_url(): spec}
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape_mg(routes, retries=0)
+    assert len(items) == 3
+    assert fetcher.count(search_url(1)) == 0
+    assert result.stores[0].status == "ok"
+    assert result.stores[0].complete
+    assert "search count unavailable" in caplog.text
+
+
+def test_search_count_disallowed_by_robots_keeps_the_filter_result():
+    routes = {
+        f"{STORE}/robots.txt": (200, "User-agent: *\nDisallow: /*search"),
+        magento_url(1): page(3),
+    }
+    items, result, fetcher = scrape_mg(routes)
+    assert len(items) == 3
+    assert fetcher.count(magento_count_url()) == 0
+    assert result.stores[0].status == "ok"
+    assert result.stores[0].complete
+
+
+def test_rejected_filter_pages_the_search_listing():
+    routes = {
+        magento_url(1): errors(REJECTED_FILTER),
+        search_url(1): page(100, 0, 150),
+        search_url(2): page(50, 100, 150),
+    }
+    items, result, fetcher = scrape_mg(routes)
+    assert len(items) == 150
+    assert fetcher.count(magento_url(2)) == 0
+    assert fetcher.count(magento_count_url()) == 0
+    assert result.stores[0].complete
+
+
+@pytest.mark.parametrize(
+    "retry", [(404, ""), errors("Something else broke")], ids=["404", "graphql_error"]
+)
+def test_failed_search_retry_keeps_the_filter_error(retry):
+    routes = {magento_url(1): errors(REJECTED_FILTER), search_url(1): retry}
+    items, result, _ = scrape_mg(routes)
+    assert items == []
+    store = result.stores[0]
+    assert store.status == "error"
+    assert last_error(store) == (
+        f"{STORE}/graphql: {REJECTED_FILTER}; "
+        "no product pages read (no sitemap answered 2xx: HTTP 404)"
+    )
+    assert store.suggested_platform is None
+
+
+def test_failed_search_retry_on_wordpress_gives_the_woocommerce_hint():
+    routes = {
+        magento_url(1): errors(REJECTED_FILTER),
+        search_url(1): (404, ""),
+        f"{STORE}/wp-json/": {"namespaces": ["wc/store/v1"]},
+    } | pages()
+    items, result, fetcher = scrape_mg(routes)
+    assert items == []
+    assert result.stores[0].suggested_platform == "woocommerce"
+    assert fetcher.count(SITEMAP) == 0
