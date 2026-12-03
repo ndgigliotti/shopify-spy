@@ -39,7 +39,7 @@ import re
 import urllib.parse
 from collections import Counter
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from shopify_spy._fetch import Response
 from shopify_spy._session import Emit, RequestFailed, StoreContext
@@ -95,7 +95,8 @@ _OPTIONAL_FIELDS = frozenset({"stock_status"})
 _UNKNOWN_FIELD = re.compile(r'Cannot query field "(\w+)" on type')
 # filter: {} lists the catalog-visible products; search: "" the search-visible ones,
 # which leaves out products whose visibility is "Catalog" only
-_LISTINGS = {"filter": "filter: {}", "search": 'search: ""'}
+_Listing = Literal["filter", "search"]
+_LISTINGS: dict[_Listing, str] = {"filter": "filter: {}", "search": 'search: ""'}
 
 _PAGE_SIZE_ERROR = re.compile(r"page ?size", re.I)
 # "currentPage value 5 specified is greater than the 4 page(s) available."
@@ -111,7 +112,7 @@ def get_api_url(
     page: int = 1,
     page_size: int = PAGE_SIZE,
     *,
-    listing: str = "filter",
+    listing: _Listing = "filter",
     dropped: frozenset[str] = frozenset(),
 ) -> str:
     """Build the GraphQL GET URL for the given store, page and page size, paging
@@ -127,7 +128,7 @@ def get_count_url(store_url: str) -> str:
     )
 
 
-def _query(listing: str, page_size: int, page: int, dropped: frozenset[str]) -> str:
+def _query(listing: _Listing, page_size: int, page: int, dropped: frozenset[str]) -> str:
     selection = " ".join(token for token in _SELECTION if token not in dropped)
     head = f"products({_LISTINGS[listing]}, pageSize: {page_size}, currentPage: {page})"
     return f"{{ {head} {selection}"
@@ -173,12 +174,12 @@ class _Reader:
         self.emit = emit
         self.base = ctx.url
         self.size = PAGE_SIZE
-        self.listing = "filter"
+        self.listing: _Listing = "filter"
         self.dropped: frozenset[str] = frozenset()
         self.emitted: set[str] = set()  # product keys emitted by any listing
         self.missed = False  # whether a resolver failed on an item
 
-    def url(self, page: int, listing: str | None = None) -> str:
+    def url(self, page: int, listing: _Listing | None = None) -> str:
         listing = listing or self.listing
         return get_api_url(self.base, page, self.size, listing=listing, dropped=self.dropped)
 
@@ -307,7 +308,7 @@ class _Reader:
             raise MagentoError(reason)
         return await _product_pages(ctx, self.emit, reason, may_return=False)
 
-    async def _page_listing(self, listing: str, first: _First | None = None) -> _Pass:
+    async def _page_listing(self, listing: _Listing, first: _First | None = None) -> _Pass:
         """Page ``listing`` from page 1 (``first`` when it was already read),
         emitting the products no listing emitted before."""
         seen = _Seen()
@@ -334,7 +335,7 @@ class _Reader:
             # Past a redirect (http to https, apex to www), not through it on every page
             self.base = origin(response.url)
 
-    async def _get_page(self, listing: str, page: int) -> _Answer | None:
+    async def _get_page(self, listing: _Listing, page: int) -> _Answer | None:
         response = await _get(self.ctx, self.url(page, listing))
         if response is None:
             return None
