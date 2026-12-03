@@ -14,13 +14,13 @@ import shopify_spy as spy
 from shopify_spy._config import Config
 from shopify_spy._export import write_items
 from shopify_spy._fetch import FakeFetcher
-from tests.flow_support import FAST, STORE, bulk_url, products, scrape, urlset, woo_url
+from tests.flow_support import FAST, STORE, bulk_url, catalog, products, scrape, urlset, woo_url
 
 
 def test_items_survive_image_save_failure(tmp_path):
     images_dir = tmp_path / "not-a-dir"
     images_dir.write_text("a file, so saving images fails")
-    routes = {bulk_url(1): products(3)} | {
+    routes = catalog(3) | {
         f"https://cdn.test/{i}.jpg": (200, b"\xff\xd8\xff\xe0jpeg") for i in range(3)
     }
     items, result, _ = scrape(routes, images=True, images_dir=images_dir)

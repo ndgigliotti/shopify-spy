@@ -44,6 +44,7 @@ A store with no platform detected is read as `generic`, at one request per produ
 
 Shopify stores are read from `/products.json`, 250 products a page, the endpoint Shopify serves on every storefront.
 
+- **End of the list:** a page with fewer than 250 products doesn't end paging, since Shopify can answer one, or even an empty page, before the end. At the first empty page the adapter reads the store's sitemap. If the sitemap lists products not read yet, paging goes on past empty pages until an empty page comes once they are all read, or until five empty pages come in a row, and the sitemap fetches whatever is still missing.
 - **Large catalogs:** `/products.json` stops at 25,000 products. Past that, the adapter pages `/collections/all` and the store's collections, largest first, then fetches what's still missing from the sitemap, one product per request (see [Large Shopify catalogs](troubleshooting.md#large-shopify-catalogs)).
 - **Headless stores:** when the store's own domain answers 404, the products come from its `myshopify.com` domain if the homepage names one, else from the sitemap (see [Headless Shopify stores](troubleshooting.md#headless-shopify-stores)).
 - **Collections:** `--collections` adds the store's collections from `/collections.json`, as items of their own (`kind` `collection`). Shopify is the only platform with collection items; on Wix, `--collections` adds category names to each product.

@@ -42,12 +42,16 @@ COLLECTION_CONCURRENCY = 4
 YIELD_WINDOW = 10
 # Sitemap documents fetched at once per store (the session's slots still apply)
 FETCH_CONCURRENCY = 32
+# Empty bulk pages in a row that end the list while the sitemap still lists unread
+# products; some stores answer a couple of empty pages before the end (issue #181)
+EMPTY_RUN = 5
 
 # Shopify child sitemaps that never list products; collections come from
 # /collections.json, since /collections/<handle>.json answers 429 (issue #64)
 SKIPPED_CHILD_SITEMAPS = (
     "sitemap_pages_",
     "sitemap_blogs_",
+    "sitemap_articles_",
     "sitemap_agentic_discovery",
     "sitemap_collections_",
 )
@@ -113,7 +117,7 @@ class Paging(enum.Enum):
     """How paging a product list ended."""
 
     COMPLETE = enum.auto()  # reached the end of the list
-    CAPPED = enum.auto()  # a full page 100: Shopify's 25,000-item limit
+    CAPPED = enum.auto()  # a page 100 with products: Shopify's 25,000-item limit
     NOT_FOUND = enum.auto()  # the first page was a 404
     FAILED = enum.auto()  # anything else that stopped it partway
 
@@ -146,6 +150,69 @@ class Seen:
     ids: set[str] = field(default_factory=set)
 
 
+class StoreSitemap:
+    """The store's own sitemap product entries, walked once and shared: bulk paging
+    lists them to check whether its list really ended, and the steps past bulk read
+    the same listing instead of walking the sitemap again (the session requests a
+    URL only once).
+
+    Listing passes over the copies of Shopify's own child sitemaps that a store
+    selling in several markets has under every locale (/en-ca/sitemap_products_1.xml):
+    their entries are localized, so they never name a handle to compare. They are
+    read only if the entries are fetched. Other nested child sitemaps, such as a
+    headless storefront's /sitemap/products/1.xml, are listed.
+    """
+
+    def __init__(self, ctx: StoreContext) -> None:
+        self._walk = _sitemap_walk(ctx, self._follow)
+        self._listed: list[str] | None = None
+        # Child sitemaps passed over while listing; None when not listing
+        self._deferred: list[str] | None = None
+
+    def _follow(self, child: str) -> bool:
+        if not _follow_child(child):
+            return False
+        if self._deferred is not None and _locale_copy(child):
+            self._deferred.append(child)
+            return False
+        return True
+
+    async def handles(self) -> set[str] | None:
+        """The listed products' handles, or None if the sitemap couldn't be read."""
+        if self._listed is None:
+            self._deferred = []
+            self._listed = [loc async for loc in _product_locs(self._walk)]
+        if not self._walk.root_ok:
+            return None
+        return {h for loc in self._listed if (h := _listed_handle(loc))}
+
+    async def missing(self, seen: Seen) -> set[str] | None:
+        """Listed products not read yet, or None if the sitemap couldn't be read."""
+        handles = await self.handles()
+        return None if handles is None else handles - seen.handles
+
+    async def locs(self) -> AsyncIterator[str]:
+        """Every product entry: those already listed, then the rest of the sitemap."""
+        if self._listed is None:
+            async for loc in _product_locs(self._walk):
+                yield loc
+            return
+        for loc in self._listed:
+            yield loc
+        deferred, self._deferred = self._deferred or [], None
+        async for loc in _product_locs(self._walk, self._walk.walk_children(deferred)):
+            yield loc
+
+    @property
+    def root_ok(self) -> bool:
+        return self._walk.root_ok
+
+    @property
+    def unread(self) -> bool:
+        """Whether a child sitemap couldn't be read."""
+        return bool(self._walk.unread)
+
+
 async def run(ctx: StoreContext, emit: Emit) -> bool:
     """Emit a store's products (and collections, if enabled).
 
@@ -154,6 +221,7 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
     for couldn't be read to its end.
     """
     seen = Seen()
+    store_sitemap = StoreSitemap(ctx)
     covered = True
     own_bulk = Paging.FAILED  # the store's own /products.json
     base = ctx.url
@@ -166,17 +234,19 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
         url = get_bulk_products_url(ctx.url)
         # Detection's /products.json probe, when it requested this page
         page_1 = ctx.take_prefetched(url, count=True, success=True)
-        paged = await _page_products(ctx, emit, seen, url, "Bulk", first_response=page_1)
+        paged = await _page_products(
+            ctx, emit, seen, url, "Bulk", first_response=page_1, sitemap=store_sitemap
+        )
         own_bulk = paged.outcome
         if own_bulk is Paging.NOT_FOUND and not hostname(ctx.url).endswith(".myshopify.com"):
-            rehosted = await _myshopify_bulk(ctx, emit, seen, paged.origin)
+            rehosted = await _myshopify_bulk(ctx, emit, seen, paged.origin, store_sitemap)
             if rehosted is not None:
                 paged, listing_emit = rehosted
                 kind = MYSHOPIFY
         base = paged.origin
         if paged.outcome is not Paging.COMPLETE:
             covered, collections = await _past_bulk(
-                ctx, emit, seen, paged, kind=kind, listing_emit=listing_emit
+                ctx, emit, seen, paged, store_sitemap, kind=kind, listing_emit=listing_emit
             )
     if ctx.collections:
         if collections is None:
@@ -189,7 +259,7 @@ async def run(ctx: StoreContext, emit: Emit) -> bool:
 
 
 async def _myshopify_bulk(
-    ctx: StoreContext, emit: Emit, seen: Seen, own_origin: str
+    ctx: StoreContext, emit: Emit, seen: Seen, own_origin: str, store_sitemap: StoreSitemap
 ) -> tuple[Paged, Emit] | None:
     """Page /products.json on the myshopify.com domain the homepage names (issue #92).
 
@@ -218,7 +288,13 @@ async def _myshopify_bulk(
             host = f"{handle}.myshopify.com"
             url = get_bulk_products_url(f"{scheme}://{host}")
             paged = await _page_products(
-                ctx, listing_emit, seen, url, "myshopify.com bulk", kind=MYSHOPIFY
+                ctx,
+                listing_emit,
+                seen,
+                url,
+                "myshopify.com bulk",
+                kind=MYSHOPIFY,
+                sitemap=store_sitemap,
             )
     except TimeoutError:
         if not deadline.expired():
@@ -292,6 +368,7 @@ async def _past_bulk(
     emit: Emit,
     seen: Seen,
     paged: Paged,
+    store_sitemap: StoreSitemap,
     *,
     kind: RequestKind = STORE,
     listing_emit: Emit | None = None,
@@ -307,22 +384,20 @@ async def _past_bulk(
     collections = None
     if paged.outcome is Paging.CAPPED and ctx.item_limit is None:
         # List the sitemap first, so collections know which products are missing
-        walk = _sitemap_walk(ctx)
-        locs = [loc async for loc in _product_locs(walk)]
-        listed = {h for loc in locs if (h := _listed_handle(loc))} if walk.root_ok else None
+        listed = await store_sitemap.handles()
         collections = await _collections(ctx, listing_emit, seen, paged.origin, listed, kind=kind)
-        failed = await _fetch_documents(ctx, emit, _each(locs), seen)
+        failed = await _fetch_documents(ctx, emit, store_sitemap.locs(), seen)
         _raise_if_none_read(ctx, failed)
-        return walk.root_ok and not walk.unread and not failed, collections
+        return store_sitemap.root_ok and not store_sitemap.unread and not failed, collections
     if paged.outcome is Paging.CAPPED:
         # With an item limit the catalog may be far bigger than needed (millions of
         # products), so don't read the whole sitemap up front; it's streamed below
         collections = await _collections(ctx, listing_emit, seen, paged.origin, None, kind=kind)
-    walk = _sitemap_walk(ctx)
     none_read = not seen.handles  # before the sitemap's products are added
-    failed = await _fetch_documents(ctx, emit, _product_locs(walk), seen)
+    failed = await _fetch_documents(ctx, emit, store_sitemap.locs(), seen)
     _raise_if_none_read(ctx, failed)
-    return (none_read or walk.root_ok) and not walk.unread and not failed, collections
+    covered = (none_read or store_sitemap.root_ok) and not store_sitemap.unread
+    return covered and not failed, collections
 
 
 async def _page_products(
@@ -336,12 +411,20 @@ async def _page_products(
     remaining: set[str] | None = None,
     kind: RequestKind = STORE,
     first_response: Response | None = None,
+    sitemap: StoreSitemap | None = None,
 ) -> Paged:
     """Page through a product list from its first page.
 
     A failed request, non-2xx, non-JSON or an empty first page stops paging
-    partway. An empty page after a full one is the end of the list, and a full
-    page 100 is as far as Shopify goes (page 101 answers 400).
+    partway. A short page doesn't end the list: Shopify can answer with fewer than
+    250 products, or even an empty page, before the end (issue #181). Page 100 is
+    as far as Shopify goes (page 101 answers 400).
+
+    Without a ``sitemap`` an empty page ends the list. With one (the bulk list), the
+    sitemap is listed at the first empty page: if it lists products not read yet,
+    paging goes on past empty pages until an empty page comes once they are all
+    read, which ends the list, or until EMPTY_RUN empty pages in a row or page 100,
+    which stops it partway so the sitemap fetches the rest.
 
     An ``overlapping`` list (a collection) shares products with lists paged before
     it, so only products not seen yet are emitted. It is paged to the end even
@@ -352,7 +435,7 @@ async def _page_products(
     ``first_response``, when given, is the first page's response, already fetched.
     """
     base = origin(url)
-    pages = found = 0
+    pages = found = empty_run = 0
     previous: set[str] = set()
 
     def done(outcome: Paging) -> Paged:
@@ -372,21 +455,20 @@ async def _page_products(
         pages += 1
         first = pages == 1
         base = origin(response.url)
-        if (unlisted := _unlisted(response, label, url, first)) is not None:
-            return done(unlisted)
-        data = response.json_or_none()
-        products = data.get("products") if isinstance(data, dict) else None
-        if products == [] and not first:
-            # The previous page was full, so the list was an exact multiple of the page size
-            return done(Paging.COMPLETE)
-        if not isinstance(products, list) or not products:
-            logger.info("%s empty for %s", label, url)
-            return done(Paging.FAILED)
-
-        parsed = urllib.parse.urlsplit(response.url)
-        store = parsed.netloc
-        base_url = f"{parsed.scheme}://{store}/products/"
-        full_page = len(products) >= BULK_PAGE_SIZE
+        products = _listed_products(response, label, url, first)
+        if isinstance(products, Paging):
+            return done(products)
+        if not products:
+            if sitemap is None:
+                return done(Paging.COMPLETE)
+            # The listing is read once; later empty pages subtract what was read since
+            remaining = await sitemap.missing(seen)
+            empty_run += 1
+            if ended := _empty_page_ends(label, response.url, remaining, empty_run, pages):
+                return done(ended)
+            url = next_page_url(response.url)
+            continue
+        empty_run = 0
         products = [p for p in products if isinstance(p, dict)]
         handles = {str(p["handle"]).lower() for p in products if p.get("handle")}
         new = handles - seen.handles
@@ -396,7 +478,7 @@ async def _page_products(
         # A server that ignores `page` would otherwise repeat this page forever. A
         # repeated bulk page says nothing about the products past it, so the sitemap
         # still has to fill the gap; a collection's are left to the sitemap anyway
-        if handles and (handles == previous if overlapping else not new):
+        if _repeated(handles, previous, new, overlapping=overlapping):
             logger.warning("%s page repeated earlier products; stopping at %s", label, response.url)
             return done(Paging.COMPLETE if overlapping else Paging.FAILED)
         previous = handles
@@ -409,23 +491,59 @@ async def _page_products(
         emitted = _unemitted(products, new, handleless=not overlapping)
         # Only emitted products' IDs: one a collection leaves out is read from the sitemap
         seen.ids |= {str(p["id"]) for p in emitted if p.get("id") is not None}
-        for product in emitted:
-            handle = product.get("handle", "")
-            await emit(
-                {
-                    "product": product,
-                    "url": f"{base_url}{handle}.json",
-                    "store": store,
-                    "platform": "shopify",
-                    "image_urls": image_urls(product, ctx.images),
-                }
-            )
-        if not full_page or remaining == set():
+        await _emit_products(ctx, emit, emitted, response.url)
+        # The bulk list pages on to an empty page: products the sitemap leaves out
+        # (hidden from search, or too new to be listed) may come after its last one
+        if remaining == set() and sitemap is None:
             return done(Paging.COMPLETE)
         if pages >= MAX_PAGES:
             logger.info("%s reached Shopify's 100-page limit at %s", label, response.url)
             return done(Paging.CAPPED)
         url = next_page_url(response.url)
+
+
+def _repeated(handles: set[str], previous: set[str], new: set[str], *, overlapping: bool) -> bool:
+    """Whether a page repeats earlier products: a collection page the one before it,
+    a bulk page when none of its products is new."""
+    return bool(handles) and (handles == previous if overlapping else not new)
+
+
+async def _emit_products(
+    ctx: StoreContext, emit: Emit, products: list[dict[str, Any]], page_url: str
+) -> None:
+    """Emit a list page's products under the host that answered it."""
+    parsed = urllib.parse.urlsplit(page_url)
+    base_url = f"{parsed.scheme}://{parsed.netloc}/products/"
+    for product in products:
+        await emit(
+            {
+                "product": product,
+                "url": f"{base_url}{product.get('handle', '')}.json",
+                "store": parsed.netloc,
+                "platform": "shopify",
+                "image_urls": image_urls(product, ctx.images),
+            }
+        )
+
+
+def _empty_page_ends(
+    label: str, url: str, missing: set[str] | None, empty_run: int, pages: int
+) -> Paging | None:
+    """How an empty bulk page ends paging, or None to page on, given the sitemap's
+    products not read yet (``missing``, None if the sitemap couldn't be read)."""
+    if not missing:
+        return Paging.COMPLETE
+    if empty_run >= EMPTY_RUN or pages >= MAX_PAGES:
+        logger.info("%s ended at %s with %d sitemap products unread", label, url, len(missing))
+        return Paging.FAILED
+    if empty_run == 1:
+        logger.info(
+            "%s empty at %s, but the sitemap lists %d products not read yet; paging on",
+            label,
+            url,
+            len(missing),
+        )
+    return None
 
 
 async def _fetched(
@@ -449,6 +567,19 @@ def _unemitted(
             pending.discard(handle)
             kept.append(product)
     return kept
+
+
+def _listed_products(response: Response, label: str, url: str, first: bool) -> list[Any] | Paging:
+    """A list page's products, empty past the first page at the end of the list, or
+    how paging ends on an answer that isn't a list page."""
+    if (unlisted := _unlisted(response, label, url, first)) is not None:
+        return unlisted
+    data = response.json_or_none()
+    products = data.get("products") if isinstance(data, dict) else None
+    if not isinstance(products, list) or (first and not products):
+        logger.info("%s empty for %s", label, url)
+        return Paging.FAILED
+    return products
 
 
 def _unlisted(response: Response, label: str, url: str, first: bool) -> Paging | None:
@@ -519,8 +650,10 @@ async def _collections(
     async def worker() -> None:
         while queue and worthwhile():
             handle, count = queue.popleft()
-            # A missing count is a single page until proven otherwise
-            if cheaper_one_by_one(min(MAX_PAGES, max(1, -(-count // BULK_PAGE_SIZE)))):
+            # A missing count is a single page until proven otherwise; the empty page
+            # that ends the list is a request too
+            pages = max(1, -(-count // BULK_PAGE_SIZE)) + 1
+            if cheaper_one_by_one(min(MAX_PAGES, pages)):
                 continue
             path = f"/collections/{urllib.parse.quote(handle)}/products.json"
             recent.append(await page(path, f"Collection {handle}"))
@@ -627,26 +760,33 @@ def _listed_handle(loc: str) -> str | None:
     return product_handle(loc) if path.startswith("/products/") else None
 
 
-def _sitemap_walk(ctx: StoreContext) -> sitemap.SitemapWalk:
-    def follow(child: str) -> bool:
-        """Skip Shopify child sitemaps that can't list products."""
-        name = urllib.parse.urlsplit(child).path.rsplit("/", 1)[-1]
-        return not name.startswith(SKIPPED_CHILD_SITEMAPS)
+def _follow_child(child: str) -> bool:
+    """Skip Shopify child sitemaps that can't list products."""
+    name = urllib.parse.urlsplit(child).path.rsplit("/", 1)[-1]
+    return not name.startswith(SKIPPED_CHILD_SITEMAPS)
 
+
+def _locale_copy(child: str) -> bool:
+    """Whether a child sitemap is a locale's copy of one of Shopify's own
+    (/en-ca/sitemap_products_1.xml)."""
+    path = urllib.parse.urlsplit(child).path
+    return path.count("/") > 1 and path.rsplit("/", 1)[-1].startswith("sitemap_")
+
+
+def _sitemap_walk(
+    ctx: StoreContext, follow: Callable[[str], bool] = _follow_child
+) -> sitemap.SitemapWalk:
     return sitemap.iter_locs(ctx.session, get_sitemap_url(ctx.url), follow)
 
 
-async def _product_locs(walk: sitemap.SitemapWalk) -> AsyncIterator[str]:
-    """The store's own product entries."""
-    async for loc in walk:
+async def _product_locs(
+    walk: sitemap.SitemapWalk, locs: AsyncIterator[str] | None = None
+) -> AsyncIterator[str]:
+    """The store's own product entries among ``locs`` (default: the whole walk)."""
+    async for loc in walk if locs is None else locs:
         parts = urllib.parse.urlsplit(loc)
         if (parts.hostname or "").lower() in walk.hosts and "/products/" in parts.path:
             yield loc
-
-
-async def _each(items: list[str]) -> AsyncIterator[str]:
-    for item in items:
-        yield item
 
 
 async def _fetch_documents(

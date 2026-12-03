@@ -6,7 +6,7 @@ import time
 import shopify_spy as spy
 from shopify_spy._api import _PausedClockLoop
 from shopify_spy._fetch import FakeFetcher, FetchTimeout
-from tests.flow_support import STORE, bulk_url, products, scrape
+from tests.flow_support import STORE, catalog, products, scrape
 
 SLOW = "https://slow.test"
 PAUSE = 0.6
@@ -35,7 +35,7 @@ def test_consumer_pauses_do_not_cause_bail():
         await asyncio.sleep(0.2)
         return products(1)
 
-    routes = {bulk_url(1): products(2), bulk_url(1, SLOW): slow}
+    routes = {**catalog(2), **catalog(slow, SLOW)}
     items, result = _consume_slowly(routes, bail=0.5)
     fast_store, slow_store = result.stores
     assert fast_store.status == "ok"
@@ -57,7 +57,7 @@ def test_consumer_pauses_do_not_cause_request_timeouts():
             raise FetchTimeout("timed out") from None
         return products(1)
 
-    routes = {bulk_url(1): products(2), bulk_url(1, SLOW): slow}
+    routes = {**catalog(2), **catalog(slow, SLOW)}
     items, result = _consume_slowly(routes, bail=None, request_timeout=0.5, retries=0)
     assert timeouts == []
     assert result.stores[1].status == "ok"
@@ -65,7 +65,7 @@ def test_consumer_pauses_do_not_cause_request_timeouts():
 
 
 def test_fast_run_unaffected():
-    items, result, _ = scrape({bulk_url(1): products(2)}, bail=0.5)
+    items, result, _ = scrape(catalog(2), bail=0.5)
     assert len(items) == 2
     assert result.stores[0].status == "ok"
 

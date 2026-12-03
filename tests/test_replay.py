@@ -8,6 +8,7 @@ intentional change:
     uv run python tests/test_replay.py --update
 """
 
+import base64
 import csv
 import json
 import sys
@@ -20,7 +21,7 @@ import pytest
 import shopify_spy as spy
 from shopify_spy._fetch import ReplayFetcher, load_corpus
 from shopify_spy._flatten import flatten
-from shopify_spy._utils import canonicalize_url
+from shopify_spy._utils import canonicalize_url, next_page_url
 from shopify_spy._woocommerce import API_PATH, BY_ID
 
 CORPUS = Path(__file__).parent / "fixtures" / "corpus"
@@ -81,9 +82,35 @@ def _sorted_by_id_aliases(entries: dict[str, Any]) -> dict[str, Any]:
     return {**entries, **aliases}
 
 
+EMPTY_PAGE = {
+    "status": 200,
+    "headers": {"Content-Type": "application/json; charset=utf-8"},
+    "body": base64.b64encode(b'{"products":[]}').decode(),
+}
+
+
+def _with_last_pages(entries: dict[str, Any]) -> dict[str, Any]:
+    """Serve an empty page after each recorded Shopify product list page that has no next.
+
+    The corpus predates paging Shopify lists to an empty page (issue #181), so this
+    replays the empty page the stores answer there.
+    """
+    pages = {}
+    for key in entries:
+        method, url = key.split(" ", 1)
+        if "/products.json?" in url and "page=" in url:
+            following = canonicalize_url(next_page_url(url))
+            pages.setdefault(f"{method} {following}", [EMPTY_PAGE])
+    return {**pages, **entries}
+
+
+def load_case(corpus: str) -> dict[str, Any]:
+    return _with_last_pages(_sorted_by_id_aliases(load_corpus(CORPUS / corpus)))
+
+
 def scrape_case(name: str, tmp_path: Path) -> spy.RunResult:
     corpus, urls, options = CASES[name]
-    entries = _sorted_by_id_aliases(load_corpus(CORPUS / corpus))
+    entries = load_case(corpus)
     if options.get("images"):
         options = {**options, "images_dir": tmp_path / "images"}
     return spy.scrape(
@@ -117,14 +144,15 @@ def test_replay_matches_snapshot(name, tmp_path):
 
 
 def test_collections_come_from_the_list_alone():
-    # The corpus has no /collections/<handle>.json or sitemap: Shopify answers the
-    # former 429 (issue #64), and a complete bulk run leaves the sitemap nothing to add
+    # The corpus has no /collections/<handle>.json, which Shopify answers 429 (issue
+    # #64), and no sitemap: bulk checks it at its empty last page, and finding none
+    # takes the list as complete
     corpus, urls, options = CASES["collections"]
-    fetcher = ReplayFetcher(load_corpus(CORPUS / corpus))
+    fetcher = ReplayFetcher(load_case(corpus))
     spy.scrape(
         urls, fetcher_factory=lambda: fetcher, _backoff=False, throttle=False, **options
     ).collect()
-    assert not fetcher.misses
+    assert [m for m in fetcher.misses if not m.endswith("/sitemap.xml")] == []
 
 
 def test_woocommerce_variations_have_their_own_prices():
