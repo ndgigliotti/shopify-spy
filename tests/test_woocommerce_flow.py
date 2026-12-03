@@ -76,16 +76,38 @@ def test_item_image_urls_from_images_src(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "failure",
-    [(500, "boom"), (404, ""), (200, "<html>"), FetchConnectionError("reset")],
-    ids=["server_error", "not_found", "non_json", "transport"],
+    ("failure", "reason"),
+    [
+        ((500, "boom"), "status 500"),
+        ((404, ""), "status 404"),
+        ((429, ""), "status 429"),
+        ((200, "<html>"), "not JSON"),
+        ((200, "{}"), "no product list"),
+        (FetchConnectionError("reset"), "reset"),
+    ],
+    ids=["server_error", "not_found", "rate_limited", "non_json", "not_a_list", "transport"],
 )
-def test_error_on_later_page_ends_store(failure):
+def test_error_on_later_page_ends_store(failure, reason):
     routes = {woo_url(1): page(2), woo_url(2): failure, woo_url(3): page(2, 50)}
-    items, _, fetcher = scrape_woo(routes)
+    items, result, fetcher = scrape_woo(routes)
     assert len(items) == 2
     assert fetcher.count(woo_url(3)) == 0
     assert fetcher.count(f"{STORE}/sitemap.xml") == 0  # no fallback
+    [s] = result.stores
+    assert (s.status, s.complete) == ("partial", False)
+    assert s.stop_note.startswith(f"stopped at {woo_url(2)} (page 2): ")
+    assert reason in s.stop_note
+
+
+def test_later_page_repeating_earlier_products_is_partial():
+    # A server that ignores `page` serves page 1 again
+    routes = {woo_url(1): page(2), woo_url(2): page(2), woo_url(3): page(2, 50)}
+    items, result, fetcher = scrape_woo(routes)
+    assert len(items) == 2
+    assert fetcher.count(woo_url(3)) == 0
+    [s] = result.stores
+    assert (s.status, s.complete) == ("partial", False)
+    assert s.stop_note == (f"stopped at {woo_url(2)} (page 2): the page repeated earlier products")
 
 
 def test_non_json_first_page_ends_store():
@@ -148,6 +170,7 @@ def test_400_on_later_page_ends_store():
     assert len(items) == 2
     assert fetcher.count(woo_url(3)) == 0
     assert not result.stores[0].complete
+    assert result.stores[0].stop_note == f"stopped at {woo_url(2)} (page 2): status 400"
 
 
 def test_limit_stops_exactly():
@@ -176,6 +199,13 @@ def variation(v, parent, price="100"):
     }
 
 
+def lost_note(lost, wanted, reasons):
+    return (
+        f"{lost} of {wanted} variations kept only their ID and attributes "
+        f"(no price, SKU or stock): {reasons}"
+    )
+
+
 def variations_url(*parents, page=1):
     return get_variations_url(STORE, list(parents), page)
 
@@ -196,6 +226,7 @@ def test_variations_replace_their_entries():
     assert fetcher.count(variations_url(1, 3)) == 1
     assert result.stores[0].status == "ok"
     assert result.stores[0].complete
+    assert result.stores[0].stop_note is None
 
 
 def test_no_variation_request_without_variations():
@@ -212,10 +243,12 @@ def test_variation_listing_pages():
         variations_url(1, page=2): [variation(ids[100], 1)],
         woo_url(2): [],
     }
-    items, _, fetcher = scrape_woo(routes)
+    items, result, fetcher = scrape_woo(routes)
     assert all("prices" in v for v in items[0]["variations"])
     assert fetcher.count(variations_url(1, page=2)) == 1
     assert fetcher.count(variations_url(1, page=3)) == 0
+    [s] = result.stores
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
 
 
 def test_variation_listing_ignoring_the_filter_stops():
@@ -228,24 +261,27 @@ def test_variation_listing_ignoring_the_filter_stops():
         variations_url(2): page(100, 500),
         woo_url(3): [],
     }
-    items, _, fetcher = scrape_woo(routes)
+    items, result, fetcher = scrape_woo(routes)
     assert items[0]["variations"] == variable(1, 10)["variations"]
     assert fetcher.count(variations_url(1, page=2)) == 0
     assert fetcher.count(variations_url(2)) == 0  # and later pages don't ask again
+    [s] = result.stores
+    assert (s.status, s.complete) == ("partial", False)
+    assert s.stop_note == lost_note(2, 2, "the store ignored the variation filter")
 
 
 @pytest.mark.parametrize(
-    ("failure", "refused"),
+    ("failure", "refused", "reason"),
     [
-        ((403, "<html>Forbidden</html>"), True),
-        ((200, "<html>"), True),
-        ((200, "{}"), True),
-        ((500, ""), False),
-        (FetchConnectionError("x"), False),
+        ((403, "<html>Forbidden</html>"), True, "status 403"),
+        ((200, "<html>"), True, "not a JSON list"),
+        ((200, "{}"), True, "not a JSON list"),
+        ((500, ""), False, "status 500"),
+        (FetchConnectionError("connection dropped"), False, "connection dropped"),
     ],
     ids=["forbidden", "non_json", "not_a_list", "server_error", "transport"],
 )
-def test_variation_listing_failure_keeps_the_entries(failure, refused):
+def test_variation_listing_failure_keeps_the_entries(failure, refused, reason):
     routes = {
         woo_url(1): [variable(1, 10), woo_product(2)],
         variations_url(1): failure,
@@ -260,9 +296,13 @@ def test_variation_listing_failure_keeps_the_entries(failure, refused):
     assert fetcher.count(variations_url(3)) == (0 if refused else 1)
     assert ("prices" in items[2]["variations"][0]) is not refused
     store = result.stores[0]
-    assert store.status == "ok"
-    assert store.complete
+    assert store.status == "partial"
+    assert store.complete is False
     assert store.responses_by_status == {200: 3}  # variation listings aren't counted
+    # Skipped after a refusal, the later page's variation is lost too
+    lost = 2 if refused else 1
+    assert store.stop_note.startswith(lost_note(lost, 2, ""))
+    assert reason in store.stop_note
 
 
 def test_refused_variation_listing_is_not_retried_and_keeps_the_user_agent():
@@ -355,8 +395,9 @@ def test_variation_listing_blocked_by_robots():
     items, result, fetcher = scrape_woo(routes)
     assert items[0]["variations"] == variable(1, 10)["variations"]
     assert fetcher.count(variations_url(1)) == 0
-    assert result.stores[0].status == "ok"
+    assert result.stores[0].status == "partial"
     assert result.stores[0].robots_disallowed == 0
+    assert result.stores[0].stop_note == lost_note(1, 1, "blocked by robots.txt")
 
 
 def test_limit_skips_variations_of_cut_off_products():
@@ -372,9 +413,6 @@ def test_limit_skips_variations_of_cut_off_products():
 
 
 def test_slow_variation_listing_does_not_use_up_bail():
-    async def hang(request):
-        await asyncio.sleep(30)
-
     routes = {
         woo_url(1): [variable(1, 10)],
         variations_url(1): hang,
@@ -383,13 +421,16 @@ def test_slow_variation_listing_does_not_use_up_bail():
         woo_url(3): [],
     }
     started = time.monotonic()
-    items, result, _ = scrape_woo(routes, bail=1)
+    items, result, fetcher = scrape_woo(routes, bail=1)
     assert time.monotonic() - started < 5
     assert items[0]["variations"] == variable(1, 10)["variations"]
+    # A single-parent listing has no narrower one to try, so it's asked for once
+    assert fetcher.count(variations_url(1)) == 1
     # Bail no longer applies once an item is out, so the next page tries again
     assert "prices" in items[1]["variations"][0]
-    assert result.stores[0].status == "ok"
-    assert result.stores[0].complete
+    [s] = result.stores
+    assert (s.status, s.complete) == ("partial", False)
+    assert s.stop_note == lost_note(1, 2, "too slow before the first item")
 
 
 @pytest.mark.parametrize("status", [408, 429])
@@ -414,9 +455,12 @@ def test_failure_past_the_first_listing_page_is_not_a_refusal():
         variations_url(2): [variation(20, 2)],
         woo_url(3): [],
     }
-    items, _, _ = scrape_woo(routes)
+    items, result, _ = scrape_woo(routes)
     assert "prices" in items[0]["variations"][0]
     assert "prices" in items[1]["variations"][0]
+    # 11 is hidden by the store, not lost
+    [s] = result.stores
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
 
 
 def test_total_pages_header_ends_the_listing():
@@ -425,8 +469,151 @@ def test_total_pages_header_ends_the_listing():
         variations_url(1): (200, json.dumps([variation(10, 1)]), {"X-WP-TotalPages": "1"}),
         woo_url(2): [],
     }
-    _, _, fetcher = scrape_woo(routes)
+    _, result, fetcher = scrape_woo(routes)
     assert fetcher.count(variations_url(1, page=2)) == 0
+    [s] = result.stores
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+
+
+def test_a_listing_ending_on_an_empty_page_hides_the_missing_variation():
+    routes = {
+        woo_url(1): [variable(1, 10, 11)],
+        variations_url(1): [variation(10, 1)],
+        variations_url(1, page=2): [],
+        woo_url(2): [],
+    }
+    _, result, _ = scrape_woo(routes)
+    [s] = result.stores
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+
+
+def test_a_listing_repeating_its_first_page_loses_the_rest():
+    # A server that ignores `page` answers page 2 with page 1 again
+    routes = {
+        woo_url(1): [variable(1, 10, 11)],
+        variations_url(1): [variation(10, 1)],
+        variations_url(1, page=2): [variation(10, 1)],
+        woo_url(2): [variable(2, 20)],
+        variations_url(2): [variation(20, 2)],
+        woo_url(3): [],
+    }
+    items, result, _ = scrape_woo(routes)
+    assert "prices" in items[1]["variations"][0]  # later pages still ask
+    [s] = result.stores
+    assert (s.status, s.complete) == ("partial", False)
+    assert s.stop_note == lost_note(1, 3, "the listing repeated a page")
+
+
+def test_a_later_listing_page_failing_loses_its_variations():
+    routes = {
+        woo_url(1): [variable(1, 10, 11)],
+        variations_url(1): [variation(10, 1)],
+        variations_url(1, page=2): (500, ""),
+        woo_url(2): [],
+    }
+    _, result, _ = scrape_woo(routes, retries=0)
+    [s] = result.stores
+    assert (s.status, s.complete) == ("partial", False)
+    assert s.stop_note == lost_note(1, 2, "status 500")
+
+
+async def hang(request):
+    await asyncio.sleep(30)
+
+
+def test_timed_out_batch_emits_the_first_product_then_retries_the_rest():
+    routes = {
+        woo_url(1): [variable(1, 10), variable(2, 20)],
+        variations_url(1, 2): hang,
+        variations_url(1): hang,
+        variations_url(2): [variation(20, 2)],
+        woo_url(2): [],
+    }
+    started = time.monotonic()
+    items, result, fetcher = scrape_woo(routes, bail=1)
+    assert time.monotonic() - started < 5
+    assert [i["id"] for i in items] == [1, 2]
+    assert items[0]["variations"] == variable(1, 10)["variations"]
+    assert "prices" in items[1]["variations"][0]
+    assert fetcher.count(variations_url(1)) == 1
+    [s] = result.stores
+    assert (s.status, s.complete) == ("partial", False)
+    assert "1 of 2 variations" in s.stop_note
+    assert "too slow before the first item" in s.stop_note
+
+
+def test_timed_out_batch_reads_the_first_products_own_listing():
+    routes = {
+        woo_url(1): [variable(1, 10), variable(2, 20)],
+        variations_url(1, 2): hang,
+        variations_url(1): [variation(10, 1)],
+        variations_url(2): [variation(20, 2)],
+        woo_url(2): [],
+    }
+    items, result, _ = scrape_woo(routes, bail=1)
+    assert [i["id"] for i in items] == [1, 2]
+    assert all("prices" in i["variations"][0] for i in items)
+    [s] = result.stores
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+
+
+def test_timed_out_batch_emits_a_product_in_hand_first():
+    calls = []
+
+    async def slow_once(request):
+        calls.append(request)
+        if len(calls) == 1:
+            await asyncio.sleep(30)
+        return 200, json.dumps([variation(10, 1), variation(20, 2)])
+
+    routes = {
+        woo_url(1): [variable(1, 10), woo_product(5), variable(2, 20)],
+        variations_url(1, 2): slow_once,
+        woo_url(2): [],
+    }
+    items, result, fetcher = scrape_woo(routes, bail=1)
+    # The product without variations goes first, lifting bail; the retry fills the rest
+    assert [i["id"] for i in items] == [5, 1, 2]
+    assert all("prices" in items[i]["variations"][0] for i in (1, 2))
+    assert fetcher.count(variations_url(1)) == 0
+    [s] = result.stores
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+
+
+def test_timed_out_batch_whose_retry_fails_counts_both_reasons():
+    routes = {
+        woo_url(1): [variable(1, 10), variable(2, 20)],
+        variations_url(1, 2): hang,
+        variations_url(1): hang,
+        variations_url(2): (500, ""),
+        woo_url(2): [],
+    }
+    items, result, _ = scrape_woo(routes, bail=1, retries=0)
+    assert [i["id"] for i in items] == [1, 2]
+    [s] = result.stores
+    assert (s.status, s.complete) == ("partial", False)
+    assert s.stop_note == lost_note(2, 2, "too slow before the first item, status 500")
+
+
+def test_item_limit_inside_a_page_keeps_the_lost_variations_note():
+    routes = {
+        woo_url(1): [variable(1, 10), variable(2, 20)],
+        variations_url(1): (403, ""),
+    }
+    items, result, _ = scrape_woo(routes, max_items_per_store=1)
+    assert len(items) == 1
+    [s] = result.stores
+    assert s.finish_reason == "item_limit"
+    assert s.stop_note == lost_note(1, 1, "status 403")
+
+
+def test_item_limit_inside_a_timed_out_page_keeps_the_lost_variations_note():
+    routes = {woo_url(1): [variable(1, 10), variable(2, 20)], variations_url(1): hang}
+    items, result, _ = scrape_woo(routes, max_items_per_store=1, bail=1)
+    assert len(items) == 1
+    [s] = result.stores
+    assert s.finish_reason == "item_limit"
+    assert s.stop_note == lost_note(1, 1, "too slow before the first item")
 
 
 def test_variation_ids_match_across_types():

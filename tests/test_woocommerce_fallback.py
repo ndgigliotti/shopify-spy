@@ -95,6 +95,7 @@ def test_store_api_403_falls_back_to_listed_product_pages():
     store = result.stores[0]
     assert store.status == "ok"
     assert store.complete  # X-WP-TotalPages says page 1 was the last
+    assert store.stop_note is None
     assert fetcher.count(f"{STORE}/wp-sitemap.xml") == 0  # the listing was enough
 
 
@@ -164,9 +165,12 @@ def test_listing_cut_short_without_sitemaps_is_partial():
         wp_list(2): (500, ""),
         **{product_url(f"p{i}"): page_html(f"p{i}", post_id=i) for i in range(100)},
     }
-    items, result, _ = scrape_woo(routes)
+    items, result, _ = scrape_woo(routes, retries=0)
     assert len(items) == 100
     assert result.stores[0].status == "partial"
+    assert result.stores[0].stop_note == (
+        f"product listing stopped at {wp_list(2)}: status 500; product sitemaps: none found"
+    )
 
 
 def test_falls_back_to_product_sitemaps_without_listing():
@@ -707,6 +711,61 @@ def test_redirect_to_a_fetched_page_is_not_a_failure():
     items, result, _ = scrape_woo(routes)
     assert [i["slug"] for i in items] == ["hat"]
     assert result.stores[0].status == "ok"
+    assert result.stores[0].stop_note is None
+
+
+def test_gone_and_moved_product_pages_are_noted_on_a_complete_store():
+    from tests.flow_support import redirect
+
+    routes = {
+        woo_url(1): (500, ""),
+        wp_list(1): listed("a", "b", "c", "old", "hat", "cap"),
+        product_url("a"): (404, ""),
+        product_url("b"): (404, ""),
+        product_url("c"): (410, ""),
+        product_url("old"): redirect(f"{STORE}/product-category/hats/"),
+        f"{STORE}/product-category/hats/": (200, "<html><body>hats</body></html>"),
+        product_url("hat"): page_html("hat"),
+        product_url("cap"): page_html("cap"),
+    }
+    items, result, _ = scrape_woo(routes)
+    assert len(items) == 2
+    [s] = result.stores
+    assert (s.status, s.complete) == ("ok", True)
+    assert s.stop_note == (
+        "4 of 6 listed product pages gave no item: "
+        "2 answered 404, 1 answered 410, 1 redirected elsewhere"
+    )
+
+
+def test_failed_and_unreadable_product_pages_are_noted_on_a_partial_store():
+    routes = {
+        woo_url(1): (500, ""),
+        wp_list(1): listed("a", "b", "hat"),
+        product_url("a"): (503, ""),
+        product_url("b"): (200, "<html><body>no structured data</body></html>"),
+        product_url("hat"): page_html("hat"),
+    }
+    _, result, _ = scrape_woo(routes, retries=0)
+    [s] = result.stores
+    assert (s.status, s.complete) == ("partial", False)
+    assert s.stop_note == (
+        "2 of 3 listed product pages gave no item: 1 answered 503, 1 without Product data"
+    )
+
+
+def test_the_shop_page_is_no_gap():
+    routes = {
+        woo_url(1): (404, ""),
+        f"{STORE}/sitemap_index.xml": sitemapindex(f"{STORE}/product-sitemap.xml"),
+        f"{STORE}/product-sitemap.xml": urlset(f"{STORE}/shop/", product_url("hat")),
+        f"{STORE}/shop/": (200, '<html><body class="archive">shop</body></html>'),
+        product_url("hat"): page_html("hat"),
+    }
+    items, result, _ = scrape_woo(routes)
+    assert len(items) == 1
+    [s] = result.stores
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
 
 
 @pytest.mark.parametrize("status", [404, 410])
