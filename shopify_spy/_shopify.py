@@ -779,11 +779,6 @@ async def _product_locs(
             yield loc
 
 
-async def _each(items: list[str]) -> AsyncIterator[str]:
-    for item in items:
-        yield item
-
-
 async def _fetch_documents(
     ctx: StoreContext, emit: Emit, locs: AsyncIterator[str], seen: Seen
 ) -> int:
