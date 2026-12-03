@@ -99,7 +99,8 @@
   SKU and stock, BigCommerce products that kept only part of their variants,
   Magento products that failed to resolve, GraphQL errors that left product
   fields missing, and listed product pages that gave no item (Squarespace, Wix,
-  PrestaShop and WooCommerce product pages; a 404 or 410 still leaves the store
+  PrestaShop and WooCommerce product pages; a page that answered 404 or 410,
+  redirected elsewhere or was disallowed by robots.txt still leaves the store
   complete). Reasons are joined with `; `, and the hint carries them when no
   other hint applies
   ([#178](https://github.com/ndgigliotti/shopify-spy/issues/178)).

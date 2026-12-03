@@ -23,7 +23,7 @@ Every store ends with a status, which the CLI lists when a store fails and the [
 | `stopped` | `stopped` | Interrupted (Ctrl-C), or closed early in the library (`break`, `close()`, leaving a `with` block), before producing anything |
 | `invalid URL` | `invalid_url` | The URL was malformed and skipped before scraping |
 
-`partial` isn't a failure: the store's items were kept. In the library, `strict=True` counts it as one. The status file's `stop_note` and `StoreResult.stop_note` say what couldn't be read. An `ok` store can carry one too, for a gap that doesn't make it partial: listed product pages that answered 404 or 410 or redirected elsewhere, or GraphQL errors that left some product fields missing.
+`partial` isn't a failure: the store's items were kept. In the library, `strict=True` counts it as one. The status file's `stop_note` and `StoreResult.stop_note` say what couldn't be read. An `ok` store can carry one too, for a gap that doesn't make it partial: listed product pages that answered 404 or 410, redirected elsewhere or were disallowed by robots.txt, or GraphQL errors that left some product fields missing.
 
 ## Exit status
 

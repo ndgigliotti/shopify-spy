@@ -766,9 +766,9 @@ _SCRAPE_DOC = """
     missing, listed product pages that gave no item, or a generic store that
     stopped after 100 pages without a new product while listed pages were unread
     or whose products all came from following the homepage's links. Gone (404 or
-    410) or redirected product pages and GraphQL field errors leave the store
-    complete with the note; the others make it partial. A BigCommerce page that
-    answers 2xx with a body that isn't JSON is sent once more before the store
+    410), redirected or robots.txt-disallowed product pages and GraphQL field
+    errors leave the store complete with the note; the others make it partial. A
+    BigCommerce page that answers 2xx with a body that isn't JSON is sent once more before the store
     stops (not with ``retries=0``), and a WooCommerce variation listing that ran
     out of its share of ``bail`` before the first item is asked for again once an
     item is out. A store's ``hint`` and ``products_from``
