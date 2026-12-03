@@ -83,7 +83,9 @@ class StoreResult:
 
     ``complete`` is False when the store stopped early: item limit, bail, shutdown,
     close, or an error (``finish_reason`` says which), when part of its catalog
-    couldn't be read, or when its status is a failure.
+    couldn't be read, or when its status is a failure. Whenever part of the catalog
+    couldn't be read, ``stop_note`` says why, on a complete store too (a known gap
+    such as listed product pages that answered 404).
     """
 
     input_url: str  # as given
@@ -142,9 +144,12 @@ class StoreResult:
     # verdict or a failure), else None. It doesn't count against the chosen adapter's
     # bail, which starts over when detection ends
     detection_seconds: float | None = None
-    # Why the adapter stopped short of the listed pages or what it dropped, such as a
-    # generic store's "stopped after 100 pages without a new product; 40 listed pages
-    # unread"; None when it read everything it found
+    # Why part of the catalog couldn't be read, "; "-joined: a pager or listing that
+    # stopped early ("stopped at <url> page 2: status 500"), lost details ("3 of 40
+    # variations kept only their ID and attributes ..."), listed product pages that gave
+    # no item, or a generic store's "stopped after 100 pages without a new product; 40
+    # listed pages unread". It can sit on a complete store, explaining a known gap; None
+    # when nothing is known missing
     stop_note: str | None = None
     # The kind of Cloudflare challenge the store answered with, from the page: the
     # challenge script's "non-interactive", "managed" or "interactive", "turnstile"
@@ -206,7 +211,7 @@ class StoreResult:
 
 # The hint for a store whose products came from product pages, by platform; Wix's
 # gets none. A stop note takes its place, since the summary already shows "(from
-# product pages)" and the note is why the store is incomplete
+# product pages)" and the note says what part of the catalog couldn't be read
 _PRODUCT_PAGES_HINTS = {
     "prestashop": "products came from product pages, not the category listings",
     "magento": "products came from product pages, not the storefront GraphQL API",

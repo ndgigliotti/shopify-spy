@@ -1903,6 +1903,14 @@ def test_summary_hints_list_a_stop_note_of_a_store_with_items():
     assert summary_hints([_partial_store("a.com")], Config()) == [f"a.com: {STOP_NOTE}"]
 
 
+def test_summary_hints_list_a_stop_note_of_a_complete_store():
+    note = "7 of 40 listed product pages gave no item: 7 answered 404"
+    store = dataclasses.replace(
+        _partial_store("a.com"), status=StoreStatus.ok, complete=True, stop_note=note
+    )
+    assert summary_hints([store], Config()) == [f"a.com: {note}"]
+
+
 def test_mixed_run_prints_failed_store_hint(cli):
     routes = merge(shop("ok.com", 2), {"https://woo.com/wp-json/": {"namespaces": ["wc/store/v1"]}})
     run = cli(routes, "https://ok.com", "https://woo.com")
