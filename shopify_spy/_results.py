@@ -189,11 +189,14 @@ class StoreResult:
                 f"products came from {self.products_from}; "
                 "the store's own /products.json was not found"
             )
+        if self.stop_note is not None:
+            return None
         return _PRODUCT_PAGES_HINTS.get(self.platform)
 
 
 # The hint for a store whose products came from product pages, by platform; Wix's
-# gets none
+# gets none. A stop note takes its place, since the summary already shows "(from
+# product pages)" and the note is why the store is incomplete
 _PRODUCT_PAGES_HINTS = {
     "prestashop": "products came from product pages, not the category listings",
     "magento": "products came from product pages, not the storefront GraphQL API",

@@ -760,7 +760,9 @@ _SCRAPE_DOC = """
     says which, and the ``hint`` carries it. A store's ``hint`` and ``products_from``
     also name the ``myshopify.com`` domain a headless store's products came from, or
     say that a PrestaShop store's came from its product pages (``products_from`` is
-    then "product pages", as it is for a Wix store read from its product pages), and
+    then "product pages", as it is for a Wix store read from its product pages;
+    a store read from its product pages with a ``stop_note`` gets that as its
+    ``hint`` instead), and
     a challenged store's ``hint`` and ``challenge`` the kind of Cloudflare challenge
     it answered with. Invalid URLs and options raise
     ValueError at call time. Requests to non-public addresses (loopback, private

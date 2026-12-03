@@ -54,7 +54,9 @@ Read the hint first: it is specific to the store and usually names the fix.
 - **Magento `products_from` is `product pages`:** the GraphQL query 404ed,
   robots.txt disallowed it, or it answered a GraphQL error, so product pages
   were read instead, one request per product, as `generic` reads them. The
-  items are `GenericProductItem`s; sample a big catalog with `--limit`.
+  items are `GenericProductItem`s; sample a big catalog with `--limit`. When
+  the product pages stopped short, as for a PrestaShop store read this way,
+  the hint is the `stop_note` saying what was left unread.
 - **Magento `robots_blocked`:** many Magento stores disallow URLs with query
   strings, which covers the GraphQL query. The product pages are read instead;
   this status means they gave nothing either. The hint says so. Same rule: ask

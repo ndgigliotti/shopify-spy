@@ -60,7 +60,8 @@
   (`source="product_page"`, `StoreResult.products_from` `product pages`),
   rather than ending with no items. A store that looks like Shopify or
   WooCommerce, or answers 401, 403, 429 or a 5xx without a GraphQL error,
-  doesn't fall back
+  doesn't fall back. A store read from its product pages, Magento or
+  PrestaShop, that stopped short has its `stop_note` as its hint
   ([#173](https://github.com/ndgigliotti/shopify-spy/issues/173)).
 - A Magento store without the inventory GraphQL module, which rejects
   `stock_status`, is read without it rather than failing, and its items have no
