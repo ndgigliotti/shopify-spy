@@ -668,6 +668,15 @@ def test_empty_first_page_reads_the_product_pages(answer, caplog):
     assert "the catalog API listed no products" in caplog.text
 
 
+def test_empty_first_page_with_field_errors_reads_the_product_pages_without_a_note():
+    error = {"message": "media failed", "path": ["catalog", "products", "list", 0, "media"]}
+    answer = {"errors": [error], **wix_page([], 0)}
+    items, result, _, _ = scrape_wix({0: answer}, routes=pages())
+    assert len(items) == 3
+    [s] = result.stores
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+
+
 def test_empty_first_page_then_a_page_without_a_product_is_an_error():
     routes = pages(page=product_page({"@type": "WebPage"}))
     _, result, _, _ = scrape_wix({0: wix_page([], 0)}, routes=routes)

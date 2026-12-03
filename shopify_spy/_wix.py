@@ -467,6 +467,8 @@ class _Pager:
         total = products.get("totalCount")
         if not batch:
             if self.page == 1:
+                # No product comes from the catalog, so its field errors cost none
+                self.ctx.note("fields", None)
                 return await _fallback(
                     self.ctx,
                     self.emit,
