@@ -1030,8 +1030,10 @@ def test_unreadable_ca_file_raises_at_call_time(monkeypatch, ca_env, tmp_path):
     assert len(list(spy.scrape(STORE, verify_tls=False, **FAST))) == 2
 
 
-def test_custom_fetcher_ignores_impersonate(monkeypatch):
-    monkeypatch.setitem(sys.modules, "curl_cffi", None)  # neither imported nor validated
+def test_custom_fetcher_ignores_impersonate():
+    # Not validated: an unknown profile raises only for the default transport. The
+    # rotation still resolves it through curl_cffi, so blocking that import here only
+    # passed when an earlier test had already loaded it
     items, _, _ = scrape(ok_routes(), impersonate="nosuchbrowser")
     assert len(items) == 2
 
