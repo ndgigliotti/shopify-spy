@@ -42,7 +42,14 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from shopify_spy._fetch import Response
-from shopify_spy._session import Emit, FieldErrors, RequestFailed, StoreContext, plural
+from shopify_spy._session import (
+    Emit,
+    FieldErrors,
+    RequestFailed,
+    StoreContext,
+    plural,
+    skipped,
+)
 from shopify_spy._shopify import _looks_like_woocommerce
 from shopify_spy._utils import dicts, normalize_url, origin
 from shopify_spy._woocommerce import _looks_like_shopify
@@ -352,15 +359,14 @@ class _Reader:
 
     async def _get_page(self, listing: _Listing, page: int) -> _Answer | str:
         """The page's answer, or why there is none."""
-        stats = self.ctx.session.stats
-        blocked = stats.robots_disallowed
+        blocked = self.ctx.session.stats.robots_disallowed
         try:
             response = await self.ctx.session.get(self.url(page, listing))
         except RequestFailed as exc:
             logger.info("Magento GraphQL request failed: %s", exc)
             return f"request failed: {exc}"
         if response is None:
-            return "blocked by robots.txt" if stats.robots_disallowed > blocked else "no response"
+            return skipped(self.ctx, blocked)
         return response, *_read_page(response)
 
     def _stopped(self, listing: _Listing, where: str, why: str | None, ended: _Pass) -> _Pass:

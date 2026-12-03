@@ -463,6 +463,14 @@ def plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
+def skipped(ctx: StoreContext, robots_before: int) -> str:
+    """Why ``session.get`` returned None, given the store's ``robots_disallowed``
+    before the call: robots.txt, else a redirect to a page already fetched (dedupe)."""
+    if ctx.session.stats.robots_disallowed > robots_before:
+        return "blocked by robots.txt"
+    return "redirected to a page already fetched"
+
+
 @dataclass
 class FieldErrors:
     """Pages that answered with GraphQL errors but still returned products, whose

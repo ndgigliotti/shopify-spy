@@ -110,6 +110,16 @@ def test_later_page_repeating_earlier_products_is_partial():
     assert s.stop_note == (f"stopped at {woo_url(2)} (page 2): the page repeated earlier products")
 
 
+def test_later_page_redirecting_to_an_earlier_one_is_partial():
+    routes = {woo_url(1): page(2), woo_url(2): redirect(woo_url(1))}
+    items, result, _ = scrape_woo(routes)
+    assert len(items) == 2
+    [s] = result.stores
+    assert (s.status, s.complete) == ("partial", False)
+    reason = "redirected to a page already fetched"
+    assert s.stop_note == f"stopped at {woo_url(2)} (page 2): {reason}"
+
+
 def test_non_json_first_page_ends_store():
     items, result, fetcher = scrape_woo({woo_url(1): (200, "<html>maintenance</html>")})
     assert items == []

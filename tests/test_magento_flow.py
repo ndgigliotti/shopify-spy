@@ -306,6 +306,15 @@ def test_robots_txt_on_a_later_page_is_noted():
     assert note == f"filter listing stopped at {ENDPOINT} page 2: blocked by robots.txt"
 
 
+def test_a_later_page_redirecting_to_an_earlier_one_is_noted():
+    routes = {magento_url(1): page(100, 0, 300), magento_url(2): redirect(magento_url(1))}
+    items, result, _ = scrape_mg(routes)
+    assert len(items) == 100
+    note = result.stores[0].stop_note
+    reason = "redirected to a page already fetched"
+    assert note == f"filter listing stopped at {ENDPOINT} page 2: {reason}"
+
+
 def test_robots_txt_blocks_graphql():
     routes = {
         f"{STORE}/robots.txt": (200, "User-agent: *\nDisallow: /graphql"),

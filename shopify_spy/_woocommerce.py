@@ -34,6 +34,7 @@ from shopify_spy._session import (
     RequestKind,
     ShutdownRequested,
     StoreContext,
+    skipped,
 )
 from shopify_spy._utils import (
     canonicalize_url,
@@ -156,13 +157,14 @@ async def _store_api(ctx: StoreContext, emit: Emit) -> bool | None:
 async def _api_page(ctx: StoreContext, url: str) -> tuple[Response | None, list[Any] | str]:
     """A Store API page's response, if any, and its product list or why it has none
     (logged)."""
+    blocked = ctx.session.stats.robots_disallowed
     try:
         response = await ctx.session.get(url)
     except RequestFailed as exc:
         logger.info("Store API request failed: %s", exc)
         return None, str(exc)
     if response is None:
-        return None, "blocked by robots.txt"
+        return None, skipped(ctx, blocked)
     if not response.ok:
         logger.info("Store API returned %d for %s", response.status, url)
         return response, f"status {response.status}"
@@ -731,6 +733,7 @@ class _Listing:
     async def _rest_page(self, url: str, page: int) -> tuple[Response, list[Any]] | None:
         """A REST listing page's response and products; None once the listing ends
         without one (past its last page, ``complete`` is then True)."""
+        blocked = self.ctx.session.stats.robots_disallowed
         try:
             response = await self.ctx.session.get(url, kind=FALLBACK)
         except RequestFailed as exc:
@@ -738,7 +741,7 @@ class _Listing:
             self._rest_stop(url, str(exc))
             return None
         if response is None:
-            self._rest_stop(url, "blocked by robots.txt")
+            self._rest_stop(url, skipped(self.ctx, blocked))
             return None
         if not response.ok:
             # WordPress answers 400 for a page past the last one
