@@ -663,6 +663,17 @@ def test_an_optional_field_is_dropped_once():
     assert result.stores[0].status == "error"
 
 
+@pytest.mark.parametrize(
+    "retry", [(403, ""), (503, ""), FetchConnectionError("reset")], ids=["403", "503", "failed"]
+)
+def test_failed_retry_without_an_optional_field_is_an_error(retry):
+    routes = {magento_url(1): errors(NO_STOCK_MODULE), magento_url(1, dropped=STOCK): retry}
+    items, result, _ = scrape_mg(routes | pages(), retries=0)
+    assert items == []
+    assert result.stores[0].status == "error"
+    assert "after a retry without stock_status" in result.stores[0].errors[-1]
+
+
 def count(total):
     return {"data": {"products": {"total_count": total}}}
 

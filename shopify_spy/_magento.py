@@ -211,17 +211,22 @@ class _Reader:
             return await self._unusable(response, problem)
 
     @property
-    def resized(self) -> bool:
-        """Whether a page-size error shrank the page size (only page 1 does)."""
-        return self.size != PAGE_SIZE
+    def retried(self) -> str | None:
+        """The retry page 1 got after a 200 that already counted as a success (a
+        page-size error or a rejected optional field), for diagnose(); else None."""
+        if self.size != PAGE_SIZE:
+            return "a page-size retry"
+        if self.dropped:
+            return f"a retry without {', '.join(sorted(self.dropped))}"
+        return None
 
     async def _first_skipped(self, url: str, disallowed: bool) -> bool:
         """End a store whose first page got no response: robots.txt reads the product
-        pages; a failed request is left to diagnose(), unless after a page-size retry."""
+        pages; a failed request is left to diagnose(), unless after a retry."""
         if disallowed:
             return await self._disallowed(url)
-        if self.resized:
-            raise MagentoError(f"{_endpoint(url)}: request failed after a page-size retry")
+        if (retry := self.retried) is not None:
+            raise MagentoError(f"{_endpoint(url)}: request failed after {retry}")
         return False
 
     def _retry_first(self, problem: str | None) -> bool:
@@ -279,14 +284,14 @@ class _Reader:
 
         A 404 or 410, or a GraphQL error, reads the product pages, unless the store
         looks like another platform. Other HTTP failures are left to diagnose(),
-        except after a resized first page, whose page-size error's 200 already
-        counted as a success, which raises MagentoError.
+        except after a retry, whose error's 200 already counted as a success, which
+        raises MagentoError.
         """
         ctx, endpoint = self.ctx, _endpoint(response.url)
         if problem is None:  # an HTTP failure
             logger.info("Magento GraphQL returned %d for %s page 1", response.status, endpoint)
-            if self.resized:
-                raise MagentoError(f"{endpoint}: HTTP {response.status} after a page-size retry")
+            if (retry := self.retried) is not None:
+                raise MagentoError(f"{endpoint}: HTTP {response.status} after {retry}")
             if response.status not in (404, 410):
                 return False
             await probe_others(ctx)
