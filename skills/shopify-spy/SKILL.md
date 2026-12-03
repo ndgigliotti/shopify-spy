@@ -79,6 +79,10 @@ know it, or when a store's hint or `detection: failed` says to.
   the pages its sitemaps list, and follows same-site links when they give
   nothing; it stops after 100 pages without a new product and ends `partial`,
   with `stop_note` saying what it left unread.
+- On any platform, `stop_note` (also in the status file) says why part of a
+  catalog couldn't be read: a page that stopped the pager, WooCommerce variations
+  without prices, product pages that answered 404. It can be set on an `ok`
+  store too; report it to the user with the items.
 - A store with no platform detected is read as `generic`.
 - `--no-products` applies to Shopify stores only. `--collections` reads
   Shopify collections, or adds each Wix product's category names.

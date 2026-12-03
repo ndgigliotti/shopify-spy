@@ -92,6 +92,30 @@
   store with at least as many catalog-only products as search-only ones still
   misses its search-only ones
   ([#175](https://github.com/ndgigliotti/shopify-spy/issues/175)).
+- A store that ended partial, or complete with a known gap, now says why in
+  `StoreResult.stop_note` and the status file's new `stop_note` key, not only in
+  the log: a pager or listing that stopped after its first page (WooCommerce,
+  BigCommerce, Magento, Wix), WooCommerce variations left without their prices,
+  SKU and stock, BigCommerce products that kept only part of their variants,
+  Magento products that failed to resolve, GraphQL errors that left product
+  fields missing, and listed product pages that gave no item (Squarespace, Wix,
+  PrestaShop and WooCommerce product pages; a 404 or 410 still leaves the store
+  complete). Reasons are joined with `; `, and the hint carries them when no
+  other hint applies
+  ([#178](https://github.com/ndgigliotti/shopify-spy/issues/178)).
+- A WooCommerce variation listing that ran out of its share of `--bail` before
+  the first item is asked for again once one product is out, with no time limit,
+  rather than leaving that page's variations without their prices, SKU and
+  stock. Variations a listing failed to return, after that retry or any other
+  failure, make the store partial with a `stop_note` counting them, where it
+  ended `ok`; a Store API page that repeats earlier products now ends the store
+  partial too
+  ([#176](https://github.com/ndgigliotti/shopify-spy/issues/176)).
+- A BigCommerce catalog page that answers 2xx with a body that isn't JSON, such
+  as one cut short in transit, is sent once more with the same cursor before the
+  store stops (not with `--retries 0`), and the message names the status, byte
+  count and content type
+  ([#177](https://github.com/ndgigliotti/shopify-spy/issues/177)).
 
 ## 0.7.0
 
