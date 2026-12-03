@@ -285,6 +285,9 @@ class _JsonSource:
             # counts toward PROBE_PAGES or the no-item reason, and no other platform
             # is probed
             pages.emitted = True
+            # The "pages" note counts the store's listed pages, those the collections
+            # covered included
+            pages.listed_items = len(listed) - len(missing)
             await pages.run()
             pages_read = not pages.failed
         return (

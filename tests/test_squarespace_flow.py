@@ -545,7 +545,7 @@ def test_a_gone_missed_product_page_leaves_the_store_complete():
     assert product_pages_requested(fetcher) == [SALE]
     [s] = result.stores
     assert s.status == "ok"
-    assert s.stop_note == "1 of 1 listed product pages gave no item: 1 answered 404"
+    assert s.stop_note == "1 of 4 listed product pages gave no item: 1 answered 404"
 
 
 def test_a_gone_product_page_in_the_gap_fill_is_noted_beside_one_read():
@@ -555,7 +555,7 @@ def test_a_gone_product_page_in_the_gap_fill_is_noted_beside_one_read():
     assert [i["html_url"] for i in items if i["source"] == "product_page"] == [url("bag")]
     [s] = result.stores
     assert (s.status, s.complete) == ("ok", True)
-    assert s.stop_note == "1 of 2 listed product pages gave no item: 1 answered 404"
+    assert s.stop_note == "1 of 5 listed product pages gave no item: 1 answered 404"
 
 
 VARIANTLESS = {"id": "x", "fullUrl": "/shop/p/tee", "structuredContent": {"productType": 2}}
@@ -673,7 +673,7 @@ def test_a_failing_missed_product_page_is_partial(spec):
     [s] = result.stores
     assert s.status == "partial"
     assert s.complete is False
-    assert s.stop_note.startswith("1 of 2 listed product pages gave no item: 1 ")
+    assert s.stop_note.startswith("1 of 5 listed product pages gave no item: 1 ")
 
 
 def test_missed_product_pages_stop_at_max_items_per_store():
