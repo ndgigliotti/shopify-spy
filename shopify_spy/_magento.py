@@ -98,6 +98,12 @@ _UNKNOWN_FIELD = re.compile(r'Cannot query field "(\w+)" on type')
 _Listing = Literal["filter", "search"]
 _LISTINGS: dict[_Listing, str] = {"filter": "filter: {}", "search": 'search: ""'}
 
+# Why a 200 answer has no products when it carries no GraphQL error: the answer
+# isn't GraphQL's, so neither the search listing nor the product pages are tried
+_NOT_JSON = "not JSON"
+_NO_PRODUCTS = "no products in the answer"
+_NOT_GRAPHQL = frozenset({_NOT_JSON, _NO_PRODUCTS})
+
 _PAGE_SIZE_ERROR = re.compile(r"page ?size", re.I)
 # "currentPage value 5 specified is greater than the 4 page(s) available."
 _PAST_END_ERROR = re.compile(r"currentPage.*greater than", re.I)
@@ -253,7 +259,10 @@ class _Reader:
         """Whether a first page's GraphQL error is worth retrying with the search
         listing: a store whose search engine rejects the empty filter."""
         return (
-            problem is not None and self.listing == "filter" and not _PAST_END_ERROR.search(problem)
+            problem is not None
+            and problem not in _NOT_GRAPHQL
+            and self.listing == "filter"
+            and not _PAST_END_ERROR.search(problem)
         )
 
     async def _search_instead(self) -> _First | None:
@@ -284,7 +293,8 @@ class _Reader:
         """Whether the store got to the end, given a first page without products.
 
         A 404 or 410, or a GraphQL error, reads the product pages, unless the store
-        looks like another platform. Other HTTP failures are left to diagnose(),
+        looks like another platform; a 200 that isn't a GraphQL answer raises
+        MagentoError. Other HTTP failures are left to diagnose(),
         except after a retry, whose error's 200 already counted as a success, which
         raises MagentoError.
         """
@@ -304,7 +314,7 @@ class _Reader:
             return True
         await probe_others(ctx)
         reason = f"{endpoint}: {problem}"
-        if ctx.suggested_platform is not None:
+        if ctx.suggested_platform is not None or problem in _NOT_GRAPHQL:
             raise MagentoError(reason)
         return await _product_pages(ctx, self.emit, reason, may_return=False)
 
@@ -621,11 +631,11 @@ def _read(response: Response) -> tuple[dict[str, Any] | None, str | None]:
         graphql_error = response.status == 400 or response.status >= 500
         return None, error if graphql_error else None
     if data is None:
-        return None, "not JSON"
+        return None, _NOT_JSON
     products = _dig(data, "data", "products")
     if isinstance(products, dict) and isinstance(products.get("items"), list):
         return products, error
-    return None, error or "no products in the answer"
+    return None, error or _NO_PRODUCTS
 
 
 def _dig(data: Any, *keys: str) -> Any:

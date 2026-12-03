@@ -520,6 +520,23 @@ def test_graphql_error_reads_product_pages(spec):
     assert result.stores[0].products_from == "product pages"
 
 
+@pytest.mark.parametrize(
+    ("spec", "reason"),
+    [
+        ((200, "<html>maintenance</html>"), "not JSON"),
+        ({"data": {"products": None}}, "no products in the answer"),
+    ],
+    ids=["non_json", "no_products"],
+)
+def test_answer_that_is_not_graphql_reads_no_pages(spec, reason):
+    items, result, fetcher = scrape_mg({magento_url(1): spec} | pages())
+    assert items == []
+    assert fetcher.count(search_url(1)) == 0
+    assert fetcher.count(SITEMAP) == 0
+    assert result.stores[0].status == "error"
+    assert reason in result.stores[0].errors[-1]
+
+
 def test_graphql_error_on_a_shopify_store_reads_no_pages():
     routes = {
         magento_url(1): errors("Cannot query field products"),
