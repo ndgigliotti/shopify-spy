@@ -357,8 +357,8 @@ class _Variations:
             if len(wanted) > 1:
                 listed = await self._list(page_url, own, budget=True)
                 records |= listed.records
-                if not listed.timed_out:
-                    self._settle(own[first["id"]], listed)
+                # Timed out, it still found those it read before the time ran out
+                self._settle(own[first["id"]], listed)
         _merge([first], records)
         await emit(first)
         rest = {

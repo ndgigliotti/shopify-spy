@@ -567,6 +567,24 @@ def test_timed_out_batch_reads_the_first_products_own_listing():
     assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
 
 
+def test_timed_out_own_listing_counts_only_the_variations_it_missed():
+    routes = {
+        woo_url(1): [variable(1, 10, 11), variable(2, 20)],
+        variations_url(1, 2): hang,
+        variations_url(1): [variation(10, 1)],
+        variations_url(1, page=2): hang,
+        variations_url(2): [variation(20, 2)],
+        woo_url(2): [],
+    }
+    items, result, _ = scrape_woo(routes, bail=1)
+    assert [i["id"] for i in items] == [1, 2]
+    assert "prices" in items[0]["variations"][0]
+    assert "prices" not in items[0]["variations"][1]
+    [s] = result.stores
+    assert (s.status, s.complete) == ("partial", False)
+    assert s.stop_note == lost_note(1, 3, "too slow before the first item")
+
+
 def test_timed_out_batch_emits_a_product_in_hand_first():
     calls = []
 
