@@ -15,6 +15,7 @@ import selectors
 import socket
 import socketserver
 import ssl
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -562,8 +563,14 @@ async def test_connection_refused():
     # worker can take the port meanwhile
     with socket.socket() as sock, pytest.raises(FetchConnectionError) as info:
         sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        if sys.platform == "darwin":
+            # macOS lets a connect to a bound, unlistened port hang until the timeout
+            # instead of refusing it; its sequential ephemeral ports make another
+            # worker's server unlikely to take the released one
+            sock.close()
         # Windows retries a refused connect for about 2s before reporting it
-        await fetch(f"http://127.0.0.1:{sock.getsockname()[1]}/", timeout=4)
+        await fetch(f"http://127.0.0.1:{port}/", timeout=4)
     assert not isinstance(info.value, (FetchTLSError, FetchProxyUnreachable))
 
 
