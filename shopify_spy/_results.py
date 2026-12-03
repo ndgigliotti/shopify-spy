@@ -95,7 +95,9 @@ class StoreResult:
     status: StoreStatus
     complete: bool
     finish_reason: str  # finished, item_limit, bail, shutdown, closed, error
-    suggested_platform: str | None = None  # set when the store looks like another platform
+    # Set when the store looks like another platform, or "generic" when the platform
+    # is right but its catalog API can't read the store (BigCommerce Catalyst)
+    suggested_platform: str | None = None
     # Where products came from when not the platform's usual source: the host whose
     # bulk products a Shopify store's 404ing /products.json was read from, e.g.
     # "acme.myshopify.com" for a headless store, or "product pages" for a PrestaShop

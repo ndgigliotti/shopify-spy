@@ -39,7 +39,7 @@ Without any robots.txt rules, Shopify Spy:
 - backs off on 429 (Too Many Requests) and 503 responses, and waits out a `Retry-After` in full, however long it is, before sending that host anything else;
 - gives up on a store that produces nothing within 30 seconds (`--bail`);
 - with `--platform generic`, or when it can't tell a store's platform, follows same-site links from the store's pages, and from the homepage when there is no usable sitemap, at most 3 links deep; it skips links marked `rel="nofollow"`, and every link on a page with `<meta name="robots" content="nofollow">` or an `X-Robots-Tag: nofollow` header, and requests no URL robots.txt disallows;
-- reads robots.txt once per host per run, so a change applies from the next run.
+- reads robots.txt once per host per run, so a change applies from the next run; when one host's robots.txt redirects to another's (`www` to the bare domain, say), that file serves both.
 
 ## Limits
 
