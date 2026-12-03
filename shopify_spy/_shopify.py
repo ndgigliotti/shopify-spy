@@ -461,8 +461,8 @@ async def _page_products(
         if not products:
             if sitemap is None:
                 return done(Paging.COMPLETE)
-            if remaining is None:
-                remaining = await sitemap.missing(seen)
+            # The listing is read once; later empty pages subtract what was read since
+            remaining = await sitemap.missing(seen)
             empty_run += 1
             if ended := _empty_page_ends(label, response.url, remaining, empty_run, pages):
                 return done(ended)
