@@ -15,7 +15,6 @@ import urllib.parse
 import pytest
 
 from shopify_spy._generic import DEAD_AFTER, FETCH_CONCURRENCY, MAX_LINK_PAGES, PROBE_PAGES
-from tests.test_e2e_diagnosis import _free_port
 
 pytestmark = pytest.mark.e2e
 
@@ -301,7 +300,7 @@ def stores():
 
     def start(scenario):
         handler = type(f"J_{scenario}", (_Handler,), {"scenario": scenario, "hits": []})
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)

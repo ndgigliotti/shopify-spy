@@ -10,6 +10,7 @@ import http.server
 import json
 import os
 import re
+import socket
 import socketserver
 import subprocess
 import sys
@@ -19,7 +20,7 @@ import urllib.parse
 
 import pytest
 
-from tests.test_e2e_diagnosis import _ForwardingProxy, _free_port
+from tests.test_e2e_diagnosis import _ForwardingProxy
 from tests.test_e2e_generic import _html, _simple, _urlset
 
 pytestmark = pytest.mark.e2e
@@ -91,7 +92,7 @@ def stores():
 
     def start(scenario="shopify"):
         handler = type(f"S_{scenario}", (_Store,), {"scenario": scenario, "arrivals": []})
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
@@ -134,7 +135,7 @@ def proxies():
 
     def start(mode="forward"):
         handler = type(f"P_{mode}", (_Proxy,), {"mode": mode, "records": [], "seen": []})
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
@@ -143,6 +144,15 @@ def proxies():
     yield start
     for server in servers:
         server.shutdown()
+
+
+@pytest.fixture
+def closed_port():
+    """A port bound but never listened on, so connections are refused and no other
+    xdist worker's server can take it during the test."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        yield sock.getsockname()[1]
 
 
 class _Stalled(socketserver.StreamRequestHandler):
@@ -308,14 +318,14 @@ def test_proxy_rate_limited_by_the_store_switches_proxy_only(tmp_path, stores, p
     assert "Switching browser profile" not in log_text
 
 
-def test_closed_port_is_benched_for_the_next(tmp_path, stores, proxies):
+def test_closed_port_is_benched_for_the_next(tmp_path, stores, proxies, closed_port):
     """(c) A proxy nobody listens on is benched; the store ends ok on the next line."""
     url, _ = stores()
     forwarding, _ = proxies()
     _, entries, _ = _scrape(
         tmp_path,
         [url],
-        [_proxy_line(_free_port()), _proxy_line(forwarding)],
+        [_proxy_line(closed_port), _proxy_line(forwarding)],
         "--platform",
         "shopify",
     )
@@ -358,14 +368,14 @@ def test_pacing_holds_after_a_switch(tmp_path, stores, proxies):
     assert min(_gaps(arrivals)) >= MIN_GAP
 
 
-def test_session_ids_stay_off_every_output(tmp_path, stores, proxies):
+def test_session_ids_stay_off_every_output(tmp_path, stores, proxies, closed_port):
     """(f) Each store sends its own {session} id, a 403 puts a new id on the wire, and
     neither the ids nor the username appear in any output, the closed port's
     connection error included."""
     benched_url, _ = stores()
     refusing_url, refusing_arrivals = stores("forbid_first")
     recording, seen = proxies()
-    lines = [_proxy_line(_free_port(), USERNAME), _proxy_line(recording, USERNAME)]
+    lines = [_proxy_line(closed_port, USERNAME), _proxy_line(recording, USERNAME)]
     texts, entries, log_text = _scrape(
         tmp_path, [benched_url, refusing_url], lines, "--platform", "shopify"
     )

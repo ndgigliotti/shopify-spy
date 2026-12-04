@@ -23,7 +23,7 @@ from tests import test_e2e_magento as magento
 from tests import test_e2e_prestashop as prestashop
 from tests import test_e2e_squarespace as squarespace
 from tests import test_e2e_wix as wix
-from tests.test_e2e_diagnosis import NO_THROTTLE_FLOORS, _free_port
+from tests.test_e2e_diagnosis import NO_THROTTLE_FLOORS
 
 pytestmark = pytest.mark.e2e
 
@@ -137,7 +137,7 @@ def stores():
         # Fresh copies, so each test's servers count their own requests
         attrs = copy.deepcopy(attrs)
         handler = type(f"A_{name}", (base,), attrs)
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
@@ -271,7 +271,7 @@ class _WooHang(http.server.BaseHTTPRequestHandler):
 
 
 def test_timed_out_auto_store_has_detection_and_its_hint(tmp_path):
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), _WooHang)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _WooHang)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}"

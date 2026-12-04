@@ -11,7 +11,6 @@ import http.client
 import http.server
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
@@ -31,12 +30,6 @@ DISALLOW_ALL = b"User-agent: *\nDisallow: /\n"
 SITE_OWNER_BLOCK_ALL = "User-agent: shopify-spy\nDisallow: /\n"
 SITE_OWNER_BLOCK_PATH = "User-agent: shopify-spy\nDisallow: /products.json\n"
 SITE_OWNER_CRAWL_DELAY = "User-agent: shopify-spy\nCrawl-delay: {}\n"
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _woo_prices(price, regular):
@@ -321,7 +314,7 @@ def stores():
     def start(scenario):
         attrs = {"scenario": scenario, "hits": {}, "agents": [], "arrivals": []}
         handler = type(f"H_{scenario}", (_Handler,), attrs)
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers[scenario] = server
@@ -583,7 +576,7 @@ class _ForwardingProxy(http.server.BaseHTTPRequestHandler):
 @pytest.fixture
 def forwarding_proxy():
     handler = type("Proxy", (_ForwardingProxy,), {"records": []})
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server.server_address[1], handler.records
@@ -659,7 +652,7 @@ class _MyshopifyProxy(_ForwardingProxy):
 @pytest.fixture
 def myshopify_proxy():
     handler = type("Proxy", (_MyshopifyProxy,), {"records": []})
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server.server_address[1], handler.records

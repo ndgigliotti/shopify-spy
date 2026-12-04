@@ -124,4 +124,5 @@ dev = [
     "openpyxl>=3.1",
     "trustme>=1.2.1",
     "kingfisher-bin==2.20.0",  # keep in step with .pre-commit-config.yaml
+    "pytest-xdist>=3.8.0",
 ]

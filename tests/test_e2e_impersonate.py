@@ -7,7 +7,6 @@ mentions impersonation. Run with: uv run pytest -m e2e
 import http.server
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
@@ -57,14 +56,11 @@ def store():
 
     def start(scenario):
         handler = type(f"S_{scenario}", (_Store,), {"scenario": scenario, "agents": []})
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
-        return f"http://127.0.0.1:{port}", handler.agents
+        return f"http://127.0.0.1:{server.server_address[1]}", handler.agents
 
     yield start
     for server in servers:
