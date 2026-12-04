@@ -11,7 +11,12 @@ class ScrapedImage(TypedDict):
 
 
 class ShopifyProductItem(TypedDict):
-    """A Shopify product. ``url`` points at the product's ``.json`` document."""
+    """A Shopify product. ``url`` points at the product's ``.json`` document.
+
+    A headless store whose product ``.json`` URLs answer 404 while its product pages
+    answer gives ``GenericProductItem`` instead, with ``platform="shopify"`` and
+    ``source="product_page"``.
+    """
 
     product: dict[str, Any]  # the full Shopify product payload
     url: str
@@ -129,7 +134,7 @@ GenericProductItem = TypedDict(
         "brand": Any,
         "hasVariant": list[dict[str, Any]],
         "store": str,
-        "platform": Literal["generic", "squarespace", "prestashop", "wix", "magento"],
+        "platform": Literal["generic", "squarespace", "prestashop", "wix", "magento", "shopify"],
         "html_url": str,
         "image_urls": list[str],
         "scraped_images": list[ScrapedImage],
@@ -152,7 +157,10 @@ no ``source``. The ``prestashop`` platform gives it when no category listing gav
 product, or the sitemap uses custom routes, with ``platform="prestashop"`` and
 ``source="product_page"``. The ``magento`` platform gives it when the storefront
 GraphQL query can't be used (a 404, a robots.txt rule or a GraphQL error on its first
-page), with ``platform="magento"`` and ``source="product_page"``.
+page), with ``platform="magento"`` and ``source="product_page"``. The ``shopify``
+platform gives it for a headless store whose listed product ``.json`` URLs answer
+404 or 410 while a product's page answers, with ``platform="shopify"`` and
+``source="product_page"``.
 
 ``html_url`` is the page the node came from, without its fragment. ``image_urls``
 lists ``image`` and then each ``hasVariant`` entry's images not already listed.
