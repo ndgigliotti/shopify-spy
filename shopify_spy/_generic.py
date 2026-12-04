@@ -34,7 +34,19 @@ from shopify_spy import _jsonld as jsonld
 from shopify_spy import _magento as magento
 from shopify_spy import _sitemap as sitemap
 from shopify_spy._fetch import Response
-from shopify_spy._frontier import LINKS_PER_PAGE, Entry, Frontier, extract_links, shape, trim_query
+from shopify_spy._frontier import (
+    LINKS_PER_PAGE,
+    WILDCARD_FIRST,
+    Entry,
+    Frontier,
+    Shape,
+    ShapeStats,
+    extract_links,
+    first_segment,
+    shape,
+    trim_query,
+    unlikely,
+)
 from shopify_spy._policy import challenge_kind, challenge_name, is_challenge
 from shopify_spy._session import (
     FALLBACK,
@@ -556,6 +568,13 @@ class _Pages:
         self.found_pages = 0  # link-found pages fetched without a Product
         self.linked_ok = 0  # of those, the 2xx ones other than the homepage
         self.closed: list[str] = []  # patterns of the dropped shapes
+        # Per real first segment of a wildcard shape (/{slug}/{num}), its pages
+        self._wild_firsts: dict[tuple[Shape, str], ShapeStats] = {}
+        # Per wildcard shape, its segments that gave a page without a Product
+        self._wild_dead: Counter[Shape] = Counter()
+        # Listed pages lost to a whole wildcard shape's drop, which pools many first
+        # segments and so may still hold products
+        self._wild_dropped = 0
         self.listing_done = False
         self.home_seeded = False
         self.robots_before_walk: int | None = None  # the store's robots.txt skips then
@@ -638,7 +657,7 @@ class _Pages:
             if key not in self._refused:
                 # Its shape was dropped before the listing reached it: still unread
                 self._refused.add(key)
-                self.frontier.dropped_listed += 1
+                self._count_dropped_listed(url)
         elif not existing.listed:
             self._promote(existing)
 
@@ -647,7 +666,7 @@ class _Pages:
         sitemap's rules apply to it whichever path got there first."""
         self.frontier.promote(entry)
         if entry.dropped:
-            self.frontier.dropped_listed += 1
+            self._count_dropped_listed(entry.url)
         elif entry.outcome is not None:
             outcome, checked = entry.outcome
             if outcome == "item":
@@ -658,6 +677,45 @@ class _Pages:
                 self.counts.add(outcome, checked)
                 self.failed = self.failed or _fails(outcome)
         # Otherwise it's queued or in flight, and is counted as listed when it's back
+
+    def _count_dropped_listed(self, url: str) -> None:
+        """Count a listed page its dropped shape left unread, apart when the shape
+        is a whole wildcard one (not one of its first segments)."""
+        self.frontier.dropped_listed += 1
+        s = shape(url)
+        stats = self.frontier.stats.get(s)
+        if (
+            s.first == WILDCARD_FIRST
+            and stats is not None
+            and stats.closed
+            and not self.frontier.first_closed(url, s)
+        ):
+            self._wild_dropped += 1
+
+    def _likely_pending(self) -> int:
+        """The listed pages left that may be products: those queued in a shape that
+        isn't an unlikely one, and those a whole wildcard shape's drop left unread."""
+        queued = sum(
+            n
+            for s, n in self.frontier.listed_by_shape().items()
+            if not unlikely(s) and not self.frontier.stats[s].closed
+        )
+        return queued + self._wild_dropped
+
+    def _unlikely_note(self) -> str:
+        """The listed pages left unread as unlikely products, and up to 3 of their
+        patterns, for a drought that leaves the store complete."""
+        queued = Counter({s: n for s, n in self.frontier.listed_by_shape().items() if unlikely(s)})
+        n = sum(queued.values()) + self.frontier.dropped_listed - self._wild_dropped
+        patterns = [s.pattern() for s, _ in queued.most_common()]
+        # A whole wildcard shape's drop left no listed page here, or the store
+        # wouldn't be complete
+        patterns += [
+            p for p in self.closed if p not in patterns and not p.startswith(f"/{WILDCARD_FIRST}/")
+        ]
+        shown = ", ".join(patterns[:3])
+        more = f" and {len(patterns) - 3} more" if len(patterns) > 3 else ""
+        return f"{n} listed pages left unread as unlikely products: {shown}{more}"
 
     def _maybe_seed(self) -> bool:
         """Queue the homepage, for its links, once the listing gives nothing: it had
@@ -736,11 +794,13 @@ class _Pages:
     def _stop_dry(self) -> None:
         logger.info("No new product on %d pages from %s; stopping", self.since_new, self.ctx.url)
         self.drought = True
-        # Listed pages that should have been read weren't
-        self.failed = True
-        self._drought_note = (
-            f"stopped after {DRY_PAGES} pages without a new product; {self._unread()}"
-        )
+        if not self.listing_done or self._likely_pending() > 0:
+            # Listed pages that should have been read weren't
+            self.failed = True
+            unread = self._unread()
+        else:
+            unread = self._unlikely_note()
+        self._drought_note = f"stopped after {DRY_PAGES} pages without a new product; {unread}"
         self._update_note()
 
     def _stop_refused(self, refusal: str) -> None:
@@ -992,14 +1052,40 @@ class _Pages:
         # holds a store's products, categories and info pages alike, so it's never
         # dropped; its score still ranks it
         root = not page_shape.first
-        if root or stats.closed or stats.products or stats.fetched < DEAD_AFTER:
+        if root or stats.closed:
             return
-        dropped = self.frontier.close(page_shape)
+        if page_shape.first == WILDCARD_FIRST:
+            self._record_wild(url, page_shape, stats, product)
+        elif not stats.products and stats.fetched >= DEAD_AFTER:
+            self._drop_shape(page_shape, stats.fetched, self.frontier.close(page_shape))
+
+    def _record_wild(self, url: str, page_shape: Shape, stats: ShapeStats, product: bool) -> None:
+        """Count a wildcard page under its real first segment, and drop that segment
+        once ``DEAD_AFTER`` of its pages gave no Product. The whole shape is dropped
+        only when ``DEAD_AFTER`` distinct segments gave a page without one, so one
+        section of many pages (/size-guide/1 … /size-guide/20) counts once."""
+        first = first_segment(url)
+        own = self._wild_firsts.setdefault((page_shape, first), ShapeStats(0.0))
+        own.fetched += 1
+        own.products += product
+        if not product and own.fetched - own.products == 1:
+            self._wild_dead[page_shape] += 1
+        if not own.closed and not own.products and own.fetched >= DEAD_AFTER:
+            own.closed = True
+            dropped = self.frontier.close_first(page_shape, first)
+            self._drop_shape(page_shape._replace(first=first), own.fetched, dropped)
+        if not stats.products and self._wild_dead[page_shape] >= DEAD_AFTER:
+            before = self.frontier.dropped_listed
+            dropped = self.frontier.close(page_shape)
+            self._wild_dropped += self.frontier.dropped_listed - before
+            self._drop_shape(page_shape, stats.fetched, dropped)
+
+    def _drop_shape(self, page_shape: Shape, fetched: int, dropped: int) -> None:
         pattern = page_shape.pattern()
         logger.info(
             "Dropping URL shape %s after %d pages without a Product (%d queued URLs)",
             pattern,
-            stats.fetched,
+            fetched,
             dropped,
         )
         self.closed.append(pattern)

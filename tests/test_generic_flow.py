@@ -1108,12 +1108,33 @@ def test_dropped_shape_is_named_when_bail_ends_the_store():
 
 
 def test_drought_stops_a_store_that_gives_no_new_item(caplog):
+    # Root-level pages are never dropped and may each be a product
+    others = [f"{STORE}/look-{n}" for n in range(1000, 1200)]
+    locs = [url(0), *others]
+    routes = {
+        SITEMAP: urlset(*locs),
+        url(0): product_page(node(0)),
+        **{loc: blank_page() for loc in others},
+    }
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    pages = [u for u in requested(fetcher) if u in locs]
+    assert len(items) == 1
+    assert (s.status, s.complete, s.finish_reason) == ("partial", False, "finished")
+    for text in (s.hint, s.stop_note):
+        assert f"stopped after {DRY_PAGES} pages without a new product" in text
+        assert f"; {len(locs) - len(pages)} listed pages unread" in text
+        assert "at least" not in text
+    assert len(pages) <= 1 + DRY_PAGES + FETCH_CONCURRENCY
+
+
+def test_a_drought_with_only_unlikely_pages_left_is_complete(caplog):
     z = [f"{STORE}/z/look-{n}" for n in range(1000, 1030)]
     unlikely = [
         f"{STORE}/{segment}/page{j}" for j in range(17) for segment in sorted(UNLIKELY_SEGMENTS)
     ]
     locs = [url(0), *z, *unlikely]
-    assert len(locs) == 439
     routes = {
         SITEMAP: urlset(*locs),
         url(0): product_page(node(0)),
@@ -1126,12 +1147,116 @@ def test_drought_stops_a_store_that_gives_no_new_item(caplog):
     assert len(items) == 1
     assert DEAD_AFTER <= count(fetcher, "/z/") <= DEAD_AFTER + FETCH_CONCURRENCY
     assert "Dropping URL shape /z/{slug-id}" in caplog.text
-    assert (s.status, s.complete, s.finish_reason) == ("partial", False, "finished")
-    for text in (s.hint, s.stop_note):
-        assert f"stopped after {DRY_PAGES} pages without a new product" in text
-        assert f"; {439 - len(pages)} listed pages unread" in text
-        assert "at least" not in text
+    assert (s.status, s.complete, s.finish_reason) == ("ok", True, "finished")
+    note = re.fullmatch(
+        rf"stopped after {DRY_PAGES} pages without a new product; (\d+) listed pages left "
+        r"unread as unlikely products: (/\w+/\{slug\}, ){2}/\w+/\{slug\} and \d+ more",
+        s.stop_note,
+    )
+    assert note, s.stop_note
+    assert int(note[1]) == len(locs) - len(pages)
     assert len(pages) <= 1 + DRY_PAGES + FETCH_CONCURRENCY
+
+
+def test_a_drought_before_the_listing_ends_is_partial_even_with_unlikely_pages(monkeypatch):
+    monkeypatch.setattr(generic, "READ_AHEAD", 30)
+    monkeypatch.setattr(generic, "DRY_PAGES", 20)
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+    # Many unlikely shapes, so dropping some never drains the listing
+    unlikely = [
+        f"{STORE}/{segment}{'/a' * depth}/page{j}.{ext}"
+        for segment in sorted(UNLIKELY_SEGMENTS)
+        for depth in range(4)
+        for ext in ("html", "htm")
+        for j in range(5)
+    ]
+    routes = {
+        SITEMAP: urlset(url(0), *unlikely),
+        url(0): product_page(node(0)),
+        **{loc: blank_page() for loc in unlikely},
+    }
+    _, result, _ = scrape_ld(routes)
+    [s] = result.stores
+    assert (s.status, s.complete) == ("partial", False)
+    assert re.search(r"; at least \d+ listed pages unread", s.stop_note)
+
+
+# --- Shopware's /{product-name}/{number} (#187) ---
+
+
+def wild(i):
+    return f"{STORE}/blue-widget-{i}/{1000 + i}"
+
+
+def wild_store(*locs, products=()):
+    return {
+        SITEMAP: urlset(*locs),
+        **{loc: blank_page() for loc in locs},
+        **{loc: product_page(node(i, url=loc)) for i, loc in products},
+    }
+
+
+def test_a_non_product_section_under_the_wildcard_is_dropped_alone(monkeypatch, caplog):
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+    guides = [f"{STORE}/size-guide/{n}" for n in range(1, 21)]
+    goods = [(i, wild(i)) for i in range(5)]
+    routes = wild_store(*guides, *(loc for _, loc in goods), products=goods)
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == 5
+    assert (s.status, s.complete) == ("ok", True)
+    assert count(fetcher, "/size-guide/") == DEAD_AFTER
+    assert "Dropping URL shape /size-guide/{num}" in caplog.text
+    assert "Dropping URL shape /{slug}/{num}" not in caplog.text
+
+
+def test_a_non_product_wildcard_section_beside_products_costs_dead_after_pages(monkeypatch):
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+    press = [f"{STORE}/press-releases/{n}" for n in range(200)]
+    goods = [(i, url(i)) for i in range(5)]
+    routes = wild_store(*press, *(loc for _, loc in goods), products=goods)
+    items, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == 5
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+    assert count(fetcher, "/press-releases/") == DEAD_AFTER
+
+
+def sections(n, per):
+    """Wildcard pages over ``n`` first segments, interleaved."""
+    return [f"{STORE}/section-{k}/{100 * k + j}" for j in range(per) for k in range(n)]
+
+
+def test_a_dropped_wildcard_shape_leaves_its_listed_pages_likely(monkeypatch, caplog):
+    monkeypatch.setattr(generic, "DRY_PAGES", 20)
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+    blogs = [f"{STORE}/blog/post{k}" for k in range(30)]
+    routes = wild_store(url(0), *sections(DEAD_AFTER + 1, 3), *blogs, products=[(0, url(0))])
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, _ = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == 1
+    assert "Dropping URL shape /{slug}/{num}" in caplog.text
+    assert (s.status, s.complete) == ("partial", False)
+    assert "listed pages unread" in s.stop_note
+
+
+def test_a_dropped_wildcard_shape_of_found_links_only_leaves_the_store_ok(monkeypatch, caplog):
+    monkeypatch.setattr(generic, "DRY_PAGES", 20)
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+    found = sections(DEAD_AFTER + 1, 2)
+    blogs = [f"{STORE}/blog/post{k}" for k in range(30)]
+    routes = wild_store(url(0), f"{STORE}/c/all", *blogs, products=[(0, url(0))])
+    routes[f"{STORE}/c/all"] = links(*(u.removeprefix(STORE) for u in found))
+    routes |= {loc: blank_page() for loc in found}
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, _ = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == 1
+    assert "Dropping URL shape /{slug}/{num}" in caplog.text
+    assert (s.status, s.complete) == ("ok", True)
+    assert "listed pages left unread as unlikely products: /blog/{slug}" in s.stop_note
 
 
 def test_drought_before_the_listing_ends_says_at_least():
