@@ -299,7 +299,10 @@ def check_expected(name, result):
 
 # --- Normalization ---------------------------------------------------------------------
 
-TS = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\+00-00")
+# With its -N suffix: runs share the user's log directory, so a run started in the
+# same second as an earlier one with the same stem gets -2, more often under one CLI's
+# naming than the other's
+TS = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\+00-00(?:-\d+)?")
 # Whatever names a run's files before the timestamp (0.8.0 renamed it), so data files
 # still pair up by path and their items are compared
 STEM = re.compile(r"[^/\s\"']+_<TS>")
@@ -442,7 +445,11 @@ def compare_items(old_items, new_items):
 
 def strip_status(status):
     s = {k: v for k, v in status.items() if k not in ("duration_seconds", "log_file")}
-    s["urls"] = list(status.get("urls", []))
+    # Detection time varies run to run, like duration_seconds
+    s["urls"] = [
+        {k: v for k, v in u.items() if k != "detection_seconds"} if isinstance(u, dict) else u
+        for u in status.get("urls", [])
+    ]
     return s
 
 
