@@ -35,10 +35,11 @@ from shopify_spy import _shopify as shopify
 from shopify_spy import _wix as wix
 from shopify_spy import _woocommerce as woocommerce
 from shopify_spy._fetch import Response
-from shopify_spy._policy import is_challenge, now
+from shopify_spy._policy import RATE_LIMIT_STATUSES, is_challenge, now, parse_retry_after
 from shopify_spy._proxies import ProxySnapshot
 from shopify_spy._session import (
     DETECT_HOMEPAGE,
+    DETECT_HOMEPAGE_ALONGSIDE,
     DETECT_PROBE,
     DETECT_PRODUCTS,
     RequestFailed,
@@ -328,13 +329,14 @@ class _Detection:
     async def homepage(self) -> str | None:
         """Step 2, then step 3 when the markers don't settle it."""
         url = f"{self.ctx.url}/"
-        self.identity_before = copy.copy(self.session.identity)
-        if self.session.proxy is not None:
-            self.proxy_before = self.session.proxy.snapshot()
+        alongside = self.pending is not None
         response, why = await self.fetch_homepage(url)
         found = _page_markers(response) if why is None else []
         if (platform := await self.products_verdict(found)) is not None:
             return platform
+        if alongside and self.retry_deferred(response):
+            response, why = await self.fetch_homepage(url)
+            found = _page_markers(response) if why is None else []
         if why is not None:
             return await self.no_homepage(why)
         if response is None:  # robots.txt disallows it
@@ -364,6 +366,21 @@ class _Detection:
         if response.ok and not found:
             self.note("the homepage had no platform markers", inconclusive=False)
         return await self.read_markers(found)
+
+    def retry_deferred(self, response: Response | None) -> bool:
+        """Whether a homepage requested alongside /products.json, which settled
+        nothing, gets the retry of a rate limit it was left without
+        (DETECT_HOMEPAGE_ALONGSIDE): one it would otherwise have had."""
+        if response is None or response.status not in RATE_LIMIT_STATUSES:
+            return False
+        if is_challenge(response):
+            return False
+        retry = self.session.retry
+        retry_after = parse_retry_after(response.headers.get("retry-after"))
+        # No cap: a rate limit's Retry-After wait is excused from --bail
+        return retry.should_retry_status(response.status, 0) and not retry.retry_after_too_long(
+            retry_after, None
+        )
 
     async def get_within(self, share: float, url: str, **kwargs: Any) -> Response | None:
         """``session.get`` capped, with --bail, at ``share`` of the store's remaining
@@ -407,6 +424,11 @@ class _Detection:
         its time cap: with --bail, half the store's remaining bail time, since a slow
         homepage leaves the JSON endpoints time to answer. A response /products.json
         was redirected to is reused rather than fetched again."""
+        # Taken here, not when detection starts: a switch the /products.json probe made
+        # stays, as a pinned run's page 1 keeps it
+        self.identity_before = copy.copy(self.session.identity)
+        if self.session.proxy is not None:
+            self.proxy_before = self.session.proxy.snapshot()
         known = None
         if self.landed is not None:
             known = {canonicalize_url(self.landed.url): self.landed}
@@ -415,8 +437,9 @@ class _Detection:
             "the homepage" if self.pending is None else "/products.json and the homepage"
         )
         try:
+            kind = DETECT_HOMEPAGE if self.pending is None else DETECT_HOMEPAGE_ALONGSIDE
             response = await self.get_within(
-                0.5, url, kind=DETECT_HOMEPAGE, stats=self.homepage_stats, known=known
+                0.5, url, kind=kind, stats=self.homepage_stats, known=known
             )
         except _CapExpired as exc:
             response, why = None, f"no answer from {url} within {exc.budget:.1f}s"

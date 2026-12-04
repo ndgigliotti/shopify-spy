@@ -857,6 +857,59 @@ def test_slow_products_json_answer_comes_first_in_the_note():
     )
 
 
+def test_rate_limited_homepage_alongside_leaves_the_host_to_the_probe():
+    # #192: the first profile is refused with a 429 past --bail, and /products.json
+    # answers it past a third of the bail time, so the homepage alongside is refused
+    # too. Had the homepage retried, its retry would take the host's turn when the
+    # Retry-After pause ends, and the probe's a throttle gap later, past --bail
+    first_probe = True
+
+    async def store(request):
+        nonlocal first_probe
+        if request.url == bulk_url(1) and first_probe:
+            first_probe = False
+            await asyncio.sleep(0.5)
+        if request.identity.impersonate == DEFAULT_IMPERSONATE:
+            return 429, "", {"Retry-After": "1"}
+        if request.url == HOME:
+            return html("<body></body>")
+        return products(2) if request.url == bulk_url(1) else products(0)
+
+    fetcher = FakeFetcher({bulk_url(1): store, bulk_url(2): store, HOME: store})
+    options = {"throttle_start_delay": 0, "throttle_min_delay": 0, "throttle_jitter": 0}
+    _, result, _ = auto(fetcher, bail=1.2, throttle=True, _backoff=True, **options)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status, s.items) == ("shopify", "detected", "ok", 2)
+    # The homepage waited for the probe's verdict instead of retrying
+    assert fetcher.count(HOME) == 1
+    assert s.identity_changes == 1
+
+
+def test_rate_limited_homepage_alongside_is_requested_again_without_a_verdict():
+    # The probe settles nothing, so the homepage refused alongside it gets its retry
+    routes = woo_store(
+        home=Seq([(429, "", {"Retry-After": "0"}), WOO_HOME]),
+        **{bulk_url(1): slow((404, ""), 0.5)},
+    )
+    _, result, fetcher = auto(routes, bail=0.6)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status, s.items) == ("woocommerce", "detected", "ok", 2)
+    assert fetcher.count(HOME) == 2
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "retries"), [("120", 2), ("0", 0)], ids=["retry-after too long", "no retries"]
+)
+def test_rate_limited_homepage_alongside_gets_no_retry_it_wouldnt_have_had(retry_after, retries):
+    routes = woo_store(
+        home=(429, "", {"Retry-After": retry_after}), **{bulk_url(1): slow((404, ""), 0.5)}
+    )
+    _, result, fetcher = auto(routes, bail=0.6, retries=retries)
+    [s] = result.stores
+    assert (s.status, s.platform, s.detection) == ("rate_limited", "auto", "failed")
+    assert fetcher.count(HOME) == 1
+
+
 @pytest.mark.parametrize(
     "products_json",
     [FetchConnectionError("reset"), "robots"],

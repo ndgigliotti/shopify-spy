@@ -110,6 +110,8 @@ class RequestKind:
     # The statuses that may switch the profile, narrowing the retry policy's (None
     # keeps all of them); a 403 left out is final, as with rotate=False
     rotate_on: frozenset[int] | None = None
+    # False ends the request on a 429 or 503 it would retry; its pause of the host stays
+    retry_rate_limits: bool = True
 
     def may_rotate_on(self, status: int) -> bool:
         """Whether this kind may switch the browser profile on ``status``."""
@@ -145,6 +147,11 @@ DETECT_PRODUCTS = RequestKind(
     crawl_delay_excused=True,
 )
 DETECT_HOMEPAGE = RequestKind("detect", dedupe=False, success=False, crawl_delay_excused=True)
+# The homepage while /products.json is pending: a retry of a rate limit here would
+# take the host's turn from the probe's retry, which settles more (#192)
+DETECT_HOMEPAGE_ALONGSIDE = RequestKind(
+    "detect", dedupe=False, success=False, crawl_delay_excused=True, retry_rate_limits=False
+)
 # Optional endpoint checks, like PROBE, that never switch the profile before the
 # chosen adapter starts
 DETECT_PROBE = RequestKind(
@@ -909,7 +916,10 @@ class StoreSession:
         # A page that names its kind tells more than one that doesn't
         if self.stats.challenge in (None, "unknown"):
             self.stats.challenge = found
-        self.stats.challenged_beyond_homepage |= kind is not DETECT_HOMEPAGE
+        self.stats.challenged_beyond_homepage |= kind not in (
+            DETECT_HOMEPAGE,
+            DETECT_HOMEPAGE_ALONGSIDE,
+        )
 
     def _note_identity(
         self,
@@ -1159,6 +1169,8 @@ class StoreSession:
         # Whatever the transport rotates on, a 403 to a kind that can't rotate on it is
         # final, and no retry gets past a challenge page
         refused = challenge or (status == 403 and not kind.may_rotate_on(403))
+        if status in RATE_LIMIT_STATUSES and not kind.retry_rate_limits:
+            return False
         return not refused and self.retry.should_retry_status(status, attempt)
 
     def _after_response(
