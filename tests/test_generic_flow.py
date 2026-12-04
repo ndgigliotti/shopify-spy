@@ -1545,6 +1545,18 @@ def test_a_non_product_section_under_the_wildcard_is_dropped_alone(monkeypatch, 
     assert "Dropping URL shape /{slug}/{num}" not in caplog.text
 
 
+def test_a_dropped_wildcard_section_alone_is_no_likely_product_clause(monkeypatch, caplog):
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+    guides = [f"{STORE}/size-guide/{n}" for n in range(1, 21)]
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        _, result, _ = scrape_ld(wild_store(*guides))
+    [s] = result.stores
+    assert s.status == "error"
+    assert "Dropping URL shape /size-guide/{num}" in caplog.text
+    assert (DEAD_AFTER, "/{slug}/{num}") in shapes_clause(s.errors[0])[0]
+    assert LIKELY not in s.errors[0]
+
+
 def test_a_non_product_wildcard_section_beside_products_costs_dead_after_pages(monkeypatch):
     monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
     press = [f"{STORE}/press-releases/{n}" for n in range(200)]

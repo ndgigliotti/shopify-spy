@@ -1305,9 +1305,8 @@ class _Pages:
         if not own.closed and not own.products and own.fetched >= DEAD_AFTER:
             own.closed = True
             dropped = self.frontier.close_first(page_shape, first)
-            # Judged on the wildcard shape, as the segment's own shape has no prior
-            likely = prior(page_shape) == PRODUCT_PRIOR
-            self._drop_shape(page_shape._replace(first=first), own.fetched, dropped, likely)
+            # One section (/size-guide/{num}), not a shape read as likely products
+            self._drop_shape(page_shape._replace(first=first), own.fetched, dropped, False)
         if not stats.products and self._wild_dead[page_shape] >= DEAD_AFTER:
             before = self.frontier.dropped_listed
             dropped = self.frontier.close(page_shape)
