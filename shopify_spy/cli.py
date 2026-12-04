@@ -1158,25 +1158,32 @@ def _run_name(urls: list[str], name: str | None) -> str:
     store's host, plus ``+N`` for N other hosts, cut to 100 characters."""
     if name is not None:
         return name
-    hosts = list(dict.fromkeys(_name_host(url) for url in urls))
-    if not hosts:
-        return "store"
-    suffix = f"+{len(hosts) - 1}" if len(hosts) > 1 else ""
-    return hosts[0][: _MAX_NAME - len(suffix)].rstrip("-") + suffix
+    # Count hosts before _name_host folds them: a.b.com and a-b.com are two stores
+    first_urls: dict[tuple[str, int | None], str] = {}
+    for url in urls:
+        first_urls.setdefault(_host_key(url), url)
+    suffix = f"+{len(first_urls) - 1}" if len(first_urls) > 1 else ""
+    host = _name_host(next(iter(first_urls.values())))
+    return host[: _MAX_NAME - len(suffix)].rstrip("-") + suffix
+
+
+def _host_key(url: str) -> tuple[str, int | None]:
+    """A URL's lowercase host without a leading ``www.``, and its explicit port."""
+    parsed = normalize_url(url)
+    return (parsed.hostname or "").lower().removeprefix("www."), parsed.port
 
 
 def _name_host(url: str) -> str:
     """A URL's host as a file name part: lowercase, no leading ``www.``, punycode, and
     every dot or other character outside ``[a-z0-9-]`` turned into ``-``, so the
     extension holds the name's only dot (and Windows never sees a ``:``)."""
-    parsed = normalize_url(url)
-    host = (parsed.hostname or "").lower().removeprefix("www.")
+    host, port = _host_key(url)
     try:
         host = host.encode("idna").decode("ascii")
     except UnicodeError:
         pass  # A label too long for the codec; the substitution below still makes it safe
     host = _UNSAFE_NAME_CHARS.sub("-", host.lower()).strip("-") or "store"
-    return host if parsed.port is None else f"{host}-{parsed.port}"
+    return host if port is None else f"{host}-{port}"
 
 
 def _print_settings(stores: int, config: Config, output_dir: Path) -> None:

@@ -2767,6 +2767,7 @@ def assert_portable_file_name(file_name: str) -> None:
         ),
         (["a.com", "a.com/shop"], "a-com"),
         (["a.com", "www.a.com", "b.com"], "a-com+1"),
+        (["a.b.com", "a-b.com"], "a-b-com+1"),
         (["https://" + "a" * 250 + ".com"], "a" * 100),
         (["https://" + "a" * 250 + ".com", "b.com"], "a" * 98 + "+1"),
         (["https://" + "a" * 98 + ".com", "b.com"], "a" * 98 + "+1"),
