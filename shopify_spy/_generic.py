@@ -1524,7 +1524,7 @@ class _Pages:
         ranked = self._blank_shapes.most_common()
         shown = ", ".join(f"{n} {s.pattern()}" for s, n in ranked[:3])
         rest = len(ranked) - 3
-        more = f" and {rest} more shape{'s' if rest > 1 else ''}" if rest > 0 else ""
+        more = f" and {plural(rest, 'more shape')}" if rest > 0 else ""
         text = f"without a Product by URL shape: {shown}{more}"
         likely = [(s, n) for s, n in ranked if prior(s) == PRODUCT_PRIOR]
         if self._likely_dropped and likely:
