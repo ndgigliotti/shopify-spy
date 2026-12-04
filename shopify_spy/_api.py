@@ -774,10 +774,12 @@ _SCRAPE_DOC = """
     first page (``stopped at <url> page 2: ...``), WooCommerce variations left
     without their prices, SKU and stock, BigCommerce products that kept only part of
     their variants, Magento products that failed to resolve, GraphQL errors that
-    left product fields missing, listed product pages that gave no item, or a
-    generic store that stopped after 100 pages without a new product while listed
-    pages were unread or whose products all came from following the homepage's
-    links. Gone (404 or 410), redirected or robots.txt-disallowed product pages,
+    left product fields missing, listed product pages that gave no item, a generic
+    store's listed pages that failed (``8 listed pages failed: 3 answered 502,
+    4 answered 521, 1 answered 522; 5 answered 404``), or a generic store that
+    stopped after 100 pages without a new product while listed pages were unread
+    or whose products all came from following the homepage's links. Gone (404 or
+    410), redirected or robots.txt-disallowed product pages,
     GraphQL field errors and a generic store whose unread listed pages are all
     unlikely products (``N listed pages left unread as unlikely products:
     /blog/{{slug}}``: blog-like pages, or of a URL shape whose pages read had no

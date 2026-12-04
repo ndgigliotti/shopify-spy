@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- A generic store left `partial` by listed pages that answered an error status
+  other than 404 or 410, or didn't respond, says so in its `stop_note` (and so its
+  hint, the end-of-run summary and the status file), counting them by status with
+  the gone pages beside them: `8 listed pages failed: 3 answered 502, 4 answered
+  521, 1 answered 522; 5 answered 404`
+  ([Generic stores](docs/troubleshooting.md#generic-stores), [#205](https://github.com/ndgigliotti/shopify-spy/issues/205)).
+
 - A generic store emits each product once: a page whose Product carries a
   `productGroupID` (on a `ProductGroup`), SKU, GTIN or MPN already emitted for the
   store gives no item and doesn't count toward `--limit`, so locale copies

@@ -1204,6 +1204,57 @@ def test_error_statuses_never_drop_a_shape(status):
     assert all(fetcher.count(loc) for loc in goods)
 
 
+def test_failed_pages_give_a_partial_store_a_stop_note():
+    # As on schulrucksack.de: a few listed pages answered 5xx, a few were gone
+    answers = {0: 502, 1: 521, 3: 404, 5: 502, 7: 404}
+    routes = store(
+        10, page=lambda i: (answers[i], f"error {i}") if i in answers else product_page(node(i))
+    )
+    items, result, _ = scrape_ld(routes, retries=0)
+    [s] = result.stores
+    assert len(items) == 5
+    assert (s.status, s.complete) == ("partial", False)
+    note = "3 listed pages failed: 2 answered 502, 1 answered 521; 2 answered 404"
+    assert (s.stop_note, s.hint) == (note, note)
+
+
+def test_failed_pages_note_counts_pages_that_failed_to_respond():
+    routes = store(
+        4,
+        page=lambda i: (
+            FetchConnectionError("connection reset") if i == 2 else product_page(node(i))
+        ),
+    )
+    items, result, _ = scrape_ld(routes, retries=0)
+    [s] = result.stores
+    assert len(items) == 3
+    assert (s.status, s.stop_note) == ("partial", "1 listed page failed: 1 failed to respond")
+
+
+def test_gone_pages_alone_leave_a_generic_store_complete_without_a_note():
+    routes = store(6, page=lambda i: (410, "gone") if i % 2 else product_page(node(i)))
+    items, result, _ = scrape_ld(routes, retries=0)
+    [s] = result.stores
+    assert len(items) == 3
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+
+
+def test_failed_pages_note_joins_a_drought_note():
+    blanks = [f"{STORE}/u{k}/page0" for k in range(1500)]
+    routes = {
+        SITEMAP: urlset(url(0), url(1), url(2), *blanks),
+        url(0): product_page(node(0)),
+        url(1): (503, "busy"),
+        url(2): (500, "oops"),
+        **{loc: blank_page() for loc in blanks},
+    }
+    _, result, _ = scrape_ld(routes, retries=0)
+    [s] = result.stores
+    assert s.status == "partial"
+    assert "2 listed pages failed: 1 answered 500, 1 answered 503" in s.stop_note
+    assert f"stopped after {DRY_PAGES} pages without a new product" in s.stop_note
+
+
 def test_a_root_level_shape_is_never_dropped():
     menu = [f"/dept-{k}" for k in range(DEAD_AFTER + 5)]
     goods = [f"/blue-widget-{k}" for k in range(3)]
