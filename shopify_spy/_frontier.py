@@ -4,6 +4,9 @@ URLs are grouped by shape (first path segment, segment count, what the last segm
 looks like, and its extension). Each shape starts from a prior and learns from the
 pages it gave in this run, so a sitemap that lists hundreds of category pages before
 its products, or a homepage whose links mix both, has its product shape read first.
+Two-segment paths of a multi-word slug and a number (Shopware's
+``/{product-name}/{number}``) share one shape whatever the slug, as each product has
+its own first segment there.
 """
 
 from __future__ import annotations
@@ -25,8 +28,10 @@ PRODUCT_SEGMENTS = frozenset(
 UNLIKELY_SEGMENTS = frozenset(
     {"account", "cart", "checkout", "login", "register", "wishlist", "blog", "news", "about",
      "contact", "help", "faq", "terms", "privacy", "policies", "pages", "search", "tag",
-     "tags", "careers", "events", "calendar", "community", "content"}
+     "tags", "career", "careers", "jobs", "events", "calendar", "community", "content"}
 )  # fmt: skip
+# Segments a listed shape keeps as they are: never a locale, never pooled
+KNOWN_SEGMENTS = PRODUCT_SEGMENTS | UNLIKELY_SEGMENTS
 PRODUCT_PRIOR = 0.5
 UNLIKELY_PRIOR = 0.05
 DEFAULT_PRIOR = 0.2
@@ -45,14 +50,17 @@ ASSET_EXTENSIONS = frozenset(
 NOFOLLOW_RELS = frozenset({"nofollow", "sponsored", "ugc"})
 
 _LOCALE = re.compile(r"^[a-z]{2}(?:[-_][a-z]{2})?$", re.I)
-_EXT = re.compile(r"\.([A-Za-z0-9]{1,5})$")
-_NUM = re.compile(r"^\d+$")
+# An extension starts with a letter, so a dotted number (Shopware's 1081.44) has none
+_EXT = re.compile(r"\.([A-Za-z][A-Za-z0-9]{0,4})$")
+_NUM = re.compile(r"^\d+(?:\.\d+)*$")
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 _HEX = re.compile(r"^[0-9a-f]{8,}$", re.I)
 _ID_TOKEN = re.compile(r"^(?:\d{3,}|[A-Za-z]{1,5}\d{3,}[A-Za-z0-9]*)$")
 _TOKEN_SPLIT = re.compile(r"[-_]")
 _SLUG = re.compile(r"^[\w.-]+$")
 _PAGE_SUFFIX = re.compile(r"/page/\d+/?$")
+# The first segment of the shape every /{multi-word-slug}/{num} path shares
+WILDCARD_FIRST = "{slug}"
 
 
 class Shape(NamedTuple):
@@ -84,27 +92,57 @@ def _last_class(segment: str) -> str:
     return "slug" if _SLUG.match(segment) else "other"
 
 
-def shape(url: str) -> Shape:
-    """The shape of a URL's path. Queries, fragments and a trailing slash are ignored."""
+def _segments(url: str) -> list[str]:
+    """The path's segments, without a leading locale."""
     segments = [s for s in urllib.parse.urlsplit(url).path.split("/") if s]
     lead = segments[0].lower() if segments else ""
     # A listed segment is kept, so /dp/B000123 stays a product shape
-    if _LOCALE.match(lead) and lead not in PRODUCT_SEGMENTS | UNLIKELY_SEGMENTS:
+    if _LOCALE.match(lead) and lead not in KNOWN_SEGMENTS:
         segments = segments[1:]
+    return segments
+
+
+def first_segment(url: str) -> str:
+    """The URL's first path segment after a locale, lowercased: what a shape's
+    ``first`` is, before the wildcard pools it."""
+    segments = _segments(url)
+    return segments[0].lower() if segments else ""
+
+
+def shape(url: str) -> Shape:
+    """The shape of a URL's path. Queries, fragments and a trailing slash are ignored."""
+    segments = _segments(url)
     if not segments:
         return Shape("", 0, "empty", "")
     last, ext = segments[-1], ""
     if found := _EXT.search(last):
         ext, last = found.group(1).lower(), last[: found.start()]
     first = segments[0].lower() if len(segments) >= 2 else ""
-    return Shape(first, len(segments), _last_class(last), ext)
+    last_class = _last_class(last)
+    if (
+        len(segments) == 2
+        and last_class == "num"
+        and first not in KNOWN_SEGMENTS
+        and len(_TOKEN_SPLIT.split(segments[0])) >= 2
+    ):
+        first = WILDCARD_FIRST
+    return Shape(first, len(segments), last_class, ext)
+
+
+def unlikely(s: Shape) -> bool:
+    """Whether a shape's first segment names pages that aren't products (a blog, say)."""
+    return s.first in UNLIKELY_SEGMENTS
 
 
 def prior(s: Shape) -> float:
     """How likely a shape is to hold product pages before any of its pages is read."""
-    if s.first in UNLIKELY_SEGMENTS:
+    if unlikely(s):
         return UNLIKELY_PRIOR
-    if (s.first in PRODUCT_SEGMENTS and s.segments >= 2) or s.last == "slug-id":
+    if (
+        (s.first in PRODUCT_SEGMENTS and s.segments >= 2)
+        or s.last == "slug-id"
+        or s.first == WILDCARD_FIRST
+    ):
         return PRODUCT_PRIOR
     return DEFAULT_PRIOR
 
@@ -146,12 +184,17 @@ class Frontier:
     def __init__(self, ranked: bool = True) -> None:
         self.ranked = ranked
         self.seen: dict[str, Entry] = {}  # canonicalize_url key -> entry
+        # The seen keys with their path casefolded, as many as share each: a link
+        # differing from a seen URL only by case is the same page (lurch.de)
+        self._folded: Counter[str] = Counter()
         self.stats: dict[Shape, ShapeStats] = {}
         self.queued_listed = 0
         self.queued_found = 0
-        self.dropped_listed = 0  # by close()
+        self.dropped_listed = 0  # by close() and close_first()
         self._queues: dict[Shape | None, deque[Entry]] = {}
         self._seq = 0
+        # Wildcard shapes' first segments closed by close_first()
+        self._closed_firsts: set[tuple[Shape, str]] = set()
 
     def __len__(self) -> int:
         return self.queued_listed + self.queued_found
@@ -167,20 +210,29 @@ class Frontier:
             key = canonicalize_url(entry.url)
         except ValueError:  # e.g. "http://[::1"
             return False
-        if key in self.seen:
+        folded = fold_path(key)
+        if key in self.seen or (not entry.listed and folded in self._folded):
             return False
         group: Shape | None = None
         if self.ranked:
             group = shape(entry.url)
-            if self._stats(group).closed:
+            if self._stats(group).closed or self.first_closed(entry.url, group):
                 return False
         entry.seq = self._seq
         self._seq += 1
         self.seen[key] = entry
+        self._folded[folded] += 1
         self._queues.setdefault(group, deque()).append(entry)
         entry.queued = True
         self._count(entry, 1)
         return True
+
+    def known(self, url: str) -> bool:
+        """Whether ``url`` was queued already, or can't be (it doesn't parse)."""
+        try:
+            return canonicalize_url(url) in self.seen
+        except ValueError:
+            return True
 
     def _count(self, entry: Entry, n: int) -> None:
         if entry.listed:
@@ -226,6 +278,47 @@ class Frontier:
             self.dropped_listed += entry.listed
         return len(queue)
 
+    def close_first(self, s: Shape, first: str) -> int:
+        """Stop reading one first segment of a wildcard shape: drop its queued URLs
+        and refuse it from now on, leaving the shape's other segments open.
+
+        Returns how many queued URLs were dropped, counting the listed ones in
+        ``dropped_listed`` as ``close`` does.
+        """
+        self._closed_firsts.add((s, first))
+        queue = self._queues.get(s)
+        if queue is None:
+            return 0
+        kept: deque[Entry] = deque()
+        dropped = 0
+        for entry in queue:
+            if first_segment(entry.url) != first:
+                kept.append(entry)
+                continue
+            entry.queued = False
+            entry.dropped = True
+            self._count(entry, -1)
+            self.dropped_listed += entry.listed
+            dropped += 1
+        if kept:
+            self._queues[s] = kept
+        else:
+            del self._queues[s]
+        return dropped
+
+    def first_closed(self, url: str, s: Shape | None = None) -> bool:
+        """Whether ``url``'s first segment was closed inside its wildcard shape."""
+        s = shape(url) if s is None else s
+        return s.first == WILDCARD_FIRST and (s, first_segment(url)) in self._closed_firsts
+
+    def listed_by_shape(self) -> Counter[Shape]:
+        """The queued listed URLs per shape (ranked only)."""
+        counts: Counter[Shape] = Counter()
+        for group, queue in self._queues.items():
+            if group is not None and (n := sum(e.listed for e in queue)):
+                counts[group] = n
+        return counts
+
     def promote(self, entry: Entry) -> None:
         """Make an entry a link queued (or fetched) a listed one, as the sitemap
         lists it too: it then counts as a listed page from its start."""
@@ -246,13 +339,27 @@ class Frontier:
                 if not entry.listed:
                     entry.queued = False
                     self._count(entry, -1)
-                    del self.seen[canonicalize_url(entry.url)]
+                    self._forget(entry.url)
                     dropped += 1
             if kept:
                 self._queues[group] = kept
             else:
                 del self._queues[group]
         return dropped
+
+    def _forget(self, url: str) -> None:
+        key = canonicalize_url(url)
+        del self.seen[key]
+        folded = fold_path(key)
+        self._folded[folded] -= 1
+        if not self._folded[folded]:
+            del self._folded[folded]
+
+
+def fold_path(url: str) -> str:
+    """The URL with its path casefolded."""
+    parts = urllib.parse.urlsplit(url)
+    return parts._replace(path=parts.path.casefold()).geturl()
 
 
 def _keep_params(url: str, keep: Callable[[str], bool]) -> str:

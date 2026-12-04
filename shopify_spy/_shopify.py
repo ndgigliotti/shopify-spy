@@ -262,7 +262,7 @@ class StoreSitemap:
         # Every URL is on the site, which counts www and the bare domain alike, so
         # /sitemap.xml on either host is the one already tried
         own = urllib.parse.urlsplit(self._walk.sitemap_url).path
-        robots_sitemaps = await generic._Listing(ctx)._robots_sitemaps()
+        robots_sitemaps, _ = await generic._Listing(ctx)._robots_sitemaps()
         listed = [url for url in robots_sitemaps if urllib.parse.urlsplit(url).path != own]
         if listed:
             logger.info("%s: /sitemap.xml unread; reading robots.txt's %s", ctx.url, listed)

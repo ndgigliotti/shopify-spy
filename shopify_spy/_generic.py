@@ -5,15 +5,19 @@ The listed pages go into one queue ranked by URL shape (``_frontier``), so a sit
 that lists many category pages before its products has its products read first. A
 page without a Product queues its links, and the homepage is queued for its links
 when the sitemaps give nothing (or there are none), so a store without a usable
-sitemap is read by following links; it is then never complete. A
+sitemap is read by following links; it is then never complete. A product is
+emitted once, keyed by its group ID, SKU, GTIN or MPN, else its URL. A
 store whose pages have no Product data (it renders products in the browser, say)
 raises GenericError after ``PROBE_PAGES`` pages, so it reports ``error`` with the
 reason rather than ``empty``; ``ctx.no_item_reason`` holds that reason for the
 runner in case ``--bail`` stops the store first. A store that stops giving new
-items ends after ``DRY_PAGES`` more pages, partial, with ``ctx.stop_note`` saying
-how many listed pages went unread. A store that refuses its pages ends at once: at
-a bot-check page (``_policy.is_challenge``), or after ``SAME_ANSWER_PAGES`` pages in
-a row answer the same non-2xx status with the same body.
+items gets one more chance once, from the homepage's links and those its product
+pages held back, then ends after ``DRY_PAGES`` more pages, partial, with
+``ctx.stop_note`` saying how many listed pages went unread; when only unlikely
+products (a blog, say) are left, it ends complete. A store that refuses its pages
+ends at once: at a bot-check page (``_policy.is_challenge``), or after
+``SAME_ANSWER_PAGES`` pages in a row answer the same non-2xx status with the same
+body.
 
 ``read_pages`` is the same flow for another platform's adapter: it can read only the
 pages a ``keep`` test accepts and label the items with that platform and a ``source``.
@@ -34,7 +38,20 @@ from shopify_spy import _jsonld as jsonld
 from shopify_spy import _magento as magento
 from shopify_spy import _sitemap as sitemap
 from shopify_spy._fetch import Response
-from shopify_spy._frontier import LINKS_PER_PAGE, Entry, Frontier, extract_links, shape, trim_query
+from shopify_spy._frontier import (
+    LINKS_PER_PAGE,
+    WILDCARD_FIRST,
+    Entry,
+    Frontier,
+    Shape,
+    ShapeStats,
+    extract_links,
+    first_segment,
+    fold_path,
+    shape,
+    trim_query,
+    unlikely,
+)
 from shopify_spy._policy import challenge_kind, challenge_name, is_challenge
 from shopify_spy._session import (
     FALLBACK,
@@ -63,6 +80,12 @@ DEAD_AFTER = 12  # pages of one URL shape without a Product that drop the shape
 READ_AHEAD = 5000  # listed URLs queued ahead of the fetches, to rank across sitemaps
 MAX_LINK_DEPTH = 3  # links from a listed page or the homepage; pagination doesn't count
 MAX_LINK_PAGES = 1000  # link-found pages without a Product before links stop being followed
+# Distinct product names one identifier (a SKU, say) may carry before it's taken for a
+# theme's filler value and no longer dedupes; room for a product in nine languages
+IDENTITY_NAMES = 10
+_PLACEHOLDERS = frozenset(
+    {"", "null", "none", "n/a", "na", "undefined", "-", "does not apply", "not applicable"}
+)
 # WordPress taxonomy sitemaps (Yoast's and Rank Math's product_cat-sitemap.xml, core's
 # wp-sitemap-taxonomies-product_cat-1.xml) list category, tag and brand pages
 _TAXONOMY_FRAGMENTS = (
@@ -74,6 +97,31 @@ _TAXONOMY_FRAGMENTS = (
     "product-brand",
     "taxonom",
 )
+
+
+def _identity_key(node: dict[str, Any]) -> str | None:
+    """Which product a node is, across the locale, variant and parent pages that
+    repeat it: a group's ``productGroupID``, else its ``sku``, GTIN or ``mpn``.
+    None without one, or with only a placeholder (blank, ``n/a``, zeros, the
+    brand's name)."""
+    brands = jsonld.brand_names(node)
+
+    def value(key: str) -> str | None:
+        found = (jsonld.text(node.get(key)) or "").strip()
+        folded = found.casefold()
+        if folded in _PLACEHOLDERS or not found.strip("0") or folded in brands:
+            return None
+        return found
+
+    if jsonld.is_group(node) and (found := value("productGroupID")):
+        return f"group:{found}"
+    if found := value("sku"):
+        return f"sku:{found}"
+    if found := next(filter(None, map(value, jsonld.GTINS)), None):
+        return f"gtin:{found}"
+    if found := value("mpn"):
+        return f"mpn:{found}"
+    return None
 
 
 class GenericError(Exception):
@@ -99,6 +147,7 @@ async def read_pages(
     urls: list[str] | None = None,
     reason_prefix: str | None = None,
     hint: bool = True,
+    homepage_read: bool = False,
 ) -> bool:
     """``run`` for any platform: items get ``platform`` and, when given, ``source``.
 
@@ -116,7 +165,8 @@ async def read_pages(
     returns ``listing.complete`` as an empty store. ``reason_prefix`` starts the
     reason the store has no item, both the raised one and ``ctx.no_item_reason``.
     Without ``hint``, a store without an item isn't probed for another platform
-    (the caller knows the platform).
+    (the caller knows the platform). ``homepage_read`` says the caller already read
+    the homepage, so a stalled run doesn't request it again for its links.
     """
     if keep is not None and product_shape is None:
         raise ValueError("read_pages needs product_shape with keep")
@@ -134,6 +184,7 @@ async def read_pages(
         products_only=keep is not None,
         reason_prefix=reason_prefix,
         hint=hint,
+        homepage_read=homepage_read,
     )
     await pages.run()
     if pages.emitted:
@@ -231,6 +282,12 @@ class _Listing:
     lists those that weren't readable; ``filtered`` counts the page locs that
     ``keep`` turned down. ``on_entry(sitemap_url, entry)`` sees each page entry
     of the sitemaps read for pages.
+
+    A sitemap on another host that the store's robots.txt or sitemap index refers
+    to is read only when nothing on the store's site serves: no robots.txt
+    sitemap or well-known path parses, or no chosen index child is on the site.
+    Only its on-site pages are yielded, and its host never joins the site.
+    ``skipped`` lists the ones left unread because an on-site one served.
     """
 
     def __init__(
@@ -256,6 +313,7 @@ class _Listing:
         self.complete = False
         self._dropped = 0
         self.unread: list[str] = []  # chosen sitemaps that couldn't be read
+        self.skipped: list[str] = []  # sitemaps on another host left unread
 
     def no_page_reason(self, product_shape: str | None) -> str | None:
         """Why the sitemaps that answered gave no page to read, once drained: some
@@ -298,17 +356,29 @@ class _Listing:
         read = {doc.url: doc for doc in found if doc.root == "urlset"}
         # Products are chosen before the off-site and unread ones are counted, so a
         # sitemap that wouldn't have been read doesn't make the listing incomplete
-        for source in self.choose(self._sources(found) + missing):
+        chosen = self.choose(self._sources(found) + missing)
+        # Every source was referred to by the store's host (its robots.txt or an
+        # index read from it), so one on another host is read when none is local
+        local = any(self.contains(c) for c in chosen if c not in missing)
+        for source in chosen:
             if source in missing:
                 self.unread.append(source)
-            elif self._on_site(source):
-                async for loc in self._source_locs(source, read):
-                    if self._wanted(loc):
-                        self.source_of.setdefault(loc, source)
-                        yield loc
+            elif local and not self.contains(source):
+                self._dropped += 1  # left out, as an off-site page is
+                self._skip(source)
+            else:
+                async for loc in self._wanted_locs(source, read):
+                    yield loc
         if self._dropped:
             logger.info("Sitemaps listed %d off-site links", self._dropped)
         self.complete = bool(found) and not self.unread and not self._dropped
+
+    async def _wanted_locs(self, source: str, read: dict[str, _Sitemap]) -> AsyncIterator[str]:
+        """The page locs of ``source`` that ``_wanted`` accepts, recording the source."""
+        async for loc in self._source_locs(source, read):
+            if self._wanted(loc):
+                self.source_of.setdefault(loc, source)
+                yield loc
 
     def _sources(self, found: list[_Sitemap]) -> list[str]:
         """The sitemaps to choose product sitemaps from: the top-level urlsets and
@@ -328,50 +398,75 @@ class _Listing:
                     self.on_entry(source, entry)
                 yield entry.loc
             return
+        # A sitemap on another host doesn't make its hosts the store's
+        on_site = self.contains(source)
         walk = sitemap.iter_locs(self.ctx.session, source, on_entry=self.on_entry)
         async for loc in walk:
-            self.sites |= {_site(host) for host in walk.hosts}
+            if on_site:
+                self.sites |= {_site(host) for host in walk.hosts}
             yield loc
         if not walk.root_ok:
             self.unread.append(source)
 
     async def _top_level(self) -> tuple[list[_Sitemap], list[str]]:
         """The robots.txt-listed sitemaps that parse, else the first well-known one,
-        and the robots.txt-listed ones that didn't."""
-        listed = await self._robots_sitemaps()
+        else the robots.txt-listed ones on another host that parse; and the
+        robots.txt-listed ones read that didn't."""
+        on_site, cross_host = await self._robots_sitemaps()
+        found, unread = await self._read_all(on_site)
+        if found and unread:
+            logger.info("Some robots.txt sitemaps were unreadable for %s", self.ctx.url)
+        if not found:
+            for path in self.paths:
+                if (doc := await self._read(f"{self.ctx.url}{path}")) is not None:
+                    found = [doc]
+                    break
+        if found:
+            self._skip(*cross_host)
+            return found, unread
+        found, more = await self._read_all(cross_host)
+        return found, unread + more
+
+    async def _read_all(self, urls: list[str]) -> tuple[list[_Sitemap], list[str]]:
+        """The sitemaps among ``urls`` that parse, and those that didn't."""
         found: list[_Sitemap] = []
         unread: list[str] = []
-        for url in listed:
+        for url in urls:
             if (doc := await self._read(url)) is None:
                 unread.append(url)
             else:
                 found.append(doc)
-        if found:
-            if unread:
-                logger.info("Some robots.txt sitemaps were unreadable for %s", self.ctx.url)
-            return found, unread
-        for path in self.paths:
-            if (doc := await self._read(f"{self.ctx.url}{path}")) is not None:
-                return [doc], unread
-        return [], unread
+        return found, unread
 
-    async def _robots_sitemaps(self) -> list[str]:
-        """The on-site ``Sitemap:`` URLs in robots.txt, in order, without repeats."""
+    def _skip(self, *urls: str) -> None:
+        for url in urls:
+            self.skipped.append(url)
+            logger.info(
+                "Not reading sitemap %s on another host: %s serves the store's own",
+                url,
+                self.ctx.url,
+            )
+
+    async def _robots_sitemaps(self) -> tuple[list[str], list[str]]:
+        """The ``Sitemap:`` URLs in robots.txt, in order, without repeats: those on
+        the store's site, and those on another host."""
         session = self.ctx.session
         robots_url = f"{self.ctx.url}/robots.txt"
         rules = await session.registry.robots(self.ctx.url, session)
-        listed = []
+        on_site: list[str] = []
+        cross_host: list[str] = []
         for value in rules.sitemaps:
             try:
                 url = urllib.parse.urljoin(robots_url, value)
             except ValueError:
                 continue
-            if url not in listed and self._on_site(url):
-                listed.append(url)
-        self._dropped = 0  # an off-site Sitemap: line isn't a page left out
-        return listed
+            group = on_site if self.contains(url) else cross_host
+            if url not in group:
+                group.append(url)
+        return on_site, cross_host
 
     async def _read(self, url: str) -> _Sitemap | None:
+        on_site = self.contains(url)
         self.tried.append(url)
         try:
             response = await self.ctx.session.get(url)
@@ -385,7 +480,9 @@ class _Listing:
         if root is None:
             logger.info("Not a sitemap: %s", response.url)
             return None
-        self.sites.add(_site(hostname(response.url)))
+        # A redirect from an on-site sitemap extends the site; one on another host doesn't
+        if on_site:
+            self.sites.add(_site(hostname(response.url)))
         self.roots.append(response.url)
         return _Sitemap(response.url, root, entries)
 
@@ -490,10 +587,13 @@ class _Pages:
 
     A page without a Product gives its same-site links, up to ``MAX_LINK_DEPTH``
     links from a listed page or the homepage, which is queued too once the listing
-    gives nothing (``_seed_due``). Link-found pages report in ``found_counts``,
-    apart from the listed pages' ``counts``, and never make the store incomplete:
-    the sitemap decides that, and a store read only through the homepage's links
-    is never complete (``link_walk``).
+    gives nothing (``_maybe_seed``). A product page holds its links back instead:
+    only when a drought would end the store with likely products still listed are
+    they queued, those of a shape that gave a product, with the homepage
+    (``_late_seed``), once. Link-found pages report in ``found_counts``, apart from
+    the listed pages' ``counts``, and never make the store incomplete: the sitemap
+    decides that, and a store read only through the homepage's links is never
+    complete (``link_walk``).
 
     Given ``urls``, it reads those instead of the listing's locs (a caller that
     already drained the listing); the listing then only names the sitemaps in
@@ -519,8 +619,10 @@ class _Pages:
         products_only: bool = False,
         reason_prefix: str | None = None,
         hint: bool = True,
+        homepage_read: bool = False,
     ) -> None:
         self.ctx = ctx
+        self.homepage_read = homepage_read
         self.hint = hint
         self.products_only = products_only
         self.reason_prefix = reason_prefix
@@ -533,6 +635,7 @@ class _Pages:
         self.found_counts = _Counts()  # pages found by links, the homepage included
         self.emitted = False
         self.sitemap_items = False  # an item came from a listed page or its links
+        self.linked_items = 0  # items from pages reached by a link, the sitemap left out
         self.failed = False  # a page that should have been read wasn't
         self.capped = False  # stopped at PROBE_PAGES rather than the listing's end
         self.drought = False  # stopped after DRY_PAGES pages without a new item
@@ -556,12 +659,26 @@ class _Pages:
         self.found_pages = 0  # link-found pages fetched without a Product
         self.linked_ok = 0  # of those, the 2xx ones other than the homepage
         self.closed: list[str] = []  # patterns of the dropped shapes
+        # Per real first segment of a wildcard shape (/{slug}/{num}), its pages
+        self._wild_firsts: dict[tuple[Shape, str], ShapeStats] = {}
+        # Per wildcard shape, its segments that gave a page without a Product
+        self._wild_dead: Counter[Shape] = Counter()
+        # Listed pages lost to a whole wildcard shape's drop, which pools many first
+        # segments and so may still hold products
+        self._wild_dropped = 0
         self.listing_done = False
         self.home_seeded = False
+        self.late_seeded = False  # the homepage and held links were queued at a drought
+        # Product pages' links held back for the late seed: URL to depth, from_sitemap
+        self._held: dict[str, tuple[int, bool]] = {}
         self.robots_before_walk: int | None = None  # the store's robots.txt skips then
         self._home: Entry | None = None  # the seeded homepage, once queued
         self._drought_note = ""
-        self._keys: set[str] = set()  # new-item keys emitted
+        self._keys: set[str] = set()  # new-item keys emitted: URL keys and identifiers
+        # Distinct names seen per identifier, and the identifiers retired for naming
+        # IDENTITY_NAMES products (a theme's filler SKU), which key by URL instead
+        self._ident_names: dict[str, set[str]] = {}
+        self._retired: set[str] = set()
         self._refused: set[str] = set()  # listed URLs of a dropped shape, read after it
         self._limiter = asyncio.Semaphore(FETCH_CONCURRENCY)
         self._fetches: set[asyncio.Task[None]] = set()
@@ -638,7 +755,7 @@ class _Pages:
             if key not in self._refused:
                 # Its shape was dropped before the listing reached it: still unread
                 self._refused.add(key)
-                self.frontier.dropped_listed += 1
+                self._count_dropped_listed(url)
         elif not existing.listed:
             self._promote(existing)
 
@@ -647,7 +764,7 @@ class _Pages:
         sitemap's rules apply to it whichever path got there first."""
         self.frontier.promote(entry)
         if entry.dropped:
-            self.frontier.dropped_listed += 1
+            self._count_dropped_listed(entry.url)
         elif entry.outcome is not None:
             outcome, checked = entry.outcome
             if outcome == "item":
@@ -659,6 +776,65 @@ class _Pages:
                 self.failed = self.failed or _fails(outcome)
         # Otherwise it's queued or in flight, and is counted as listed when it's back
 
+    def _count_dropped_listed(self, url: str) -> None:
+        """Count a listed page its dropped shape left unread, apart when the shape
+        is a whole wildcard one (not one of its first segments)."""
+        self.frontier.dropped_listed += 1
+        s = shape(url)
+        stats = self.frontier.stats.get(s)
+        if (
+            s.first == WILDCARD_FIRST
+            and stats is not None
+            and stats.closed
+            and not self.frontier.first_closed(url, s)
+        ):
+            self._wild_dropped += 1
+
+    def _likely_pending(self, *, settled: bool = False) -> int:
+        """The listed pages left that may be products: those queued in a shape that
+        isn't an unlikely one, and those a whole wildcard shape's drop left unread.
+        ``settled`` also leaves out the shapes the run read without finding a
+        Product (``_settled_unlikely``)."""
+        is_unlikely = self._settled_unlikely if settled else unlikely
+        queued = sum(
+            n
+            for s, n in self.frontier.listed_by_shape().items()
+            if not is_unlikely(s) and not self.frontier.stats[s].closed
+        )
+        return queued + self._wild_dropped
+
+    def _settled_unlikely(self, s: Shape) -> bool:
+        """Whether a shape's unread listed pages are unlikely products once the store
+        stopped giving new ones: its first segment names other pages (a blog), or
+        the run read some of its pages and none had a Product (recipes, guides)."""
+        stats = self.frontier.stats[s]
+        return unlikely(s) or (stats.fetched > 0 and not stats.products)
+
+    def _complete_at_drought(self) -> bool:
+        """Whether a drought leaves the store complete: the listing was read to its
+        end, no page reached by a link gave a product it doesn't list, and every
+        listed page left is an unlikely product."""
+        return (
+            self.listing_done and not self.linked_items and not self._likely_pending(settled=True)
+        )
+
+    def _unlikely_note(self) -> str:
+        """The listed pages left unread as unlikely products, and up to 3 of their
+        patterns, for a drought that leaves the store complete."""
+        queued = Counter(
+            {s: n for s, n in self.frontier.listed_by_shape().items() if self._settled_unlikely(s)}
+        )
+        n = sum(queued.values()) + self.frontier.dropped_listed - self._wild_dropped
+        patterns = [s.pattern() for s, _ in queued.most_common()]
+        # A whole wildcard shape's drop left no listed page here, or the store
+        # wouldn't be complete
+        patterns += [
+            p for p in self.closed if p not in patterns and not p.startswith(f"/{WILDCARD_FIRST}/")
+        ]
+        shown = ", ".join(patterns[:3])
+        more = f" and {len(patterns) - 3} more" if len(patterns) > 3 else ""
+        return f"{n} listed pages left unread as unlikely products: {shown}{more}"
+
     def _maybe_seed(self) -> bool:
         """Queue the homepage, for its links, once the listing gives nothing: it had
         no sitemap, ``HINT_AFTER`` pages came back without an item, or it drained.
@@ -669,14 +845,88 @@ class _Pages:
         no_sitemap = self.listing_done and not self.listing.roots
         if not (no_sitemap or drained or self.dry_fetched >= HINT_AFTER):
             return False
+        return self._seed_home()
+
+    def _seed_home(self) -> bool:
+        """Queue the homepage for its links; True if it was queued."""
         self.home_seeded = True
         self.robots_before_walk = self.ctx.session.stats.robots_disallowed
         home = Entry(f"{self.ctx.url}/")
         if not self.frontier.push(home):
             return False  # listed, so read as a listed page
         self._home = home
-        self.ctx.no_item_reason = self._no_item_reason()
+        if not self.emitted:
+            self.ctx.no_item_reason = self._no_item_reason()
         return True
+
+    def _home_unread(self) -> bool:
+        """Whether the homepage would give links: the caller didn't read it, and
+        detection's copy waits or the session hasn't requested it (a listed page
+        that redirected there has)."""
+        home = f"{self.ctx.url}/"
+        if self.homepage_read:
+            return False
+        return self.ctx.has_prefetched(home) or not self.ctx.session.already_requested(home)
+
+    def _late_seed(self) -> bool:
+        """Once a drought would end the store partial, with listed pages that may be
+        products left: queue the homepage, if it wasn't, and the product pages'
+        held links of a shape that gave a product. True if either added a page,
+        which gives the store one more ``DRY_PAGES`` window; only once per store."""
+        if not self.following or self.late_seeded or not self._likely_pending():
+            return False
+        self.late_seeded = True
+        home = not self.home_seeded and self._home_unread() and self._seed_home()
+        released = self._release_held()
+        if not (home or released):
+            return False
+        logger.info(
+            "No new product on %d pages from %s; reading %s",
+            self.since_new,
+            self.ctx.url,
+            " and ".join(
+                (["the homepage"] if home else [])
+                + ([f"{released} links from product pages"] if released else [])
+            ),
+        )
+        self.since_new = 0
+        return True
+
+    def _hold_links(self, entry: Entry, response: Response) -> None:
+        """Hold back a product page's same-site links of a shape that isn't
+        root-level, for ``_late_seed``: they cost no request until then, so a store
+        read to its end without a drought never fetches them. Bounded like
+        ``_follow``, by ``LINKS_PER_PAGE``, ``MAX_LINK_DEPTH`` and nofollow, and
+        ``MAX_LINK_PAGES`` held in all."""
+        if (
+            self.products_only
+            or not self.following
+            or self.late_seeded
+            or entry.depth >= MAX_LINK_DEPTH
+            or len(self._held) >= MAX_LINK_PAGES
+            or not _is_html(response)
+        ):
+            return
+        added = 0
+        for url, paged in extract_links(response.text, response.url, response.headers):
+            if added >= LINKS_PER_PAGE or len(self._held) >= MAX_LINK_PAGES:
+                break
+            if paged or url in self._held or not self.listing.contains(url):
+                continue
+            if not shape(url).first or self.frontier.known(url):
+                continue
+            self._held[url] = (entry.depth + 1, entry.from_sitemap)
+            added += 1
+
+    def _release_held(self) -> int:
+        """Queue the held links whose shape has given a product; how many were new."""
+        added = 0
+        for url, (depth, from_sitemap) in self._held.items():
+            stats = self.frontier.stats.get(shape(url))
+            if stats is not None and stats.products > 0:
+                added += self.frontier.push(Entry(url, depth=depth, from_sitemap=from_sitemap))
+        self._held.clear()
+        return added
 
     def _listed_pending(self) -> bool:
         """Whether listed URLs are still to be read: the listing wasn't read to its
@@ -723,24 +973,28 @@ class _Pages:
             return False
         if self._dry():
             if self._listed_pending():
-                self._stop_dry()
-                return False
-            logger.info(
-                "Stopped following links after %d pages without a new product", self.since_new
-            )
-            self.links_dry = True
-            self._stop_following()
+                if not self._late_seed():
+                    self._stop_dry()
+                    return False
+            else:
+                logger.info(
+                    "Stopped following links after %d pages without a new product", self.since_new
+                )
+                self.links_dry = True
+                self._stop_following()
         await self._limiter.acquire()
         return True
 
     def _stop_dry(self) -> None:
         logger.info("No new product on %d pages from %s; stopping", self.since_new, self.ctx.url)
         self.drought = True
-        # Listed pages that should have been read weren't
-        self.failed = True
-        self._drought_note = (
-            f"stopped after {DRY_PAGES} pages without a new product; {self._unread()}"
-        )
+        if self._complete_at_drought():
+            unread = self._unlikely_note()
+        else:
+            # Listed pages that should have been read weren't
+            self.failed = True
+            unread = self._unread()
+        self._drought_note = f"stopped after {DRY_PAGES} pages without a new product; {unread}"
         self._update_note()
 
     def _stop_refused(self, refusal: str) -> None:
@@ -809,7 +1063,8 @@ class _Pages:
         if self.ctx.session.already_requested(url):
             # A listed page redirected here, and its links were read then
             self._home = None
-            self.ctx.no_item_reason = self._no_item_reason()
+            if not self.emitted:
+                self.ctx.no_item_reason = self._no_item_reason()
             return None
         return await self._get(entry, FALLBACK)
 
@@ -992,14 +1247,40 @@ class _Pages:
         # holds a store's products, categories and info pages alike, so it's never
         # dropped; its score still ranks it
         root = not page_shape.first
-        if root or stats.closed or stats.products or stats.fetched < DEAD_AFTER:
+        if root or stats.closed:
             return
-        dropped = self.frontier.close(page_shape)
+        if page_shape.first == WILDCARD_FIRST:
+            self._record_wild(url, page_shape, stats, product)
+        elif not stats.products and stats.fetched >= DEAD_AFTER:
+            self._drop_shape(page_shape, stats.fetched, self.frontier.close(page_shape))
+
+    def _record_wild(self, url: str, page_shape: Shape, stats: ShapeStats, product: bool) -> None:
+        """Count a wildcard page under its real first segment, and drop that segment
+        once ``DEAD_AFTER`` of its pages gave no Product. The whole shape is dropped
+        only when ``DEAD_AFTER`` distinct segments gave a page without one, so one
+        section of many pages (/size-guide/1 … /size-guide/20) counts once."""
+        first = first_segment(url)
+        own = self._wild_firsts.setdefault((page_shape, first), ShapeStats(0.0))
+        own.fetched += 1
+        own.products += product
+        if not product and own.fetched - own.products == 1:
+            self._wild_dead[page_shape] += 1
+        if not own.closed and not own.products and own.fetched >= DEAD_AFTER:
+            own.closed = True
+            dropped = self.frontier.close_first(page_shape, first)
+            self._drop_shape(page_shape._replace(first=first), own.fetched, dropped)
+        if not stats.products and self._wild_dead[page_shape] >= DEAD_AFTER:
+            before = self.frontier.dropped_listed
+            dropped = self.frontier.close(page_shape)
+            self._wild_dropped += self.frontier.dropped_listed - before
+            self._drop_shape(page_shape, stats.fetched, dropped)
+
+    def _drop_shape(self, page_shape: Shape, fetched: int, dropped: int) -> None:
         pattern = page_shape.pattern()
         logger.info(
             "Dropping URL shape %s after %d pages without a Product (%d queued URLs)",
             pattern,
-            stats.fetched,
+            fetched,
             dropped,
         )
         self.closed.append(pattern)
@@ -1009,32 +1290,70 @@ class _Pages:
 
     async def _emit_page(self, entry: Entry, node: dict[str, Any], response: Response) -> None:
         self._record(entry.url, product=True)
+        self._hold_links(entry, response)
         entry.outcome = ("item", False)
-        key = self._item_key(node, response)
-        new = key not in self._keys
-        if new:
-            self._keys.add(key)
-            self.since_new = 0
-        elif self.emitted:
-            self.since_new += 1
-        # A listed page emits even a repeat, as sitemap stores always have; a page
-        # reached by a link only a new product
-        if not (entry.listed or new):
+        if not self._new_product(entry, node, response):
             return
         if entry.listed:
             self.listed_items += 1
             if self.products_only and self.counts.gaps:
                 self._update_note()
+        else:
+            self.linked_items += 1
         if entry.from_sitemap and not self.sitemap_items:
             self.sitemap_items = True
             self._update_note()
         item = _item(node, response, self.ctx.images, self.platform, self.source)
         await self._emit_item(item)
 
-    def _item_key(self, node: dict[str, Any], response: Response) -> str:
-        """Which product a page gave, to tell a new item from a repeat (a variant's
-        URL, say): the node's ``url`` when it's a page on the store's site, else the
-        page's, with only the query parameters that name a product kept.
+    def _new_product(self, entry: Entry, node: dict[str, Any], response: Response) -> bool:
+        """Whether to emit the page's product, counting it toward the drought.
+
+        A product named by an identifier is emitted once, from whichever page came
+        first. Without one, a listed page emits even a repeat, as sitemap stores
+        always have; a page reached by a link only a new product.
+        """
+        ident = self._identity(node)
+        key = self._url_key(node, response)
+        if (ident or key) not in self._keys:
+            self._keys.add(key)
+            if ident is not None:
+                self._keys.add(ident)
+            self.since_new = 0
+            return True
+        # A listed copy (another locale's, say) is neutral: a sitemap listing every
+        # product under several locales is read as before
+        if self.emitted and not (ident is not None and entry.listed):
+            self.since_new += 1
+        return ident is None and entry.listed
+
+    def _identity(self, node: dict[str, Any]) -> str | None:
+        """The node's identifier (``_identity_key``), unless it's retired: once it
+        has named ``IDENTITY_NAMES`` different products, it's a theme's filler.
+        A node without a name has none: a filler value on nameless nodes would
+        never retire, and would make every product one."""
+        ident = _identity_key(node)
+        found = jsonld.name(node.get("name"))
+        if ident is None or ident in self._retired or found is None:
+            return None
+        names = self._ident_names.setdefault(ident, set())
+        names.add(found.casefold())
+        if len(names) < IDENTITY_NAMES:
+            return ident
+        logger.info(
+            "Identifier %s names %d different products; keying its pages by URL",
+            ident,
+            len(names),
+        )
+        self._retired.add(ident)
+        del self._ident_names[ident]
+        return None
+
+    def _url_key(self, node: dict[str, Any], response: Response) -> str:
+        """Which product a page without an identifier gave, to tell a new item from
+        a repeat (a variant's URL, say): the node's ``url`` when it's a page on the
+        store's site, else the page's, with only the query parameters that name a
+        product kept and the path casefolded (stores link one page in several cases).
 
         The site root or another site's URL on every Product (some themes do that)
         would otherwise make every product look like one.
@@ -1049,9 +1368,9 @@ class _Pages:
                     and parts.path not in ("", "/")
                     and self.listing.contains(resolved)
                 ):
-                    return trim_query(resolved)
+                    return fold_path(trim_query(resolved))
         try:
-            return trim_query(response.url)
+            return fold_path(trim_query(response.url))
         except ValueError:
             return response.url
 
@@ -1078,7 +1397,15 @@ class _Pages:
         elif not self.emitted:
             note = self._dropped_shapes() if self.closed else None
         elif self.link_walk:
-            why = "the sitemap's pages gave none" if self.listing.roots else "no usable sitemap"
+            if self.listing.skipped:
+                why = (
+                    "the sitemaps read gave none; sitemaps on another host not read: "
+                    + ", ".join(self.listing.skipped)
+                )
+            elif self.listing.roots:
+                why = "the sitemap's pages gave none"
+            else:
+                why = "no usable sitemap"
             note = (
                 f"products were found only by following links from the homepage ({why}), "
                 "so the catalog may be incomplete"

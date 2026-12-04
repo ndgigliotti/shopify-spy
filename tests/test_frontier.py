@@ -4,6 +4,7 @@ import pytest
 
 from shopify_spy._frontier import (
     UNLIKELY_SEGMENTS,
+    WILDCARD_FIRST,
     Entry,
     Frontier,
     Shape,
@@ -41,10 +42,32 @@ UUID = "550e8400-e29b-41d4-a716-446655440000"
         ("/blue-shirt-12345/", Shape("", 1, "slug-id", "")),
         ("/dp/B000123", Shape("dp", 2, "slug", "")),
         ("/a/b%20c", Shape("a", 2, "other", "")),
+        ("/category/123", Shape("category", 2, "num", "")),
+        ("/feingebaeck-ruehrer/1081.44", Shape(WILDCARD_FIRST, 2, "num", "")),
+        ("/LURCH-Trinkhalm-Schwarz/00240978", Shape(WILDCARD_FIRST, 2, "num", "")),
+        ("/rc-one-ultra-sr/9002973325242.html", Shape(WILDCARD_FIRST, 2, "num", "html")),
+        ("/de/rc-one-ultra-sr/9002973325242", Shape(WILDCARD_FIRST, 2, "num", "")),
+        ("/shop-all/tops/123", Shape("shop-all", 3, "num", "")),
+        ("/size-guide/v2", Shape("size-guide", 2, "slug", "")),
+        ("/v/1.2.3", Shape("v", 2, "num", "")),
+        ("/clip.mp4", Shape("", 1, "slug", "mp4")),
     ],
 )
 def test_shape(path, expected):
     assert shape(STORE + path) == expected
+
+
+def test_shopware_product_urls_share_one_shape():
+    paths = [
+        "/feingebaeck-ruehrer/1081.44",
+        "/LURCH-Trinkhalm-Schwarz/00240978",
+        "/rc-one-ultra-sr/9002973325242",
+    ]
+    shapes = {shape(STORE + path) for path in paths}
+    assert len(shapes) == 1
+    [wildcard] = shapes
+    assert prior(wildcard) == 0.5
+    assert wildcard.pattern() == "/{slug}/{num}"
 
 
 def test_shape_ignores_query_and_fragment():
@@ -68,6 +91,9 @@ def test_pattern():
         ("/blog/how-to-wash", 0.05),
         ("/account/orders", 0.05),
         ("/blog/top-10-tips-2026", 0.05),
+        ("/career/at1632-2026-000334", 0.05),
+        ("/jobs/12345", 0.05),
+        ("/category/123", 0.2),
         ("/shop/tops/long-sleeve-tops", 0.2),
         ("/products", 0.2),
         ("/", 0.2),
@@ -124,6 +150,17 @@ def test_push_refuses_a_seen_url():
     assert not frontier.push(Entry("http://[::1"))
 
 
+def test_push_refuses_a_link_differing_from_a_seen_url_only_by_case():
+    frontier = Frontier()
+    assert frontier.push(listed("/LURCH-Trinkhalm-Schwarz/00240978"))
+    assert not frontier.push(found("/LURCH-Trinkhalm-schwarz/00240978"))
+    # The sitemap's own URLs are its claim of distinct pages
+    assert frontier.push(listed("/lurch-trinkhalm-schwarz/00240978"))
+    assert frontier.push(found("/products/p1"))
+    assert frontier.drop_found() == 1
+    assert frontier.push(found("/Products/P1"))
+
+
 def test_close_drops_the_queue_and_refuses_the_shape():
     frontier = Frontier()
     for i in range(3):
@@ -139,6 +176,38 @@ def test_close_drops_the_queue_and_refuses_the_shape():
     assert not frontier.push(listed("/sale/z/new"))
     assert frontier.pop().url == f"{STORE}/products/p1"
     assert frontier.pop() is None
+
+
+def test_close_first_drops_one_segment_of_the_wildcard():
+    frontier = Frontier()
+    for i in range(3):
+        frontier.push(listed(f"/size-guide/{i}"))
+        frontier.push(listed(f"/blue-widget-{i}/{100 + i}"))
+    frontier.push(found("/size-guide/9"))
+    wildcard = shape(f"{STORE}/size-guide/0")
+    assert wildcard.first == WILDCARD_FIRST
+    assert frontier.close_first(wildcard, "size-guide") == 4
+    assert frontier.dropped_listed == 3
+    assert (frontier.queued_listed, frontier.queued_found) == (3, 0)
+    assert not frontier.stats[wildcard].closed
+    assert frontier.first_closed(f"{STORE}/size-guide/7")
+    assert not frontier.push(listed("/size-guide/7"))
+    assert frontier.push(listed("/red-widget/5"))
+    assert [frontier.pop().url.removeprefix(STORE) for _ in range(4)] == [
+        "/blue-widget-0/100",
+        "/blue-widget-1/101",
+        "/blue-widget-2/102",
+        "/red-widget/5",
+    ]
+
+
+def test_listed_by_shape_counts_only_queued_listed_entries():
+    frontier = Frontier()
+    frontier.push(listed("/blog/a"))
+    frontier.push(listed("/blog/b"))
+    frontier.push(found("/blog/c"))
+    frontier.push(found("/products/p1"))
+    assert frontier.listed_by_shape() == {shape(f"{STORE}/blog/a"): 2}
 
 
 def test_promote_makes_a_queued_link_listed():
@@ -304,6 +373,7 @@ def test_rel_next_and_prev_are_pagination():
     [
         "/img/a.JPG", "/s.css", "/app.js", "/feed.xml", "/f/font.woff2", "/d/x.pdf",
         "/a/b/c/d/e/f/g/h/i", "/x/" + "a" * 520, "/c/a/c/b/c", "ftp://shop.example/x",
+        "/media/clip.mp4",
     ],
 )  # fmt: skip
 def test_unfollowable_links_are_dropped(href):

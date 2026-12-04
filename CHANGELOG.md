@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.8.1
+
+### Fixed
+
+- A generic store emits each product once: a page whose Product carries a
+  `productGroupID` (on a `ProductGroup`), SKU, GTIN or MPN already emitted for the
+  store gives no item and doesn't count toward `--limit`, so locale copies
+  (`/shop/x.html` and `/us/shop/x.html`), per-colour pages that each carry the
+  whole group, and parent pages that repeat a variant's SKU no longer give an item
+  each. Placeholder values (blank, `n/a`, zeros, the brand's name) don't identify a
+  product, one that ten differently named products carry is taken for a
+  theme's filler value and no longer used, and a Product without a name isn't
+  known by its identifier. Pages without one keep the URL key,
+  now compared with the path's case ignored, and a link differing from a page
+  already queued only by case isn't requested
+  ([Generic items](docs/output.md#generic-items), [#166](https://github.com/ndgigliotti/shopify-spy/issues/166)).
+
+- A review widget's shop-wide rating block, written as a `Product` with no offers
+  and no SKU named like its brand, is no longer read as a product; among several
+  Products none of which names the page, the one with offers or a SKU is chosen
+  ([#165](https://github.com/ndgigliotti/shopify-spy/issues/165)).
+
+- A generic store that would stop after 100 pages without a new product, with
+  listed pages that may be products left, first reads its homepage's links (once,
+  reusing detection's copy) and the links its product pages gave of a URL shape
+  that gave a product, which are held until then and cost no request on a store
+  read to its end ([Generic](docs/platforms.md#generic), [#167](https://github.com/ndgigliotti/shopify-spy/issues/167)).
+
+- Shopware's `/{product-name}/{number}` URLs (`/LURCH-Trinkhalm-Schwarz/00240978`,
+  `/feingebaeck-ruehrer/1081.44`) share one URL shape, read as likely products, so
+  a sitemap that lists its categories first reaches its products early. A first
+  segment in it that gives 12 pages without a Product is dropped alone, and the
+  whole shape only after 12 different ones did; `career` and `jobs` pages are read
+  as unlikely products ([#187](https://github.com/ndgigliotti/shopify-spy/issues/187)).
+
+- A sitemap on another host that a generic store's robots.txt or sitemap index
+  names is read when no sitemap on the store's own site serves, and only its pages
+  on the store's site are; one left unread because an on-site one served is logged,
+  and named in a link walk's note ([#188](https://github.com/ndgigliotti/shopify-spy/issues/188)).
+
+- A generic store stopped after 100 pages without a new product with only unlikely
+  products left unread (blog, news or career pages, pages of a dropped URL shape,
+  or of a shape whose pages read had no Product) now ends `ok` and complete when its
+  sitemaps were read to their end and no product came from a page they don't list,
+  with a note naming them ("N listed pages left unread as unlikely products:
+  /blog/{slug}"), rather than `partial` ([#189](https://github.com/ndgigliotti/shopify-spy/issues/189)).
+
 ## 0.8.0
 
 ### Added

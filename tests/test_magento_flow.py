@@ -5,6 +5,7 @@ import urllib.parse
 
 import pytest
 
+from shopify_spy import _generic as generic
 from shopify_spy._fetch import FetchConnectionError
 from tests.flow_support import (
     STORE,
@@ -893,3 +894,49 @@ def test_failed_search_retry_on_wordpress_gives_the_woocommerce_hint():
     assert items == []
     assert result.stores[0].suggested_platform == "woocommerce"
     assert fetcher.count(SITEMAP) == 0
+
+
+# --- The product pages' reader after a stall (#167, #189) ---
+
+
+def stalled_pages(*others):
+    """A sitemap listing one product page that links an unlisted one of its shape,
+    then ``others`` without a Product."""
+    tee, mug = f"{STORE}/shop/tee.html", f"{STORE}/shop/mug.html"
+    _, body, headers = product_page(node("tee"))
+    routes = {
+        magento_url(1): (404, ""),
+        SITEMAP: urlset(tee, *others),
+        tee: (200, body.replace("<body>", '<body><a href="/shop/mug.html">mug</a>'), headers),
+        mug: product_page(node("mug")),
+        f"{STORE}/": (200, "<html><body></body></html>", {"Content-Type": "text/html"}),
+    }
+    blank = (200, "<html><body></body></html>", {"Content-Type": "text/html"})
+    return routes | {loc: blank for loc in others}, mug
+
+
+@pytest.fixture
+def small_drought(monkeypatch):
+    monkeypatch.setattr(generic, "DRY_PAGES", 5)
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+
+
+def test_page_fallback_reads_product_page_links_only_after_a_drought(small_drought):
+    looks = [f"{STORE}/look-{k}" for k in range(40)]
+    routes, mug = stalled_pages(*looks)
+    items, result, fetcher = scrape_mg(routes)
+    log = requested(fetcher)
+    assert sorted(i["name"] for i in items) == ["Mug", "Tee"]
+    assert log.index(mug) > log.index(looks[generic.DRY_PAGES - 1])
+    assert result.stores[0].status == "partial"
+
+
+def test_page_fallback_with_only_unlikely_pages_left_is_complete(small_drought):
+    blogs = [f"{STORE}/blog/post-{k}" for k in range(30)]
+    routes, mug = stalled_pages(*blogs)
+    items, result, fetcher = scrape_mg(routes)
+    [s] = result.stores
+    assert len(items) == 1
+    assert fetcher.count(mug) == 0
+    assert (s.status, s.complete) == ("ok", True)
+    assert "left unread as unlikely products: /blog/{slug}" in s.stop_note

@@ -108,6 +108,78 @@ def test_no_fallback_still_prefers_the_page_match():
     assert parse(html, url, groups=True, fallback=False)["name"] == "b"
 
 
+# A review widget's shop-wide rating block, written as a Product named like its brand
+RATING_BLOCK = {
+    "@type": "Product",
+    "name": "Shop GmbH",
+    "brand": {"@type": "Brand", "name": "Shop GmbH"},
+    "aggregateRating": {"@type": "AggregateRating", "ratingValue": "4.8", "reviewCount": "900"},
+}
+TEE = {
+    "@type": "Product",
+    "name": "Tee",
+    "sku": "TEE-1",
+    "offers": {"@type": "Offer", "price": "10.00", "priceCurrency": "EUR"},
+}
+
+
+@pytest.mark.parametrize("fallback", [True, False])
+def test_a_rating_block_beside_the_product_is_skipped(fallback):
+    assert parse(ld_page(RATING_BLOCK, TEE), fallback=fallback) == TEE
+
+
+@pytest.mark.parametrize("fallback", [True, False])
+def test_a_page_with_only_a_rating_block_has_no_product(fallback):
+    assert parse(ld_page(RATING_BLOCK), fallback=fallback) is None
+
+
+def test_a_rating_block_leaves_the_microdata_product():
+    microdata = (
+        '<div itemscope itemtype="https://schema.org/Product">'
+        '<span itemprop="name">Mug</span><span itemprop="sku">MUG-1</span></div>'
+    )
+    html = ld_page(RATING_BLOCK).replace("<body></body>", f"<body>{microdata}</body>")
+    found = parse(html, fallback=False)
+    assert found["name"] == "Mug"
+
+
+@pytest.mark.parametrize(
+    "brand",
+    [
+        "shop gmbh",
+        [{"@type": "Brand", "name": "Other"}, {"@type": "Brand", "name": "SHOP GMBH"}],
+        {"@id": f"{STORE}/#org"},
+    ],
+    ids=["string", "list", "reference"],
+)
+def test_rating_block_brands(brand):
+    block = {**RATING_BLOCK, "brand": brand}
+    org = {"@type": "Organization", "@id": f"{STORE}/#org", "name": "Shop  GmbH"}
+    assert parse(ld_page(org, block), fallback=False) is None
+
+
+def test_a_product_named_unlike_its_brand_is_kept():
+    product = {**RATING_BLOCK, "name": "Gift box"}
+    assert parse(ld_page(product), fallback=False) == product
+
+
+def test_a_group_named_like_its_brand_is_kept():
+    group = {**RATING_BLOCK, "@type": "ProductGroup"}
+    assert parse(ld_page(group), groups=True, fallback=False) == group
+
+
+def test_no_fallback_keeps_the_only_unmatched_product_on_sale():
+    other = {"@type": "Product", "name": "Widget", "url": f"{STORE}/products/widget"}
+    assert parse(ld_page(other, TEE), fallback=False) == TEE
+    assert parse(ld_page(other, TEE, {**TEE, "name": "Hat"}), fallback=False) is None
+
+
+def test_fallback_prefers_the_first_product_on_sale():
+    other = {"@type": "Product", "name": "Widget", "url": f"{STORE}/products/widget"}
+    assert parse(ld_page(other, TEE)) == TEE
+    assert parse(ld_page(other, {**other, "name": "Hat"}))["name"] == "Widget"
+
+
 def test_no_products():
     html = ld_page({"@type": "Organization"}, "{not json")
     assert parse(html, groups=True, fallback=False) is None

@@ -6,6 +6,7 @@ import logging
 
 import pytest
 
+from shopify_spy import _generic as generic
 from shopify_spy._fetch import FetchConnectionError
 from shopify_spy._prestashop import (
     CATEGORY_SHAPE,
@@ -1370,6 +1371,20 @@ def test_multi_domain_module_sitemaps_read_the_stores_own_language_file():
     assert result.stores[0].complete is True
 
 
+def test_a_sister_domain_module_file_is_not_read_beside_the_stores_own(caplog):
+    sister = "https://www.shop-other.test/1_en_0_sitemap.xml"
+    routes = store({CLOTHES: [listing(entry(1))]})
+    routes[INDEX] = cdata_index(sister, EN_SITEMAP)
+    routes[sister] = cdata_urlset("https://www.shop-other.test/en/3-clothes")
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape_ps(routes)
+    assert len(items) == 1
+    assert fetcher.count(sister) == 0
+    assert f"Not reading sitemap {sister} on another host" in caplog.text
+    # As before: the sister domain's file counts as left out
+    assert result.stores[0].complete is False
+
+
 def test_choose_sitemaps_drops_other_domains_module_files():
     own, other = f"{STORE}/1_en_shop.test_0_sitemap.xml", f"{STORE}/1_en_x.test_0_sitemap.xml"
     assert choose_sitemaps([other, own], "en", {"shop.test"}) == [own]
@@ -1388,3 +1403,47 @@ def test_read_homepage_menu_links_and_version():
     assert legacy.menu == [f"{STORE}/x"]
     assert (legacy.marked, legacy.legacy) == (True, True)
     assert read_homepage("<html></html>", HOME).marked is False
+
+
+# --- The fallback's product pages after a stall (#167, #189) ---
+
+
+@pytest.fixture
+def small_drought(monkeypatch):
+    monkeypatch.setattr(generic, "DRY_PAGES", 5)
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+
+
+def stalled_fallback(*others):
+    """A store whose category has no listing JSON, so it falls back to the listed
+    pages: one product page linking an unlisted one of its shape, then ``others``."""
+    tee, mug = f"{STORE}/en/shop/tee", f"{STORE}/en/shop/mug"
+    routes = store({CLOTHES: [html()]}, extra=[tee, *others])
+    _, body, headers = product_page(node("tee"))
+    routes[tee] = (200, body.replace("<body>", '<body><a href="/en/shop/mug">x</a>'), headers)
+    routes[mug] = product_page(node("mug"))
+    routes |= {loc: html() for loc in others}
+    return routes, mug
+
+
+def test_fallback_reads_product_page_links_only_after_a_drought(small_drought):
+    looks = [f"{STORE}/en/look-{k}" for k in range(40)]
+    routes, mug = stalled_fallback(*looks)
+    items, result, fetcher = scrape_ps(routes)
+    log = requested(fetcher)
+    assert len(items) == 2
+    assert log.index(mug) > log.index(looks[generic.DRY_PAGES - 1])
+    # _read_homepage read it first: the late seed doesn't ask again
+    assert fetcher.count(HOME) == 1
+    assert result.stores[0].status == "partial"
+
+
+def test_fallback_with_only_unlikely_pages_left_is_complete(small_drought):
+    blogs = [f"{STORE}/en/blog/post-{k}" for k in range(30)]
+    routes, mug = stalled_fallback(*blogs)
+    items, result, fetcher = scrape_ps(routes)
+    [s] = result.stores
+    assert len(items) == 1
+    assert fetcher.count(mug) == 0
+    assert (s.status, s.complete) == ("ok", True)
+    assert "left unread as unlikely products: /blog/{slug}" in s.stop_note
