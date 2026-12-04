@@ -400,6 +400,7 @@ class _Counts:
     robots: int = 0  # the robots.txt-disallowed among ``skipped``
     failed: int = 0  # no response after retries
     moved: int = 0  # product pages without a Product that redirected to another path
+    challenged: int = 0  # bot-check pages, whatever their status
     statuses: Counter[int] = field(default_factory=Counter)
 
     def add(self, outcome: str | int, checked: bool, n: int = 1) -> None:
@@ -413,6 +414,8 @@ class _Counts:
             self.failed += n
         elif outcome == "moved":
             self.moved += n
+        elif outcome == "challenge":
+            self.challenged += n
         elif outcome in ("no_product", "missed"):
             self.no_product += n
         elif outcome in ("robots", "skipped"):
@@ -423,6 +426,8 @@ class _Counts:
         """The outcomes as phrases; without ``duplicates``, leaving out the pages that
         redirected to a page already fetched, which lost nothing."""
         outcomes = [f"{n} answered {status}" for status, n in sorted(self.statuses.items())]
+        if self.challenged:
+            outcomes.append(f"{self.challenged} answered with a bot-check page")
         if self.failed:
             outcomes.append(f"{self.failed} failed to respond")
         if self.robots:
@@ -437,7 +442,12 @@ class _Counts:
     def gaps(self) -> int:
         """Listed product pages that gave no item and weren't a duplicate redirect."""
         return (
-            sum(self.statuses.values()) + self.failed + self.robots + self.moved + self.no_product
+            sum(self.statuses.values())
+            + self.failed
+            + self.robots
+            + self.moved
+            + self.challenged
+            + self.no_product
         )
 
 
@@ -454,10 +464,11 @@ def listed_pages_note(counts: _Counts, items: int) -> str | None:
 
 def _fails(outcome: str | int) -> bool:
     """Whether a listed page's outcome makes the store incomplete: no response, an
-    error status other than gone, or a product page without a Product."""
+    error status other than gone, a bot-check page, or a product page without a
+    Product."""
     if isinstance(outcome, int):
         return outcome not in GONE
-    return outcome in ("failed", "missed")
+    return outcome in ("failed", "missed", "challenge")
 
 
 def _is_html(response: Response) -> bool:
@@ -843,7 +854,10 @@ class _Pages:
         outcome: str | int
         challenge = is_challenge(response)
         self._note_answer(response, challenge)
-        if challenge or not response.ok:
+        if challenge:
+            # Not its status, which may be a 2xx or a redirect
+            outcome = "challenge"
+        elif not response.ok:
             # A 404 or 410 is a listed page that no longer exists
             outcome = response.status
         else:

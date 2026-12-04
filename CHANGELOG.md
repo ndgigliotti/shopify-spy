@@ -63,7 +63,8 @@
   stops at the first bot-check page, and after 10 pages in a row answer the same
   error or redirect status with the same body (not a 404 or 410), rather than
   sending page after page until the 100-page limit; its `stop_note` says where it
-  stopped and how many listed pages were left unread
+  stopped and how many listed pages were left unread, and counts the page as one
+  that "answered with a bot-check page" rather than by its status
   ([Challenge pages](docs/troubleshooting.md#challenge-pages),
   [#186](https://github.com/ndgigliotti/shopify-spy/issues/186)).
 

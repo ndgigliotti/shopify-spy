@@ -25,6 +25,7 @@ from shopify_spy._magento import STORE_CONFIG_PATH
 from tests.flow_support import (
     BOT_CHECK,
     FAST,
+    PERIMETERX_PAGE,
     STORE,
     product_page,
     redirect,
@@ -1214,6 +1215,18 @@ def test_a_bot_check_page_before_any_item_fails_with_the_challenge_hint():
     assert s.hint.startswith("the store answered with a PerimeterX bot-check page")
     # A store refusing its pages isn't probed for another platform
     assert not fetcher.count(STORE_CONFIG)
+
+
+def test_a_bot_check_page_under_200_is_counted_as_one_not_as_its_status():
+    page = (200, PERIMETERX_PAGE, {"Content-Type": "text/html"})
+    _, result, _ = scrape_ld(store(1, page=lambda i: page))
+    [s] = result.stores
+    assert (s.status, s.challenge) == ("error", "perimeterx")
+    assert (
+        f"on 0 of 1 product pages checked ({SITEMAP}): 1 answered with a bot-check page;"
+        in (s.errors[0])
+    )
+    assert "answered 200" not in s.errors[0]
 
 
 def test_a_store_behind_a_bot_check_page_everywhere_is_forbidden():
