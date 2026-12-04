@@ -330,18 +330,21 @@ class Frontier:
                 if not entry.listed:
                     entry.queued = False
                     self._count(entry, -1)
-                    key = canonicalize_url(entry.url)
-                    del self.seen[key]
-                    folded = fold_path(key)
-                    self._folded[folded] -= 1
-                    if not self._folded[folded]:
-                        del self._folded[folded]
+                    self._forget(entry.url)
                     dropped += 1
             if kept:
                 self._queues[group] = kept
             else:
                 del self._queues[group]
         return dropped
+
+    def _forget(self, url: str) -> None:
+        key = canonicalize_url(url)
+        del self.seen[key]
+        folded = fold_path(key)
+        self._folded[folded] -= 1
+        if not self._folded[folded]:
+            del self._folded[folded]
 
 
 def fold_path(url: str) -> str:

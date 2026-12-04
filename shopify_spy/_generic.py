@@ -369,13 +369,18 @@ class _Listing:
                 self._dropped += 1  # left out, as an off-site page is
                 self._skip(source)
             else:
-                async for loc in self._source_locs(source, read):
-                    if self._wanted(loc):
-                        self.source_of.setdefault(loc, source)
-                        yield loc
+                async for loc in self._wanted_locs(source, read):
+                    yield loc
         if self._dropped:
             logger.info("Sitemaps listed %d off-site links", self._dropped)
         self.complete = bool(found) and not self.unread and not self._dropped
+
+    async def _wanted_locs(self, source: str, read: dict[str, _Sitemap]) -> AsyncIterator[str]:
+        """The page locs of ``source`` that ``_wanted`` accepts, recording the source."""
+        async for loc in self._source_locs(source, read):
+            if self._wanted(loc):
+                self.source_of.setdefault(loc, source)
+                yield loc
 
     def _sources(self, found: list[_Sitemap]) -> list[str]:
         """The sitemaps to choose product sitemaps from: the top-level urlsets and
@@ -1273,22 +1278,7 @@ class _Pages:
         self._record(entry.url, product=True)
         self._hold_links(entry, response)
         entry.outcome = ("item", False)
-        ident = self._identity(node)
-        key = self._url_key(node, response)
-        new = (ident or key) not in self._keys
-        if new:
-            self._keys.add(key)
-            if ident is not None:
-                self._keys.add(ident)
-            self.since_new = 0
-        elif self.emitted and not (ident is not None and entry.listed):
-            # A listed copy (another locale's, say) is neutral: a sitemap listing
-            # every product under several locales is read as before
-            self.since_new += 1
-        # A product named by an identifier is emitted once, from whichever page came
-        # first. Without one, a listed page emits even a repeat, as sitemap stores
-        # always have; a page reached by a link only a new product
-        if not new and (ident is not None or not entry.listed):
+        if not self._new_product(entry, node, response):
             return
         if entry.listed:
             self.listed_items += 1
@@ -1299,6 +1289,27 @@ class _Pages:
             self._update_note()
         item = _item(node, response, self.ctx.images, self.platform, self.source)
         await self._emit_item(item)
+
+    def _new_product(self, entry: Entry, node: dict[str, Any], response: Response) -> bool:
+        """Whether to emit the page's product, counting it toward the drought.
+
+        A product named by an identifier is emitted once, from whichever page came
+        first. Without one, a listed page emits even a repeat, as sitemap stores
+        always have; a page reached by a link only a new product.
+        """
+        ident = self._identity(node)
+        key = self._url_key(node, response)
+        if (ident or key) not in self._keys:
+            self._keys.add(key)
+            if ident is not None:
+                self._keys.add(ident)
+            self.since_new = 0
+            return True
+        # A listed copy (another locale's, say) is neutral: a sitemap listing every
+        # product under several locales is read as before
+        if self.emitted and not (ident is not None and entry.listed):
+            self.since_new += 1
+        return ident is None and entry.listed
 
     def _identity(self, node: dict[str, Any]) -> str | None:
         """The node's identifier (``_identity_key``), unless it's retired: once it
