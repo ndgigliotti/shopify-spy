@@ -6,10 +6,9 @@ import pytest
 from shopify_spy._policy import HostSlot
 from tests.flow_support import (
     STORE,
-    bulk_url,
+    catalog,
     magento_url,
     product_page,
-    products,
     scrape,
     urlset,
 )
@@ -88,7 +87,7 @@ def test_magento_query_rule_and_pacing_ignored(delays):
 
 
 def test_shopify_without_robots_pacing(delays):
-    routes = {ROBOTS: (200, "User-agent: *\nCrawl-delay: 0.05\n"), bulk_url(1): products(2)}
+    routes = {ROBOTS: (200, "User-agent: *\nCrawl-delay: 0.05\n"), **catalog(2)}
     items, _, _ = scrape(routes, platform="shopify", respect_robots_txt=False)
     assert len(items) == 2
     assert delays == []

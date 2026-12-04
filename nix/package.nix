@@ -1,7 +1,8 @@
 # Kept line for line with nixpkgs' pkgs/development/python-modules/shopify-spy/default.nix,
 # so dependency changes port as a copy. Deliberate differences: src and version come
-# from the flake, e2e tests run, the changelog link has no fetcher tag, and there's no
-# maintainers (our pinned nixpkgs may predate lib.maintainers.ndgigliotti).
+# from the flake, e2e tests run (in parallel, through pytest-xdist), the changelog link has
+# no fetcher tag, and there's no maintainers (our pinned nixpkgs may predate
+# lib.maintainers.ndgigliotti).
 {
   lib,
   buildPythonPackage,
@@ -29,6 +30,7 @@
   openpyxl,
   pytest-asyncio,
   pytestCheckHook,
+  pytest-xdist,
   trustme,
   writableTmpDirAsHomeHook,
 }:
@@ -60,6 +62,7 @@ buildPythonPackage (finalAttrs: {
     openpyxl
     pytest-asyncio
     pytestCheckHook
+    pytest-xdist
     trustme
     writableTmpDirAsHomeHook
   ]

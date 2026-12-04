@@ -15,6 +15,7 @@ from tests.flow_support import (
     FAST,
     STORE,
     bulk_url,
+    catalog,
     product,
     products,
     scrape,
@@ -98,7 +99,7 @@ def test_first_item_at_the_bail_deadline_is_never_lost():
 
 
 def test_stores_stopped_before_starting_are_not_failures():
-    routes = {bulk_url(1, s): products(3) for s in ("https://a.test", "https://b.test")}
+    routes = catalog(3, "https://a.test") | catalog(3, "https://b.test")
     run = spy.scrape(
         ["https://a.test", "https://b.test", "https://c.test"],
         fetcher_factory=lambda: FakeFetcher(routes),
@@ -140,7 +141,7 @@ def test_scrapy_era_jpeg_is_not_reused_for_a_png_url(tmp_path):
     old = full / f"{hashlib.sha1(png_url.encode()).hexdigest()}.jpg"  # Scrapy's re-encode
     old.write_bytes(b"\xff\xd8\xff\xe0lossy jpeg")
     routes = {
-        bulk_url(1): {"products": [product(1, images=[{"src": png_url}])]},
+        **catalog({"products": [product(1, images=[{"src": png_url}])]}),
         png_url: (200, b"\x89PNG\r\n\x1a\noriginal", {"Content-Type": "image/png"}),
     }
     items, _, _ = scrape(routes, images=True, images_dir=tmp_path)
@@ -154,7 +155,7 @@ def test_matching_cached_image_is_reused(tmp_path):
     full = tmp_path / "full"
     full.mkdir()
     (full / f"{hashlib.sha1(url.encode()).hexdigest()}.png").write_bytes(b"\x89PNG\r\n\x1a\ncached")
-    routes = {bulk_url(1): {"products": [product(1, images=[{"src": url}])]}}
+    routes = catalog({"products": [product(1, images=[{"src": url}])]})
     items, _, fetcher = scrape(routes, images=True, images_dir=tmp_path)
     assert items[0]["scraped_images"][0]["status"] == "uptodate"
     assert fetcher.count(url) == 0
@@ -165,7 +166,7 @@ def test_unexpected_image_errors_are_counted(tmp_path, monkeypatch):
         raise ValueError("boom")
 
     monkeypatch.setattr(ImageDownloader, "_download", broken)
-    items, result, _ = scrape({bulk_url(1): products(1)}, images=True, images_dir=tmp_path)
+    items, result, _ = scrape(catalog(1), images=True, images_dir=tmp_path)
     assert items[0]["scraped_images"] == []
     assert result.stores[0].images_failed == 1
 
@@ -224,7 +225,7 @@ async def test_async_failure_warning_points_at_the_callers_line():
 
 def test_retry_waits_survive_zero_throttle_max_delay():
     # The retry cap no longer follows throttle_max_delay
-    fetcher = FakeFetcher({bulk_url(1): Seq([(500, ""), products(1)])})
+    fetcher = FakeFetcher(catalog(Seq([(500, ""), products(1)])))
     start = time.monotonic()
     items, _, _ = scrape(fetcher, throttle_max_delay=0, _backoff=True)
     assert len(items) == 1

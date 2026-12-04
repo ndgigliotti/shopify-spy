@@ -15,6 +15,7 @@ import selectors
 import socket
 import socketserver
 import ssl
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -557,16 +558,19 @@ async def test_decoded_body_over_max_size(server, monkeypatch, path):
 # --- Errors and TLS ------------------------------------------------------------------------
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 async def test_connection_refused():
-    with pytest.raises(FetchConnectionError) as info:
+    # Held bound but never listened on, so the connect is refused and no other xdist
+    # worker can take the port meanwhile
+    with socket.socket() as sock, pytest.raises(FetchConnectionError) as info:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        if sys.platform == "darwin":
+            # macOS lets a connect to a bound, unlistened port hang until the timeout
+            # instead of refusing it; its sequential ephemeral ports make another
+            # worker's server unlikely to take the released one
+            sock.close()
         # Windows retries a refused connect for about 2s before reporting it
-        await fetch(f"http://127.0.0.1:{_free_port()}/", timeout=4)
+        await fetch(f"http://127.0.0.1:{port}/", timeout=4)
     assert not isinstance(info.value, (FetchTLSError, FetchProxyUnreachable))
 
 

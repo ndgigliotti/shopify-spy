@@ -80,8 +80,9 @@ async def hang(request):
 
 
 def shop(host: str, n: int) -> dict:
-    """A Shopify store whose bulk endpoint returns n products on one page."""
-    return {products_url(host): bulk(n)}
+    """A Shopify store whose bulk endpoint returns n products on one page, then an
+    empty page 2."""
+    return {products_url(host): bulk(n), products_url(host, 2): bulk(0)}
 
 
 def forbidden(host: str) -> dict:
@@ -1191,6 +1192,7 @@ def headless(host: str, handle: str, n: int) -> dict:
         products_url(host): (404, ""),
         f"https://{host}/": (200, f'<a href="https://{handle}.myshopify.com/cart">cart</a>'),
         products_url(f"{handle}.myshopify.com"): bulk(n),
+        products_url(f"{handle}.myshopify.com", 2): bulk(0),
     }
 
 
@@ -2207,7 +2209,7 @@ def test_zero_item_summary_names_log_file(cli):
 def test_csv_uses_fixed_columns(cli):
     """D2: CSV has fixed columns, so collection rows keep theirs."""
     routes = {
-        products_url("store.com"): bulk(1),
+        **shop("store.com", 1),
         "https://store.com/collections.json?limit=250&page=1": {
             "collections": [{"id": 9, "handle": "all", "products_count": 1}]
         },

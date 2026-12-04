@@ -14,7 +14,7 @@ import threading
 import pytest
 
 from tests.flow_support import bc_token
-from tests.test_e2e_diagnosis import _free_port, _run, _run_entries
+from tests.test_e2e_diagnosis import _run, _run_entries
 
 pytestmark = pytest.mark.e2e
 
@@ -192,7 +192,7 @@ def stores():
     def start(scenario):
         state = {"token": TOKEN, "homepages": 0, "unauthorized": 0, "truncated": 0}
         handler = type(f"B_{scenario}", (_Handler,), {"scenario": scenario, "state": state})
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)

@@ -9,11 +9,12 @@ import shopify_spy as spy
 from shopify_spy import _shopify
 from shopify_spy._fetch import FakeFetcher, FetchConnectionError
 from shopify_spy._runner import QUEUE_SIZE
-from shopify_spy._shopify import COLLECTION_CONCURRENCY, YIELD_WINDOW
+from shopify_spy._shopify import COLLECTION_CONCURRENCY, EMPTY_RUN, MAX_PAGES, YIELD_WINDOW
 from tests.flow_support import (
     FAST,
     STORE,
     bulk_url,
+    catalog,
     collection_url,
     product,
     products,
@@ -31,35 +32,222 @@ SITEMAP = f"{STORE}/sitemap.xml"
 
 
 def test_bulk_full_page_requests_next_page():
-    routes = {bulk_url(1): products(250), bulk_url(2): products(3, start=250)}
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): products(3, start=250),
+        bulk_url(3): products(0),
+    }
     items, result, fetcher = scrape(routes)
     assert len(items) == 253
     assert fetcher.count(bulk_url(2)) == 1
-    assert fetcher.count(bulk_url(3)) == 0
-    assert fetcher.count(SITEMAP) == 0
+    assert fetcher.count(bulk_url(4)) == 0
+    assert fetcher.count(SITEMAP) == 1  # checked at the empty page
     assert result.stores[0].status == "ok"
     assert result.stores[0].complete
 
 
 def test_bulk_empty_page_after_full_page_ends_the_catalog():
-    # A catalog of exactly 500 products: page 3 is empty, and the sitemap isn't needed
-    routes = {bulk_url(1): products(250), bulk_url(2): products(250, 250), bulk_url(3): products(0)}
+    # A catalog of exactly 500 products: page 3 is empty, and the sitemap lists no others
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): products(250, 250),
+        bulk_url(3): products(0),
+        SITEMAP: product_sitemap(500),
+    }
     items, result, fetcher = scrape(routes)
     assert len(items) == 500
-    assert fetcher.count(SITEMAP) == 0
+    assert fetcher.count(bulk_url(4)) == 0
+    assert product_documents(fetcher) == []
     assert result.stores[0].complete
 
 
-def test_bulk_short_page_stops():
-    items, _, fetcher = scrape({bulk_url(1): products(249)})
+def test_bulk_short_page_costs_the_empty_page_and_the_sitemap():
+    routes = {**catalog(249), SITEMAP: product_sitemap(249)}
+    items, result, fetcher = scrape(routes)
     assert len(items) == 249
-    assert fetcher.count(bulk_url(2)) == 0
-    assert fetcher.count(SITEMAP) == 0
+    assert requested(fetcher) == [bulk_url(1), bulk_url(2), SITEMAP]
+    assert result.stores[0].complete
+
+
+@pytest.mark.parametrize("sizes", [(250, 240, 250), (3, 250, 10)], ids=["middle", "first"])
+def test_bulk_short_page_before_the_end_keeps_paging(sizes):
+    # Shopify can answer with fewer than 250 products before the end (issue #181)
+    starts = [sum(sizes[:n]) for n in range(len(sizes))]
+    routes = {
+        bulk_url(n + 1): products(k, start) for n, (k, start) in enumerate(zip(sizes, starts))
+    }
+    routes[bulk_url(len(sizes) + 1)] = products(0)
+    routes[SITEMAP] = product_sitemap(sum(sizes))
+    items, result, fetcher = scrape(routes)
+    assert len(items) == sum(sizes)
+    assert fetcher.count(bulk_url(len(sizes) + 2)) == 0
+    assert product_documents(fetcher) == []
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+@pytest.mark.parametrize("sitemap", [True, False], ids=["sitemap", "no_sitemap"])
+def test_bulk_empty_pages_before_the_end_are_paged_past_while_the_sitemap_lists_more(sitemap):
+    # creative-cables.com answers empty pages 6-7 and products again from page 8 (#181)
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): products(0),
+        bulk_url(3): products(0),
+        bulk_url(4): products(10, 250),
+        bulk_url(5): products(0),
+    }
+    if sitemap:
+        routes[SITEMAP] = product_sitemap(260)
+    items, result, fetcher = scrape(routes)
+    # Without a sitemap to compare with, the first empty page ends the list
+    assert len(items) == (260 if sitemap else 250)
+    assert fetcher.count(SITEMAP) == 1
+    # With every listed product read, the next empty page ends the list
+    assert fetcher.count(bulk_url(5)) == (1 if sitemap else 0)
+    assert fetcher.count(bulk_url(6)) == 0
+    assert product_documents(fetcher) == []
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_bulk_pages_past_the_last_listed_product_to_an_empty_page():
+    # Products the sitemap leaves out (hidden from search, or too new) can follow
+    # the last one it lists
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): products(0),
+        bulk_url(3): products(5, 250),
+        bulk_url(4): products(5, 255),
+        bulk_url(5): products(0),
+        SITEMAP: product_sitemap(255),
+    }
+    items, result, fetcher = scrape(routes)
+    assert len(items) == 260
+    assert fetcher.count(bulk_url(6)) == 0
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_bulk_empty_page_compares_with_a_nested_product_sitemap():
+    # A headless storefront's index lists its products at /sitemap/products/1.xml,
+    # which isn't a locale copy, so it's listed at the empty page
+    child = f"{STORE}/sitemap/products/1.xml"
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): products(0),
+        bulk_url(3): products(10, 250),
+        bulk_url(4): products(0),
+        SITEMAP: sitemapindex(child),
+        child: product_sitemap(260),
+    }
+    items, result, fetcher = scrape(routes)
+    assert len(items) == 260
+    assert fetcher.count(child) == 1
+    assert product_documents(fetcher) == []
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_bulk_empty_run_ends_paging_and_the_sitemap_fills_the_rest():
+    routes = {
+        bulk_url(1): products(250),
+        **{bulk_url(n): products(0) for n in range(2, 2 + EMPTY_RUN)},
+        SITEMAP: product_sitemap(252),
+        **{f"{STORE}/products/p{i}.json": {"product": product(i)} for i in (250, 251)},
+    }
+    items, result, fetcher = scrape(routes)
+    assert len(items) == 252
+    assert fetcher.count(bulk_url(1 + EMPTY_RUN)) == 1
+    assert fetcher.count(bulk_url(2 + EMPTY_RUN)) == 0
+    assert fetcher.count(SITEMAP) == 1  # its listing is reused, not walked again
+    assert product_documents(fetcher) == [f"{STORE}/products/p{i}.json" for i in (250, 251)]
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_bulk_empty_run_resets_on_a_page_with_products():
+    gap = [products(0)] * (EMPTY_RUN - 1)
+    pages = [products(250), *gap, products(5, 250), *gap, products(5, 255)]
+    routes = {bulk_url(n + 1): page for n, page in enumerate(pages)}
+    routes[SITEMAP] = product_sitemap(260)
+    items, result, _ = scrape(routes)
+    assert len(items) == 260
+    assert result.stores[0].complete
+
+
+def localized_store(listed: int) -> dict:
+    """A one-page catalog of 2 products whose sitemap index lists ``listed``
+    products in its top-level product sitemap and a localized copy, plus an articles
+    sitemap."""
+    root = f"{STORE}/sitemap_products_1.xml?from=1&to=9"
+    localized = f"{STORE}/en-ca/sitemap_products_1.xml?from=1&to=9"
+    return {
+        **catalog(2),
+        SITEMAP: sitemapindex(root, f"{STORE}/sitemap_articles_1.xml", localized),
+        root: product_sitemap(listed),
+        localized: urlset(*(f"{STORE}/en-ca/products/p{i}" for i in range(listed))),
+    }
+
+
+def test_bulk_end_check_reads_only_top_level_product_sitemaps():
+    _, result, fetcher = scrape(localized_store(2))
+    assert requested(fetcher) == [
+        bulk_url(1),
+        bulk_url(2),
+        SITEMAP,
+        f"{STORE}/sitemap_products_1.xml?from=1&to=9",
+    ]
+    assert result.stores[0].complete
+
+
+def test_localized_sitemaps_passed_over_by_the_check_are_read_for_the_rest():
+    routes = {
+        **localized_store(3),
+        **{bulk_url(n): products(0) for n in range(3, 2 + EMPTY_RUN)},
+        f"{STORE}/products/p2.json": {"product": product(2)},
+    }
+    items, result, fetcher = scrape(routes)
+    assert len(items) == 3
+    assert fetcher.count(f"{STORE}/en-ca/sitemap_products_1.xml?from=1&to=9") == 1
+    assert fetcher.count(f"{STORE}/sitemap_articles_1.xml") == 0
+    # The localized entry is the product already fetched, under its own handle
+    assert product_documents(fetcher) == [f"{STORE}/products/p2.json"]
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_unreadable_localized_sitemap_read_for_the_rest_makes_the_store_partial():
+    routes = {
+        **localized_store(3),
+        **{bulk_url(n): products(0) for n in range(3, 2 + EMPTY_RUN)},
+        f"{STORE}/products/p2.json": {"product": product(2)},
+        f"{STORE}/en-ca/sitemap_products_1.xml?from=1&to=9": (500, ""),
+    }
+    items, result, _ = scrape(routes, retries=0)
+    assert len(items) == 3
+    assert (result.stores[0].status, result.stores[0].complete) == ("partial", False)
+
+
+def test_bulk_empty_pages_stop_at_page_100():
+    # A product every EMPTY_RUN pages keeps paging going up to page 100, which is empty
+    pages = [products(250)]
+    for n in range(1, MAX_PAGES):
+        pages.append(products(1, 249 + n // EMPTY_RUN) if n % EMPTY_RUN == 0 else products(0))
+    routes = {bulk_url(n + 1): page for n, page in enumerate(pages)}
+    read = 250 + (MAX_PAGES - 1) // EMPTY_RUN
+    hat = f"{STORE}/products/hat"
+    routes[SITEMAP] = urlset(*(f"{STORE}/products/p{i}" for i in range(read)), hat)
+    routes[f"{hat}.json"] = {"product": {"id": 9000, "handle": "hat"}}
+    items, result, fetcher = scrape(routes)
+    assert fetcher.count(bulk_url(MAX_PAGES)) == 1
+    assert fetcher.count(bulk_url(MAX_PAGES + 1)) == 0
+    assert fetcher.count(collection_url("all", 1)) == 0  # not capped: page 100 was empty
+    assert product_documents(fetcher) == [f"{hat}.json"]
+    assert len(items) == read + 1
+    assert result.stores[0].complete
 
 
 @pytest.mark.parametrize("limit", [251, None])
 def test_bulk_page_overlapping_the_last_emits_only_new_products(limit):
-    routes = {bulk_url(1): products(250), bulk_url(2): products(2, start=249)}
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): products(2, start=249),
+        bulk_url(3): products(0),
+    }
     items, _, _ = scrape(routes, max_items_per_store=limit)
     ids = [i["product"]["id"] for i in items]
     assert (len(ids), len(set(ids)), ids[-1]) == (251, 251, 250)
@@ -67,12 +255,12 @@ def test_bulk_page_overlapping_the_last_emits_only_new_products(limit):
 
 def test_bulk_product_without_a_handle_is_emitted():
     page = {"products": [product(0), product(1, handle=None), {"id": 2, "title": "No handle"}]}
-    items, _, _ = scrape({bulk_url(1): page})
+    items, _, _ = scrape(catalog(page))
     assert [i["product"]["id"] for i in items] == [0, 1, 2]
 
 
 def test_bulk_item_shape():
-    items, _, _ = scrape({bulk_url(1): products(1)})
+    items, _, _ = scrape(catalog(1))
     assert items == [
         {
             "product": product(0),
@@ -86,7 +274,7 @@ def test_bulk_item_shape():
 
 def test_bulk_item_uses_post_redirect_host():
     www = "https://www.shop.test"
-    routes = {bulk_url(1): redirect(bulk_url(1, www)), bulk_url(1, www): products(2)}
+    routes = {bulk_url(1): redirect(bulk_url(1, www)), **catalog(2, www)}
     items, _, _ = scrape(routes)
     assert [i["url"] for i in items] == [f"{www}/products/p0.json", f"{www}/products/p1.json"]
     assert {i["store"] for i in items} == {"www.shop.test"}
@@ -96,7 +284,7 @@ def test_bulk_image_urls_when_images_enabled(tmp_path):
     p = product(
         0, variants=[{"id": 1, "price": "1", "featured_image": {"src": "https://cdn.test/v.jpg"}}]
     )
-    items, _, _ = scrape({bulk_url(1): {"products": [p]}}, images=True, images_dir=tmp_path)
+    items, _, _ = scrape(catalog({"products": [p]}), images=True, images_dir=tmp_path)
     assert sorted(items[0]["image_urls"]) == ["https://cdn.test/0.jpg", "https://cdn.test/v.jpg"]
 
 
@@ -193,6 +381,15 @@ def collection_list(*counts: tuple[str, int | None]) -> dict:
 COLLECTIONS = f"{STORE}/collections.json?limit=250&page=1"
 
 
+def product_sitemap(n: int) -> tuple[int, str, dict[str, str]]:
+    return urlset(*(f"{STORE}/products/p{i}" for i in range(n)))
+
+
+def product_documents(fetcher: FakeFetcher) -> list[str]:
+    """Requests for single product documents, /products/<handle>.json."""
+    return [u for u in requested(fetcher) if "/products/" in u and u.endswith(".json")]
+
+
 def per_handle_requests(fetcher) -> list[str]:
     """Requests for /collections/<handle>.json, which Shopify answers 429 (issue #64)."""
     return [u for u in requested(fetcher) if "/collections/" in u and "/products" not in u]
@@ -207,25 +404,23 @@ def test_products_false_reads_only_the_collection_list():
 
 def _collections_routes():
     return {
-        bulk_url(1): products(2),
+        **catalog(2),
         COLLECTIONS: {"collections": [{"id": 3, "handle": "c"}]},
-        SITEMAP: urlset(
-            f"{STORE}/products/p0", f"{STORE}/products/extra", f"{STORE}/collections/c"
-        ),
+        SITEMAP: urlset(f"{STORE}/products/p0", f"{STORE}/products/p1", f"{STORE}/collections/c"),
         f"{STORE}/collections/c.json": {"collection": {"id": 3, "handle": "c"}},
     }
 
 
-def test_collections_off_by_default_no_sitemap_after_complete_bulk():
+def test_collections_off_by_default_no_product_documents_after_complete_bulk():
     items, _, fetcher = scrape(_collections_routes())
     assert len(items) == 2
-    assert fetcher.count(SITEMAP) == 0
+    assert product_documents(fetcher) == []
     assert fetcher.count(COLLECTIONS) == 0
 
 
 def test_collections_come_from_the_list_after_complete_bulk():
     items, _, fetcher = scrape(_collections_routes(), collections=True)
-    assert fetcher.count(SITEMAP) == 0
+    assert product_documents(fetcher) == []
     assert per_handle_requests(fetcher) == []
     assert items[2:] == [
         {
@@ -277,7 +472,7 @@ def test_collection_list_failure_gives_no_collection_items(failure):
     assert [i for i in items if "collection" in i] == []
     assert len(items) == 2
     assert per_handle_requests(fetcher) == []  # no per-handle fallback
-    assert fetcher.count(SITEMAP) == 0
+    assert product_documents(fetcher) == []
     assert (result.stores[0].status, result.stores[0].complete) == (spy.StoreStatus.partial, False)
 
 
@@ -334,8 +529,10 @@ def test_capped_bulk_pages_collections_then_sitemap(capped):
         **capped,
         COLLECTIONS: collection_list(("small", 3), ("big", 300), ("empty", 0), ("all", 999)),
         collection_url("big", 1): products(250, 0),  # nothing new
-        collection_url("big", 2): products(50, 750),  # 50 new, then the end
+        collection_url("big", 2): products(50, 750),  # 50 new
+        collection_url("big", 3): products(0),
         collection_url("small", 1): products(3, 800),
+        collection_url("small", 2): products(0),
         SITEMAP: urlset(*(f"{STORE}/products/p{i}" for i in range(805))),
         f"{STORE}/products/p803.json": {"product": {"id": 803, "handle": "p803"}},
         f"{STORE}/products/p804.json": {"product": {"id": 804, "handle": "p804"}},
@@ -397,8 +594,10 @@ def test_a_short_collections_all_still_leaves_the_collection_list(capped):
     routes = {
         **capped,
         collection_url("all", 1): products(10, 750),
+        collection_url("all", 2): products(0),
         COLLECTIONS: collection_list(("c", 1000)),
         collection_url("c", 1): products(5, 760),
+        collection_url("c", 2): products(0),
     }
     items, _, _ = scrape(routes)
     assert len(items) == 765
@@ -455,7 +654,8 @@ def test_repeated_collection_list_page_makes_the_store_partial():
 
 def test_collection_product_with_a_null_handle_does_not_hide_one_named_none(capped):
     page = {"products": [{"id": 1, "handle": "none"}, {"id": 2, "handle": None}]}
-    items, _, _ = scrape({**capped, collection_url("all", 1): page})
+    routes = {**capped, collection_url("all", 1): page, collection_url("all", 2): products(0)}
+    items, _, _ = scrape(routes)
     assert {"id": 1, "handle": "none"} in [i["product"] for i in items]
 
 
@@ -478,9 +678,28 @@ def test_collection_paged_past_leading_pages_with_nothing_new(capped):
         collection_url("c", 1): products(250, 0),
         collection_url("c", 2): products(250, 250),
         collection_url("c", 3): products(10, 750),
+        collection_url("c", 4): products(0),
     }
     items, _, _ = scrape(routes)
     assert len(items) == 760
+
+
+def test_collection_short_page_before_the_end_keeps_paging(capped):
+    # As in bulk paging (issue #181): only an empty page ends a collection
+    routes = {
+        **capped,
+        collection_url("all", 1): products(240, 750),
+        collection_url("all", 2): products(250, 990),
+        collection_url("all", 3): products(0),
+        COLLECTIONS: collection_list(("c", 300)),
+        collection_url("c", 1): products(5, 1240),
+        collection_url("c", 2): products(5, 1245),
+        collection_url("c", 3): products(0),
+    }
+    items, _, fetcher = scrape(routes)
+    assert len(items) == 1250
+    assert fetcher.count(collection_url("all", 4)) == 0
+    assert fetcher.count(collection_url("c", 4)) == 0
 
 
 def test_collection_paging_stops_when_pages_repeat(capped):
@@ -497,7 +716,8 @@ def test_collection_paging_stops_when_pages_repeat(capped):
 
 def test_collection_page_listing_a_product_twice_emits_it_once(capped):
     page = {"products": [product(750), product(750), *products(248, 751)["products"]]}
-    items, _, _ = scrape({**capped, collection_url("all", 1): page})
+    routes = {**capped, collection_url("all", 1): page, collection_url("all", 2): products(0)}
+    items, _, _ = scrape(routes)
     handles = [i["product"]["handle"] for i in items]
     assert len(handles) == len(set(handles)) == 999
 
@@ -508,6 +728,7 @@ def test_collections_stop_once_they_find_less_than_a_product_per_request(capped)
         **capped,
         COLLECTIONS: collection_list(*((h, 100 - i) for i, h in enumerate(handles))),
         **{collection_url(h, 1): products(1) for h in handles},  # nothing new
+        **{collection_url(h, 2): products(0) for h in handles},
     }
     _, _, fetcher = scrape(routes)
     paged = [h for h in handles if fetcher.count(collection_url(h, 1))]
@@ -517,15 +738,17 @@ def test_collections_stop_once_they_find_less_than_a_product_per_request(capped)
 
 @pytest.mark.parametrize("images", [False, True])
 def test_collections_continue_while_they_find_a_product_per_request(capped, images, tmp_path):
-    # Image downloads share the session but don't count against the collections
+    # Image downloads share the session but don't count against the collections. Each
+    # collection costs two requests, its page and the empty page that ends it
     handles = [f"c{i}" for i in range(30)]
     routes = {
         **capped,
-        COLLECTIONS: collection_list(*((h, 1) for h in handles)),
-        **{collection_url(h, 1): products(1, 750 + i) for i, h in enumerate(handles)},
+        COLLECTIONS: collection_list(*((h, 2) for h in handles)),
+        **{collection_url(h, 1): products(2, 750 + 2 * i) for i, h in enumerate(handles)},
+        **{collection_url(h, 2): products(0) for h in handles},
     }
     items, _, _ = scrape(routes, images=images, images_dir=tmp_path if images else None)
-    assert len(items) == 780
+    assert len(items) == 810
 
 
 def test_collection_handle_is_quoted_and_missing_count_still_paged(capped):
@@ -533,6 +756,7 @@ def test_collection_handle_is_quoted_and_missing_count_still_paged(capped):
         **capped,
         COLLECTIONS: collection_list(("été", None)),
         collection_url("%C3%A9t%C3%A9", 1): products(1, 750),
+        collection_url("%C3%A9t%C3%A9", 2): products(0),
     }
     items, _, _ = scrape(routes)
     assert len(items) == 751
@@ -544,6 +768,7 @@ def test_collections_use_the_post_redirect_host(capped):
         bulk_url(1): redirect(bulk_url(1, www)),
         **{bulk_url(n, www): products(250, (n - 1) * 250) for n in (1, 2, 3)},
         collection_url("all", 1, www): products(1, 750),
+        collection_url("all", 2, www): products(0),
     }
     items, _, fetcher = scrape(routes)
     assert len(items) == 751
@@ -615,6 +840,7 @@ def test_capped_store_with_collections_reads_the_list_once(capped):
         **capped,
         COLLECTIONS: collection_list(("small", 3), ("empty", 0)),
         collection_url("small", 1): products(3, 750),
+        collection_url("small", 2): products(0),
         SITEMAP: urlset(
             *(f"{STORE}/products/p{i}" for i in range(755)), f"{STORE}/collections/small"
         ),
@@ -663,7 +889,7 @@ def headless(**extra):
     return {
         bulk_url(1): (404, ""),
         HOMEPAGE: homepage("ACME.myshopify.com", "acme.myshopify.com"),
-        bulk_url(1, ACME): products(3),
+        **catalog(3, ACME),
         SITEMAP: urlset(f"{STORE}/products/hat"),
         HAT: {"product": {"id": 9000, "handle": "hat"}},
         **extra,
@@ -675,11 +901,12 @@ def myshopify_requests(fetcher: FakeFetcher) -> list[str]:
 
 
 def test_myshopify_products_keep_the_stores_own_domain():
-    items, result, fetcher = scrape(headless())
+    items, result, fetcher = scrape(headless(**{SITEMAP: product_sitemap(3)}))
     assert [(i["url"], i["store"]) for i in items] == [
         (f"{STORE}/products/p{i}.json", "shop.test") for i in range(3)
     ]
-    assert fetcher.count(SITEMAP) == 0
+    assert fetcher.count(SITEMAP) == 1  # checked at the empty page
+    assert product_documents(fetcher) == []
     store = result.stores[0]
     assert (store.status, store.complete) == ("ok", True)
     assert store.products_from == "acme.myshopify.com"
@@ -688,7 +915,12 @@ def test_myshopify_products_keep_the_stores_own_domain():
 
 def test_myshopify_paging_stays_on_the_myshopify_domain():
     routes = headless(
-        **{bulk_url(1, ACME): products(250), bulk_url(2, ACME): products(2, start=250)}
+        **{
+            bulk_url(1, ACME): products(250),
+            bulk_url(2, ACME): products(2, start=250),
+            bulk_url(3, ACME): products(0),
+            SITEMAP: product_sitemap(252),
+        }
     )
     items, result, fetcher = scrape(routes)
     assert fetcher.count(bulk_url(2, ACME)) == 1
@@ -701,14 +933,18 @@ def test_myshopify_paging_stays_on_the_myshopify_domain():
 def test_myshopify_redirect_to_another_host_keeps_the_stores_own_domain():
     other = "https://other.test"
     routes = headless(
-        **{bulk_url(1, ACME): redirect(bulk_url(1, other)), bulk_url(1, other): products(3)}
+        **{
+            bulk_url(1, ACME): redirect(bulk_url(1, other)),
+            **catalog(3, other),
+            SITEMAP: product_sitemap(3),
+        }
     )
     items, result, fetcher = scrape(routes)
     assert [(i["url"], i["store"]) for i in items] == [
         (f"{STORE}/products/p{i}.json", "shop.test") for i in range(3)
     ]
     assert result.stores[0].products_from == "acme.myshopify.com"
-    assert fetcher.count(SITEMAP) == 0
+    assert product_documents(fetcher) == []
 
 
 def test_password_protected_myshopify_domain_falls_back_to_the_sitemap(caplog):
@@ -732,8 +968,9 @@ def test_escaped_myshopify_references_name_the_same_handle():
         '<script>{"shop":"https:\\u002F\\u002Facme.myshopify.com"}</script>'
         '<a href="https://acme.myshopify.com/cart">cart</a>'
     )
-    items, result, _ = scrape(headless(**{HOMEPAGE: (200, page, {"Content-Type": "text/html"})}))
-    assert len(items) == 3
+    routes = headless(**{HOMEPAGE: (200, page, {"Content-Type": "text/html"})})
+    items, result, _ = scrape(routes)
+    assert len(items) == 4  # three from acme.myshopify.com, then the sitemap's hat
     assert result.stores[0].products_from == "acme.myshopify.com"
 
 
@@ -823,9 +1060,10 @@ def test_myshopify_requests_of_all_stores_go_one_at_a_time():
         HOMEPAGE: homepage("acme.myshopify.com"),
         f"{two}/": homepage("other.myshopify.com"),
         **{u: slow for h in (ACME, other) for u in (f"{h}/robots.txt", bulk_url(1, h))},
+        **{bulk_url(2, h): products(0) for h in (ACME, other)},
     }
     items, result, fetcher = scrape(routes, urls=[STORE, two], respect_robots_txt=True)
-    assert len(myshopify_requests(fetcher)) == 4
+    assert len(myshopify_requests(fetcher)) == 6
     assert peak == 1
     assert len(items) == 4
     assert [s.products_from for s in result.stores] == [
@@ -862,6 +1100,23 @@ def test_partial_myshopify_bulk_is_completed_from_the_sitemap():
     store = result.stores[0]
     assert store.status == "ok"
     assert store.products_from == "acme.myshopify.com"
+
+
+def test_myshopify_bulk_end_is_checked_against_the_stores_sitemap():
+    # The sitemap lists hat, which acme.myshopify.com's list never returns: paging goes
+    # past the empty page, then the sitemap fetches hat from the listing already read
+    routes = headless(**{bulk_url(n, ACME): products(0) for n in range(3, 2 + EMPTY_RUN)})
+    items, result, fetcher = scrape(routes)
+    assert fetcher.count(bulk_url(1 + EMPTY_RUN, ACME)) == 1
+    assert fetcher.count(bulk_url(2 + EMPTY_RUN, ACME)) == 0
+    assert fetcher.count(SITEMAP) == 1
+    assert [i["url"] for i in items][-1] == HAT
+    store = result.stores[0]
+    assert (store.status, store.complete, store.products_from) == (
+        "ok",
+        True,
+        "acme.myshopify.com",
+    )
 
 
 def test_item_limit_during_myshopify_paging_keeps_products_from():

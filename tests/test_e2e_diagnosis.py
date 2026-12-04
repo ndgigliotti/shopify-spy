@@ -11,7 +11,6 @@ import http.client
 import http.server
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
@@ -31,12 +30,6 @@ DISALLOW_ALL = b"User-agent: *\nDisallow: /\n"
 SITE_OWNER_BLOCK_ALL = "User-agent: shopify-spy\nDisallow: /\n"
 SITE_OWNER_BLOCK_PATH = "User-agent: shopify-spy\nDisallow: /products.json\n"
 SITE_OWNER_CRAWL_DELAY = "User-agent: shopify-spy\nCrawl-delay: {}\n"
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _woo_prices(price, regular):
@@ -220,7 +213,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(404)
             return self._send(200, b"User-agent: *\nCrawl-delay: 1.5\n")
         if path == "/products.json":
-            # A full page 1, so the adapter asks for page 2
+            # Products on page 1, so the adapter asks for page 2, which is empty
             page = []
             if "page=1" in urllib.parse.urlsplit(self.path).query.split("&"):
                 page = [{"id": i, "handle": f"p{i}", "title": f"P{i}"} for i in range(250)]
@@ -234,7 +227,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._send(200, SITE_OWNER_ROBOTS[self.scenario].encode())
         if path == "/products.json":
             query = urllib.parse.urlsplit(self.path).query.split("&")
-            # A full page 1, so the adapter asks for page 2
+            # Products on page 1, so the adapter asks for page 2, which is empty
             page = [{"id": i, "handle": f"p{i}", "title": f"P{i}"} for i in range(250)]
             return self._send(
                 200, json.dumps({"products": page if "page=1" in query else []}).encode()
@@ -321,7 +314,7 @@ def stores():
     def start(scenario):
         attrs = {"scenario": scenario, "hits": {}, "agents": [], "arrivals": []}
         handler = type(f"H_{scenario}", (_Handler,), attrs)
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers[scenario] = server
@@ -441,7 +434,8 @@ def test_min_delay_spaces_requests(tmp_path, stores):
     statuses = _run(tmp_path, [url], *SHOPIFY, "--min-delay", "1.5", throttle_floors=True)
     assert statuses[url] == "ok"
     arrivals = [t for _, t in stores.servers["spaced"].RequestHandlerClass.arrivals]
-    assert len(arrivals) == 3  # robots.txt and two pages
+    # robots.txt, two pages and the sitemap, checked at the empty page 2
+    assert len(arrivals) == 4
     assert all(b - a >= 1.4 for a, b in zip(arrivals, arrivals[1:]))
 
 
@@ -582,7 +576,7 @@ class _ForwardingProxy(http.server.BaseHTTPRequestHandler):
 @pytest.fixture
 def forwarding_proxy():
     handler = type("Proxy", (_ForwardingProxy,), {"records": []})
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server.server_address[1], handler.records
@@ -658,7 +652,7 @@ class _MyshopifyProxy(_ForwardingProxy):
 @pytest.fixture
 def myshopify_proxy():
     handler = type("Proxy", (_MyshopifyProxy,), {"records": []})
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server.server_address[1], handler.records
@@ -704,7 +698,9 @@ def test_headless_store_products_come_from_its_myshopify_domain(tmp_path, stores
     items = [json.loads(line) for line in output.read_text().splitlines()]
     assert [i["url"] for i in items] == [f"{url}/products/p{i}.json" for i in range(3)]
     hits = stores.servers["headless_myshopify"].RequestHandlerClass.hits
-    assert "/sitemap.xml" not in hits
+    # The sitemap is checked once at the empty page; it lists nothing more to fetch
+    assert hits.get("/sitemap.xml") == 1
+    assert not [p for p in hits if p.startswith("/products/")]
 
 
 def test_non_public_redirect_refused(tmp_path, stores, forwarding_proxy):

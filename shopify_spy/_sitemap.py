@@ -179,6 +179,13 @@ class SitemapWalk:
                     self.on_entry(url, entry)
                 yield entry.loc
 
+    async def walk_children(self, urls: list[str]) -> AsyncIterator[str]:
+        """Page URLs from child sitemaps of the index that ``follow`` passed over,
+        read later as if followed then: once each, failures recorded in ``unread``."""
+        for url in urls:
+            async for page in self._walk(url, 1):
+                yield page
+
     async def _fetch(self, url: str, depth: int) -> Response | None:
         """The sitemap's 2xx response, else None (a failed child sitemap is recorded)."""
         try:

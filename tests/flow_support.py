@@ -75,6 +75,13 @@ def products(n: int, start: int = 0) -> dict[str, Any]:
     return {"products": [product(i) for i in range(start, start + n)]}
 
 
+def catalog(page_1: Any, store: str = STORE) -> dict[str, Any]:
+    """Bulk routes for a one-page catalog: ``page_1`` (a product count or a route),
+    then the empty page 2 that ends it."""
+    first = products(page_1) if isinstance(page_1, int) else page_1
+    return {bulk_url(1, store): first, bulk_url(2, store): products(0)}
+
+
 def urlset(*locs: str) -> tuple[int, str, dict[str, str]]:
     body = (
         '<?xml version="1.0" encoding="UTF-8"?>'

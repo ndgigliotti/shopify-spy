@@ -25,6 +25,7 @@ from tests.flow_support import (
     bc_token,
     bigcommerce_api,
     bulk_url,
+    catalog,
     magento_count_url,
     magento_url,
     product_page,
@@ -133,7 +134,7 @@ def assert_parity(detected, pinned, platform, *, identity=True):
 
 def test_shopify_products_json_is_reused_as_page_1():
     def routes():
-        return {bulk_url(1): products(3)}
+        return catalog(3)
 
     detected, pinned = both(routes, "shopify")
     assert_parity(detected, pinned, "shopify")
@@ -179,7 +180,7 @@ def test_products_json_429_on_one_profile_switches_and_reads_shopify():
             return (429, "")
         return products(2)
 
-    items, result, _ = auto({bulk_url(1): products_route})
+    items, result, _ = auto(catalog(products_route))
     [s] = result.stores
     assert (s.status, s.platform, s.detection) == ("ok", "shopify", "detected")
     assert s.identity_changes == 1
@@ -630,7 +631,7 @@ def headless_home(markers):
 @pytest.mark.parametrize("marker", [SHOPIFY_THEME, SHOPIFY_CDN], ids=["theme", "cdn"])
 def test_headless_shopify_reuses_the_homepage_for_its_myshopify_domain(marker):
     def routes():
-        return {bulk_url(1): (404, ""), HOME: headless_home(marker), bulk_url(1, ACME): products(3)}
+        return {bulk_url(1): (404, ""), HOME: headless_home(marker), **catalog(3, ACME)}
 
     detected, pinned = both(routes, "shopify")
     assert_parity(detected, pinned, "shopify")
@@ -650,7 +651,7 @@ def test_headless_shopify_on_www_requests_the_www_homepage_once():
             bulk_url(1, www): (404, ""),
             HOME: redirect(f"{www}/"),
             f"{www}/": headless_home(SHOPIFY_THEME),
-            bulk_url(1, ACME): products(3),
+            **catalog(3, ACME),
         }
 
     detected, pinned = both(routes, "shopify")
@@ -824,7 +825,7 @@ def test_slow_products_json_404_leaves_the_homepage_time():
 
 def test_slow_products_json_still_settles_shopify():
     # The homepage alongside it has no markers, so the probe is waited for and reused
-    routes = {bulk_url(1): slow(products(2), 0.4), HOME: html("<body></body>")}
+    routes = {**catalog(slow(products(2), 0.4)), HOME: html("<body></body>")}
     _, result, fetcher = auto(routes, bail=0.6)
     [s] = result.stores
     assert (s.platform, s.detection, s.status, s.items) == ("shopify", "detected", "ok", 2)
@@ -834,7 +835,7 @@ def test_slow_products_json_still_settles_shopify():
 
 def test_slow_products_json_shopify_answer_doesnt_wait_on_the_homepage():
     # The homepage alongside it hangs past the probe's answer, until its cap at 0.8s
-    routes = {bulk_url(1): slow(products(2), 0.5), HOME: hang()}
+    routes = {**catalog(slow(products(2), 0.5)), HOME: hang()}
     _, result, fetcher = auto(routes, bail=1.2)
     [s] = result.stores
     assert (s.platform, s.detection, s.status, s.items) == ("shopify", "detected", "ok", 2)
@@ -1507,7 +1508,7 @@ def test_failed_adapter_keeps_no_prefetched_response(monkeypatch):
 
 
 def test_explicit_platform_has_no_detection():
-    _, result, _ = scrape({bulk_url(1): products(1)}, platform="shopify")
+    _, result, _ = scrape(catalog(1), platform="shopify")
     assert result.stores[0].detection is None
     assert result.stores[0].platform == "shopify"
 

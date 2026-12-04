@@ -17,8 +17,6 @@ from collections import Counter
 
 import pytest
 
-from tests.test_e2e_diagnosis import _free_port
-
 pytestmark = pytest.mark.e2e
 
 PAGE = 250
@@ -107,7 +105,7 @@ class _Store(http.server.BaseHTTPRequestHandler):
 @pytest.fixture
 def store():
     handler = type("Store", (_Store,), {"hits": Counter()})
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", _free_port()), handler)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}", handler.hits
