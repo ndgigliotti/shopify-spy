@@ -1241,8 +1241,8 @@ def test_dropped_shape_is_named_when_bail_ends_the_store():
 
 
 def test_drought_stops_a_store_that_gives_no_new_item(caplog):
-    # Root-level pages are never dropped and may each be a product
-    others = [f"{STORE}/look-{n}" for n in range(1000, 1400)]
+    # Each in a shape of its own, so the ones left are of shapes not read yet
+    others = [f"{STORE}/look-{n}/page" for n in range(1000, 1400)]
     locs = [url(0), *others]
     routes = {
         SITEMAP: urlset(*locs),
@@ -1259,9 +1259,9 @@ def test_drought_stops_a_store_that_gives_no_new_item(caplog):
         assert f"stopped after {DRY_PAGES} pages without a new product" in text
         assert f"; {len(locs) - len(pages)} listed pages unread" in text
         assert "at least" not in text
-    # The homepage, read once at the first drought, gives one more window
-    assert fetcher.count(HOME) == 1
-    assert "reading the homepage" in caplog.text
+    # The homepage, queued once at the first drought, gives one more window; the
+    # listed pages of shapes not read yet outrank it
+    assert caplog.text.count("reading the homepage") == 1
     assert len(pages) <= 1 + 2 * DRY_PAGES + 2 * FETCH_CONCURRENCY
 
 
@@ -1303,6 +1303,30 @@ def unlikely_pages(per=5):
         for ext in ("html", "htm")
         for j in range(per)
     ]
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["listed-only", "linked-product"])
+def test_a_drought_leaves_shapes_read_without_a_product_complete(monkeypatch, linked):
+    monkeypatch.setattr(generic, "DRY_PAGES", 5)
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+    recipes = [f"{STORE}/recipes/r{k}" for k in range(30)]
+    category = f"{STORE}/c/all"
+    routes = {
+        **pages_store([url(0), url(1), *([category] if linked else []), *recipes]),
+        url(0): product_page(node(0)),
+        url(1): product_page(node(1)),
+        category: links("/products/p9"),
+        url(9): product_page(node(9)),
+    }
+    items, result, _ = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == (3 if linked else 2)
+    if linked:
+        # A product the sitemap doesn't list shows it may leave out others
+        assert (s.status, s.complete) == ("partial", False)
+    else:
+        assert (s.status, s.complete) == ("ok", True)
+        assert "listed pages left unread as unlikely products: /recipes/{slug}" in s.stop_note
 
 
 def test_a_drought_before_the_listing_ends_is_partial_even_with_unlikely_pages(monkeypatch):
@@ -2493,7 +2517,8 @@ def linked_product(node_, *hrefs, head=""):
 
 
 def looks(n):
-    """Listed root-level pages without a Product: likely products, never dropped."""
+    """Listed root-level pages without a Product: never dropped, so they outlast a
+    drought, and once read without a Product, unlikely products."""
     return [f"{STORE}/look-{k}" for k in range(n)]
 
 
@@ -2524,7 +2549,7 @@ def test_product_page_links_are_read_only_at_a_drought(small_drought, caplog):
     with caplog.at_level(logging.INFO, logger="shopify_spy"):
         items, result, fetcher = scrape_ld(routes)
     log = requested(fetcher)
-    first_look = log.index(f"{STORE}/look-0")
+    first_look = log.index(looks(1)[0])
     assert sorted(i["sku"] for i in items) == ["SKU0", "SKU1", "SKU2"]
     assert log.index(url(1)) > first_look + generic.DRY_PAGES - 1
     assert fetcher.count(url(1)) == fetcher.count(url(2)) == fetcher.count(HOME) == 1
@@ -2573,7 +2598,7 @@ def test_a_link_page_limit_reached_stops_at_the_drought_without_a_seed(small_dro
     items, result, fetcher = scrape_ld(routes)
     assert len(items) == 1
     assert fetcher.count(url(1)) == fetcher.count(HOME) == 0
-    assert result.stores[0].status == "partial"
+    assert result.stores[0].stop_note.startswith("stopped after 5 pages without a new product")
 
 
 @pytest.mark.parametrize("held", [True, False], ids=["held-link", "nothing-held"])

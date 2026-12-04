@@ -82,7 +82,8 @@ know it, or when a store's hint or `detection: failed` says to.
   homepage's and product pages' links), and at once at a bot-check page or 10
   pages in a row with the same non-answer, and ends `partial`, with `stop_note`
   saying why and what it left unread. When only unlikely pages (blog, news,
-  careers) were left, it ends `ok` with a `stop_note` naming them.
+  careers, or shapes that gave no product) were left, it ends `ok` with a
+  `stop_note` naming them.
 - On any platform but Shopify and PrestaShop, `stop_note` (also in the status
   file) says why part of a catalog couldn't be read: a page that stopped the
   pager, WooCommerce variations without prices, product pages that answered 404.

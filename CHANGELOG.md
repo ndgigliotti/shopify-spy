@@ -190,9 +190,11 @@
   on the store's site are; one left unread because an on-site one served is logged,
   and named in a link walk's note ([#188](https://github.com/ndgigliotti/shopify-spy/issues/188)).
 - A generic store stopped after 100 pages without a new product with only unlikely
-  products left unread (blog, news or career pages, or pages of a dropped URL shape)
-  now ends `ok` and complete, with a note naming them ("N listed pages left unread
-  as unlikely products: /blog/{slug}"), rather than `partial` ([#189](https://github.com/ndgigliotti/shopify-spy/issues/189)).
+  products left unread (blog, news or career pages, pages of a dropped URL shape,
+  or of a shape whose pages read had no Product) now ends `ok` and complete when its
+  sitemaps were read to their end and no product came from a page they don't list,
+  with a note naming them ("N listed pages left unread as unlikely products:
+  /blog/{slug}"), rather than `partial` ([#189](https://github.com/ndgigliotti/shopify-spy/issues/189)).
 
 ## 0.7.0
 

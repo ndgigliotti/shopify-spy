@@ -780,7 +780,8 @@ _SCRAPE_DOC = """
     links. Gone (404 or 410), redirected or robots.txt-disallowed product pages,
     GraphQL field errors and a generic store whose unread listed pages are all
     unlikely products (``N listed pages left unread as unlikely products:
-    /blog/{{slug}}``) leave the store complete with the note; the others make it
+    /blog/{{slug}}``: blog-like pages, or of a URL shape whose pages read had no
+    Product) leave the store complete with the note; the others make it
     partial. A BigCommerce page that answers 2xx with a body that isn't JSON is sent
     once more before the store stops (not with ``retries=0``), and a WooCommerce
     variation listing that ran out of its share of ``bail`` before the first item is

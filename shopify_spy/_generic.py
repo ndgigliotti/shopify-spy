@@ -636,6 +636,7 @@ class _Pages:
         self.found_counts = _Counts()  # pages found by links, the homepage included
         self.emitted = False
         self.sitemap_items = False  # an item came from a listed page or its links
+        self.linked_items = 0  # items from pages reached by a link, the sitemap left out
         self.failed = False  # a page that should have been read wasn't
         self.capped = False  # stopped at PROBE_PAGES rather than the listing's end
         self.drought = False  # stopped after DRY_PAGES pages without a new item
@@ -790,20 +791,40 @@ class _Pages:
         ):
             self._wild_dropped += 1
 
-    def _likely_pending(self) -> int:
+    def _likely_pending(self, *, settled: bool = False) -> int:
         """The listed pages left that may be products: those queued in a shape that
-        isn't an unlikely one, and those a whole wildcard shape's drop left unread."""
+        isn't an unlikely one, and those a whole wildcard shape's drop left unread.
+        ``settled`` also leaves out the shapes the run read without finding a
+        Product (``_settled_unlikely``)."""
+        is_unlikely = self._settled_unlikely if settled else unlikely
         queued = sum(
             n
             for s, n in self.frontier.listed_by_shape().items()
-            if not unlikely(s) and not self.frontier.stats[s].closed
+            if not is_unlikely(s) and not self.frontier.stats[s].closed
         )
         return queued + self._wild_dropped
+
+    def _settled_unlikely(self, s: Shape) -> bool:
+        """Whether a shape's unread listed pages are unlikely products once the store
+        stopped giving new ones: its first segment names other pages (a blog), or
+        the run read some of its pages and none had a Product (recipes, guides)."""
+        stats = self.frontier.stats[s]
+        return unlikely(s) or (stats.fetched > 0 and not stats.products)
+
+    def _complete_at_drought(self) -> bool:
+        """Whether a drought leaves the store complete: the listing was read to its
+        end, no page reached by a link gave a product it doesn't list, and every
+        listed page left is an unlikely product."""
+        return (
+            self.listing_done and not self.linked_items and not self._likely_pending(settled=True)
+        )
 
     def _unlikely_note(self) -> str:
         """The listed pages left unread as unlikely products, and up to 3 of their
         patterns, for a drought that leaves the store complete."""
-        queued = Counter({s: n for s, n in self.frontier.listed_by_shape().items() if unlikely(s)})
+        queued = Counter(
+            {s: n for s, n in self.frontier.listed_by_shape().items() if self._settled_unlikely(s)}
+        )
         n = sum(queued.values()) + self.frontier.dropped_listed - self._wild_dropped
         patterns = [s.pattern() for s, _ in queued.most_common()]
         # A whole wildcard shape's drop left no listed page here, or the store
@@ -974,12 +995,12 @@ class _Pages:
     def _stop_dry(self) -> None:
         logger.info("No new product on %d pages from %s; stopping", self.since_new, self.ctx.url)
         self.drought = True
-        if not self.listing_done or self._likely_pending() > 0:
+        if self._complete_at_drought():
+            unread = self._unlikely_note()
+        else:
             # Listed pages that should have been read weren't
             self.failed = True
             unread = self._unread()
-        else:
-            unread = self._unlikely_note()
         self._drought_note = f"stopped after {DRY_PAGES} pages without a new product; {unread}"
         self._update_note()
 
@@ -1284,6 +1305,8 @@ class _Pages:
             self.listed_items += 1
             if self.products_only and self.counts.gaps:
                 self._update_note()
+        else:
+            self.linked_items += 1
         if entry.from_sitemap and not self.sitemap_items:
             self.sitemap_items = True
             self._update_note()
