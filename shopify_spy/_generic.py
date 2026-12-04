@@ -532,7 +532,9 @@ class _Pages:
         self._same_answers = 0  # pages in a row that gave it
         # Fetches still waiting for their page, which a refusal cancels
         self._unanswered: set[asyncio.Task[None]] = set()
-        self._cancelled: list[Entry] = []  # pages whose fetch a refusal cancelled
+        # Pages whose fetch a refusal cancelled, listed and found
+        self._cancelled_listed = 0
+        self._cancelled_found = 0
         self.frontier = Frontier(ranked=not products_only)
         self.following = not products_only  # links are still queued
         self.links_dry = False  # link following ended by a drought among found pages
@@ -570,6 +572,11 @@ class _Pages:
             self._locs_iter = locs
             while await self._take_slot():
                 await self._read_ahead()
+                if self.refusal is not None:
+                    # A page came back refused while the listing was read:
+                    # _take_slot stops the store
+                    self._limiter.release()
+                    continue
                 self._maybe_seed()
                 if (entry := self.frontier.pop()) is None:
                     self._limiter.release()
@@ -692,7 +699,7 @@ class _Pages:
         if self._fetches:
             await asyncio.wait(set(self._fetches))
         if self.refusal is not None:
-            self._stop_refused()
+            self._stop_refused(self.refusal)
             return False
         await self._read_ahead()  # whether the listing has more decides a drought
         if self._gave_up():
@@ -725,21 +732,20 @@ class _Pages:
         )
         self._update_note()
 
-    def _stop_refused(self) -> None:
-        assert self.refusal is not None
-        logger.warning("%s; stopping %s", self.refusal, self.ctx.url)
+    def _stop_refused(self, refusal: str) -> None:
+        logger.warning("%s; stopping %s", refusal, self.ctx.url)
         self.failed = True
-        self.ctx.note("refusal", f"{self.refusal}; {self._unread()}")
+        self.ctx.note("refusal", f"{refusal}; {self._unread()}")
         # A store that refuses its pages would refuse the probe's requests too
         if self._probe is not None:
             self._probe.cancel()
 
     def _unread(self) -> str:
         """The listed pages (and found links) left unread, for a stop's note."""
-        cancelled = sum(entry.listed for entry in self._cancelled)
-        unread = self.frontier.queued_listed + self.frontier.dropped_listed + cancelled
+        frontier = self.frontier
+        unread = frontier.queued_listed + frontier.dropped_listed + self._cancelled_listed
         at_least = "" if self.listing_done else "at least "
-        found = self.frontier.queued_found + len(self._cancelled) - cancelled
+        found = frontier.queued_found + self._cancelled_found
         return f"{at_least}{unread} listed pages unread" + (
             f" and {found} found links" if found else ""
         )
@@ -755,22 +761,32 @@ class _Pages:
         task = asyncio.current_task()
         assert task is not None
         try:
+            # A task created before a refusal may only start after it, when
+            # _cancel_others couldn't see it yet
+            if self.refusal is not None:
+                self._count_cancelled(entry)
+                return
             self._unanswered.add(task)
-            try:
-                if entry is self._home:
-                    response = await self._home_response(entry)
-                else:
-                    response = await self._get(entry)
-            finally:
-                self._unanswered.discard(task)
+            if entry is self._home:
+                response = await self._home_response(entry)
+            else:
+                response = await self._get(entry)
+            self._unanswered.discard(task)
             if response is not None and (node := self._node(entry, response)) is not None:
                 await self._emit_page(entry, node, response)
         except asyncio.CancelledError:
             if self.refusal is not None:
-                self._cancelled.append(entry)
+                self._count_cancelled(entry)
             raise
         finally:
+            self._unanswered.discard(task)
             self._limiter.release()
+
+    def _count_cancelled(self, entry: Entry) -> None:
+        if entry.listed:
+            self._cancelled_listed += 1
+        else:
+            self._cancelled_found += 1
 
     async def _home_response(self, entry: Entry) -> Response | None:
         """The homepage, from detection when it fetched it; requested as a fallback
@@ -860,6 +876,7 @@ class _Pages:
         if challenge:
             name = challenge_name(challenge_kind(response))
             self.refusal = f"stopped at {name} on {response.url}"
+            self._cancel_others()
         elif response.ok or response.status in GONE:
             self._last_answer, self._same_answers = None, 0
         else:
@@ -871,8 +888,7 @@ class _Pages:
                     f"stopped after {SAME_ANSWER_PAGES} pages in a row answered "
                     f"{response.status} with the same {len(response.body)}-byte page"
                 )
-        if self.refusal is not None:
-            self._cancel_others()
+                self._cancel_others()
 
     def _cancel_others(self) -> None:
         """Cancel the fetches still waiting for their page: most are waiting for their

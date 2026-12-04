@@ -627,18 +627,19 @@ def test_items_after_many_pages_without_product():
 @pytest.mark.parametrize(
     ("spec", "message"),
     [
-        ((403, ""), "12 answered 403"),
-        ((429, ""), "12 answered 429"),
-        ((503, ""), "12 answered 503"),
-        (FetchConnectionError("connection refused"), "12 failed to respond"),
+        ((403, ""), "9 answered 403"),
+        ((429, ""), "9 answered 429"),
+        ((503, ""), "9 answered 503"),
+        (FetchConnectionError("connection refused"), "9 failed to respond"),
     ],
     ids=["403", "429", "503", "transport-error"],
 )
 def test_every_page_failing_is_an_error(spec, message):
-    _, result, _ = scrape_ld(store(12, page=lambda i: spec))
+    # Fewer pages than SAME_ANSWER_PAGES, which stops a run of identical answers
+    _, result, _ = scrape_ld(store(9, page=lambda i: spec))
     [s] = result.stores
     assert s.status == "error"
-    assert f"on 0 of 12 product pages checked ({SITEMAP}): {message}" in s.errors[0]
+    assert f"on 0 of 9 product pages checked ({SITEMAP}): {message}" in s.errors[0]
     assert_fast_exit(s)
 
 
