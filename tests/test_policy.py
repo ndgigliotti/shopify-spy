@@ -22,9 +22,12 @@ from shopify_spy._policy import (
     RobotsRules,
     ThrottleSettings,
     challenge_kind,
+    challenge_name,
+    is_challenge,
     parse_retry_after,
     retry_policy_for,
 )
+from tests.flow_support import PERIMETERX_PAGE
 
 
 @pytest.fixture
@@ -927,3 +930,44 @@ _CHALLENGE_HEADER = {"cf-mitigated": "challenge"}
 def test_challenge_kind(status, headers, body, kind):
     response = Response(url="https://shop.example/", status=status, headers=headers, body=body)
     assert challenge_kind(response) == kind
+
+
+_PX = PERIMETERX_PAGE.encode()
+_CF_SCRIPT = b"<script src='/cdn-cgi/challenge-platform/h/b/orchestrate/jsch/v1'></script>"
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "kind"),
+    [
+        # PerimeterX's block page is one whatever its status
+        (307, _PX, "perimeterx"),
+        (200, _PX, "perimeterx"),
+        (403, _PX, "perimeterx"),
+        # Its title alone, or a marker alone, isn't
+        (200, b"<html><title>Access to this page has been denied</title></html>", None),
+        (200, b"<div id='px-captcha'></div><script src='/px/captcha.js'></script>", None),
+        # Cloudflare's interstitial on another status needs its challenge script too
+        (200, _interstitial("managed") + _CF_SCRIPT, "managed"),
+        # An ordinary redirect or short body
+        (307, b"", None),
+        (302, b"<html><body>Moved</body></html>", None),
+        (200, b"denied", None),
+    ],
+)
+def test_bot_check_pages_whatever_the_status(status, body, kind):
+    response = Response(url="https://shop.example/p", status=status, headers={}, body=body)
+    assert is_challenge(response) is (kind is not None)
+    assert challenge_kind(response) == kind
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"),
+    [
+        ("perimeterx", "a PerimeterX bot-check page"),
+        ("managed", "a Cloudflare managed challenge"),
+        ("unknown", "a Cloudflare challenge"),
+        (None, "a Cloudflare challenge"),
+    ],
+)
+def test_challenge_name(kind, name):
+    assert challenge_name(kind) == name

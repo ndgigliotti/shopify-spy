@@ -19,6 +19,18 @@ WOO_API = "/wp-json/wc/store/v1/products"
 FAST = {"throttle": False, "_backoff": False, "on_failure": "ignore", "platform": "shopify"}
 
 
+# A trimmed PerimeterX block page, as hannaandersson.com served it with a 307 and no
+# Location (#186)
+PERIMETERX_PAGE = (
+    "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+    "<title>Access to this page has been denied</title></head><body>"
+    "<div id='px-captcha'></div><script>window._pxAppId = 'PXtest0001';"
+    "window._pxJsClientSrc = '/test0001/init.js';</script>"
+    "<script>location.href = '/px/captcha_close?status=-1'</script></body></html>"
+)
+BOT_CHECK = (307, PERIMETERX_PAGE, {"Content-Type": "text/html"})
+
+
 def bulk_url(page: int, store: str = STORE) -> str:
     return f"{store}/products.json?limit=250&page={page}"
 

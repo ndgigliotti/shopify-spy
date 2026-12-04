@@ -819,7 +819,10 @@ def test_slow_products_json_404_leaves_the_homepage_time():
     _, result, fetcher = auto(routes, bail=0.6)
     [s] = result.stores
     assert (s.platform, s.detection, s.status, s.items) == ("woocommerce", "detected", "ok", 2)
-    assert 0.2 <= s.detection_seconds < 0.3
+    # A third of the bail time left once the probe is sent: the bail clock starts a
+    # loop step before detection does, so a slow step (a GC pause, a busy CI runner)
+    # comes out of the third and the homepage can start a little before 0.2s
+    assert 0.6 / 3 - 0.01 <= s.detection_seconds < 0.3
     assert fetcher.count(HOME) == 1
 
 
@@ -855,6 +858,110 @@ def test_slow_products_json_answer_comes_first_in_the_note():
     assert s.detection_note.startswith(
         "/products.json answered 503; the homepage had no platform markers"
     )
+
+
+def test_rate_limited_homepage_alongside_leaves_the_host_to_the_probe():
+    # #192: the first profile is refused with a 429 past --bail, and /products.json
+    # answers it past a third of the bail time, so the homepage alongside is refused
+    # too. Had the homepage retried, its retry would take the host's turn when the
+    # Retry-After pause ends, and the probe's a throttle gap later, past --bail
+    first_probe = True
+
+    async def store(request):
+        nonlocal first_probe
+        if request.url == bulk_url(1) and first_probe:
+            first_probe = False
+            await asyncio.sleep(0.5)
+        if request.identity.impersonate == DEFAULT_IMPERSONATE:
+            return 429, "", {"Retry-After": "1"}
+        if request.url == HOME:
+            return html("<body></body>")
+        return products(2) if request.url == bulk_url(1) else products(0)
+
+    fetcher = FakeFetcher({bulk_url(1): store, bulk_url(2): store, HOME: store})
+    options = {"throttle_start_delay": 0, "throttle_min_delay": 0, "throttle_jitter": 0}
+    _, result, _ = auto(fetcher, bail=1.2, throttle=True, _backoff=True, **options)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status, s.items) == ("shopify", "detected", "ok", 2)
+    # The homepage waited for the probe's verdict instead of retrying
+    assert fetcher.count(HOME) == 1
+    assert s.identity_changes == 1
+
+
+def test_homepage_alongside_queued_behind_a_rate_limit_leaves_the_host_to_the_probe():
+    # #192 again: the throttle spaces /products.json past a third of the bail time after
+    # robots.txt, so the homepage is requested alongside before the probe's 429 comes
+    # back, and waits out the host's Retry-After pause with it. Had the homepage taken
+    # the turn when the pause ends, the probe's retry would go a throttle gap later,
+    # past --bail
+    async def store(request):
+        if request.identity.impersonate == DEFAULT_IMPERSONATE:
+            return 429, "", {"Retry-After": "1"}
+        if request.url == HOME:
+            return html("<body></body>")
+        return products(2) if request.url == bulk_url(1) else products(0)
+
+    fetcher = FakeFetcher({bulk_url(1): store, bulk_url(2): store, HOME: store})
+    options = {"throttle_start_delay": 0.5, "throttle_min_delay": 0, "throttle_jitter": 0}
+    _, result, _ = auto(fetcher, bail=1.2, throttle=True, _backoff=True, **options)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status, s.items) == ("shopify", "detected", "ok", 2)
+    sent = [r.url for r in fetcher.requests]
+    assert sent[:3] == [ROBOTS, bulk_url(1), bulk_url(1)]
+
+
+def test_homepage_alongside_cut_short_before_the_probe_answers_still_reads_shopify():
+    # Both requests' stats are still empty when the homepage's cap ends it, so they
+    # compare equal: removing the homepage's by equality took the probe's out of the
+    # in-flight list, and the probe's own removal then raised (#192 under load)
+    routes = {bulk_url(1): slow(products(2), 0.5), bulk_url(2): products(0), HOME: hang()}
+    _, result, _ = auto(routes, bail=0.6)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status, s.items) == ("shopify", "detected", "ok", 2)
+
+
+def test_rate_limited_homepage_alongside_is_requested_again_without_a_verdict():
+    # The probe settles nothing, so the homepage refused alongside it gets its retry
+    routes = woo_store(
+        home=Seq([(429, "", {"Retry-After": "0"}), WOO_HOME]),
+        **{bulk_url(1): slow((404, ""), 0.5)},
+    )
+    _, result, fetcher = auto(routes, bail=0.6)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status, s.items) == ("woocommerce", "detected", "ok", 2)
+    assert fetcher.count(HOME) == 2
+
+
+def test_rate_limited_homepage_alongside_retries_once_on_the_switched_profile():
+    # The first request switches the profile as its retry would have, and the retry
+    # sent once the probe settles nothing is that retry: one more send, not a new
+    # request with its own retries on the profile just rate limited
+    async def home(request):
+        if request.identity.impersonate == DEFAULT_IMPERSONATE:
+            return 429, "", {"Retry-After": "0"}
+        return WOO_HOME
+
+    routes = woo_store(home=home, **{bulk_url(1): slow((404, ""), 0.5)})
+    _, result, fetcher = auto(routes, bail=0.6, retries=1)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status, s.items) == ("woocommerce", "detected", "ok", 2)
+    profiles = [r.identity.impersonate for r in fetcher.requests if r.url == HOME]
+    assert len(profiles) == 2
+    assert profiles[0] == DEFAULT_IMPERSONATE != profiles[1]
+    assert s.identity_changes == 1
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "retries"), [("120", 2), ("0", 0)], ids=["retry-after too long", "no retries"]
+)
+def test_rate_limited_homepage_alongside_gets_no_retry_it_wouldnt_have_had(retry_after, retries):
+    routes = woo_store(
+        home=(429, "", {"Retry-After": retry_after}), **{bulk_url(1): slow((404, ""), 0.5)}
+    )
+    _, result, fetcher = auto(routes, bail=0.6, retries=retries)
+    [s] = result.stores
+    assert (s.status, s.platform, s.detection) == ("rate_limited", "auto", "failed")
+    assert fetcher.count(HOME) == 1
 
 
 @pytest.mark.parametrize(

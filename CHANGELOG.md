@@ -50,6 +50,24 @@
 
 ### Fixed
 
+- A bot-check page served under a status other than 403, 429 or 503 is now
+  recognized as a challenge: PerimeterX's block page ("Access to this page has
+  been denied", often a 307 with no `Location`) under any status, and Cloudflare's
+  "Just a moment..." page under any status when it loads Cloudflare's challenge
+  script. It ends the request as a Cloudflare challenge always has (no retry or
+  profile switch without a proxy list), isn't counted as a successful response, so
+  a store with no other answer ends `forbidden`, and `StoreResult.challenge` is
+  `"perimeterx"` for PerimeterX's page. A robots.txt answered with one counts as
+  couldn't be fetched. A store read from its product pages (`generic`, and the
+  product-page fallbacks of `magento`, `wix`, `prestashop` and `squarespace`) now
+  stops at the first bot-check page, and after 10 pages in a row answer the same
+  error or redirect status with the same body (not a 404 or 410), rather than
+  sending page after page until the 100-page limit; its `stop_note` says where it
+  stopped and how many listed pages were left unread, and counts the page as one
+  that "answered with a bot-check page" rather than by its status
+  ([Challenge pages](docs/troubleshooting.md#challenge-pages),
+  [#186](https://github.com/ndgigliotti/shopify-spy/issues/186)).
+
 - A Shopify product list (`/products.json` or a collection) no longer ends at a page
   with fewer than 250 products. Shopify can answer a short page, or even an empty
   one, before the end of a list, and a short page used to end paging with the store
@@ -76,6 +94,20 @@
   waiting for it, while a Shopify answer from it doesn't wait on the homepage.
   The default `--bail` is unchanged
   ([#180](https://github.com/ndgigliotti/shopify-spy/issues/180)).
+- A Shopify store that rate limits one browser profile could fail detection
+  rate limited when `/products.json` was slow enough to have the homepage
+  requested alongside it: both requests were refused, the homepage's retry took
+  the host's turn when the Retry-After pause ended, and the `/products.json`
+  retry on the switched profile waited a throttle gap past `--bail`. A homepage
+  rate limited there (429 or 503) is now retried only once `/products.json`
+  settles nothing, and a homepage still waiting for its turn when
+  `/products.json` is rate limited leaves the host's next turn to that retry
+  ([#192](https://github.com/ndgigliotti/shopify-spy/issues/192)).
+- Detection no longer fails a store with an error when the homepage requested
+  alongside a slow `/products.json` runs past its time cap before either request
+  got a response: the two requests' empty counts were taken for each other, and
+  the `/products.json` answer that followed raised `list.remove(x): x not in list`
+  ([#192](https://github.com/ndgigliotti/shopify-spy/issues/192)).
 - WooCommerce paging stops at the last page the Store API's `X-WP-TotalPages`
   header names, rather than spending a request on an empty page past it
   ([#180](https://github.com/ndgigliotti/shopify-spy/issues/180)).

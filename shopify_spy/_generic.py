@@ -11,7 +11,9 @@ raises GenericError after ``PROBE_PAGES`` pages, so it reports ``error`` with th
 reason rather than ``empty``; ``ctx.no_item_reason`` holds that reason for the
 runner in case ``--bail`` stops the store first. A store that stops giving new
 items ends after ``DRY_PAGES`` more pages, partial, with ``ctx.stop_note`` saying
-how many listed pages went unread.
+how many listed pages went unread. A store that refuses its pages ends at once: at
+a bot-check page (``_policy.is_challenge``), or after ``SAME_ANSWER_PAGES`` pages in
+a row answer the same non-2xx status with the same body.
 
 ``read_pages`` is the same flow for another platform's adapter: it can read only the
 pages a ``keep`` test accepts and label the items with that platform and a ``source``.
@@ -33,6 +35,7 @@ from shopify_spy import _magento as magento
 from shopify_spy import _sitemap as sitemap
 from shopify_spy._fetch import Response
 from shopify_spy._frontier import LINKS_PER_PAGE, Entry, Frontier, extract_links, shape, trim_query
+from shopify_spy._policy import challenge_kind, challenge_name, is_challenge
 from shopify_spy._session import (
     FALLBACK,
     STORE,
@@ -53,6 +56,9 @@ SITEMAP_PATHS = ("/sitemap.xml", "/sitemap_index.xml", "/xmlsitemap.php")
 PROBE_PAGES = 50  # pages back without an item, before the first, that end the store
 HINT_AFTER = 5  # pages back without an item, before the first, that start the hint probe
 DRY_PAGES = 100  # pages back without a new item, after the first, that end the store
+# Pages in a row that answer the same non-2xx status with the same body (an unknown
+# block page, say) that end the store; a gone page (404, 410) is never one (#186)
+SAME_ANSWER_PAGES = 10
 DEAD_AFTER = 12  # pages of one URL shape without a Product that drop the shape
 READ_AHEAD = 5000  # listed URLs queued ahead of the fetches, to rank across sitemaps
 MAX_LINK_DEPTH = 3  # links from a listed page or the homepage; pagination doesn't count
@@ -137,7 +143,7 @@ async def read_pages(
         if (reason := _no_sitemap_reason(ctx, listing, pages)) is not None:
             raise GenericError(reason)
         return False  # diagnose() reports the sitemaps' 404, 403 or robots.txt
-    if pages.counts.checked == 0:
+    if pages.counts.checked == 0 and pages.refusal is None:
         return await _nothing_checked(listing, pages, product_shape)
     await pages.probe_others()
     reason = f"{pages.reason()}; {pages.stopped_by()}"
@@ -394,6 +400,7 @@ class _Counts:
     robots: int = 0  # the robots.txt-disallowed among ``skipped``
     failed: int = 0  # no response after retries
     moved: int = 0  # product pages without a Product that redirected to another path
+    challenged: int = 0  # bot-check pages, whatever their status
     statuses: Counter[int] = field(default_factory=Counter)
 
     def add(self, outcome: str | int, checked: bool, n: int = 1) -> None:
@@ -407,6 +414,8 @@ class _Counts:
             self.failed += n
         elif outcome == "moved":
             self.moved += n
+        elif outcome == "challenge":
+            self.challenged += n
         elif outcome in ("no_product", "missed"):
             self.no_product += n
         elif outcome in ("robots", "skipped"):
@@ -417,6 +426,8 @@ class _Counts:
         """The outcomes as phrases; without ``duplicates``, leaving out the pages that
         redirected to a page already fetched, which lost nothing."""
         outcomes = [f"{n} answered {status}" for status, n in sorted(self.statuses.items())]
+        if self.challenged:
+            outcomes.append(f"{self.challenged} answered with a bot-check page")
         if self.failed:
             outcomes.append(f"{self.failed} failed to respond")
         if self.robots:
@@ -431,7 +442,12 @@ class _Counts:
     def gaps(self) -> int:
         """Listed product pages that gave no item and weren't a duplicate redirect."""
         return (
-            sum(self.statuses.values()) + self.failed + self.robots + self.moved + self.no_product
+            sum(self.statuses.values())
+            + self.failed
+            + self.robots
+            + self.moved
+            + self.challenged
+            + self.no_product
         )
 
 
@@ -448,10 +464,11 @@ def listed_pages_note(counts: _Counts, items: int) -> str | None:
 
 def _fails(outcome: str | int) -> bool:
     """Whether a listed page's outcome makes the store incomplete: no response, an
-    error status other than gone, or a product page without a Product."""
+    error status other than gone, a bot-check page, or a product page without a
+    Product."""
     if isinstance(outcome, int):
         return outcome not in GONE
-    return outcome in ("failed", "missed")
+    return outcome in ("failed", "missed", "challenge")
 
 
 def _is_html(response: Response) -> bool:
@@ -466,9 +483,10 @@ class _Pages:
     Pages are queued by URL shape and fetched best shape first (see ``_frontier``).
     A shape is dropped after ``DEAD_AFTER`` 2xx pages without a Product; the
     pages stop after ``PROBE_PAGES`` fetched pages without an item before the
-    first, or ``DRY_PAGES`` fetched pages without a new item after it. Only pages
-    that cost a request count toward those limits, so a robots.txt-disallowed URL
-    or one already fetched as a redirect target moves none of them.
+    first, or ``DRY_PAGES`` fetched pages without a new item after it, and at once
+    at a refusal (``refusal``). Only pages that cost a request count toward those
+    limits, so a robots.txt-disallowed URL or one already fetched as a redirect
+    target moves none of them.
 
     A page without a Product gives its same-site links, up to ``MAX_LINK_DEPTH``
     links from a listed page or the homepage, which is queued too once the listing
@@ -518,6 +536,16 @@ class _Pages:
         self.failed = False  # a page that should have been read wasn't
         self.capped = False  # stopped at PROBE_PAGES rather than the listing's end
         self.drought = False  # stopped after DRY_PAGES pages without a new item
+        # Why the pages stopped at a refusal: a bot-check page, or SAME_ANSWER_PAGES
+        # pages in a row with the same non-2xx answer
+        self.refusal: str | None = None
+        self._last_answer: tuple[int, int] | None = None  # status and body hash
+        self._same_answers = 0  # pages in a row that gave it
+        # Fetches still waiting for their page, which a refusal cancels
+        self._unanswered: set[asyncio.Task[None]] = set()
+        # Pages whose fetch a refusal cancelled, listed and found
+        self._cancelled_listed = 0
+        self._cancelled_found = 0
         self.frontier = Frontier(ranked=not products_only)
         self.following = not products_only  # links are still queued
         self.links_dry = False  # link following ended by a drought among found pages
@@ -555,6 +583,11 @@ class _Pages:
             self._locs_iter = locs
             while await self._take_slot():
                 await self._read_ahead()
+                if self.refusal is not None:
+                    # A page came back refused while the listing was read:
+                    # _take_slot stops the store
+                    self._limiter.release()
+                    continue
                 self._maybe_seed()
                 if (entry := self.frontier.pop()) is None:
                     self._limiter.release()
@@ -671,11 +704,14 @@ class _Pages:
         queue one task per page.
         """
         await self._limiter.acquire()
-        if not (self._gave_up() or self._dry()):
+        if not (self._gave_up() or self._dry() or self.refusal is not None):
             return True
         self._limiter.release()
         if self._fetches:
             await asyncio.wait(set(self._fetches))
+        if self.refusal is not None:
+            self._stop_refused(self.refusal)
+            return False
         await self._read_ahead()  # whether the listing has more decides a drought
         if self._gave_up():
             logger.info(
@@ -702,15 +738,28 @@ class _Pages:
         self.drought = True
         # Listed pages that should have been read weren't
         self.failed = True
-        unread = self.frontier.queued_listed + self.frontier.dropped_listed
-        at_least = "" if self.listing_done else "at least "
-        found = self.frontier.queued_found
         self._drought_note = (
-            f"stopped after {DRY_PAGES} pages without a new product; "
-            f"{at_least}{unread} listed pages unread"
-            + (f" and {found} found links" if found else "")
+            f"stopped after {DRY_PAGES} pages without a new product; {self._unread()}"
         )
         self._update_note()
+
+    def _stop_refused(self, refusal: str) -> None:
+        logger.warning("%s; stopping %s", refusal, self.ctx.url)
+        self.failed = True
+        self.ctx.note("refusal", f"{refusal}; {self._unread()}")
+        # A store that refuses its pages would refuse the probe's requests too
+        if self._probe is not None:
+            self._probe.cancel()
+
+    def _unread(self) -> str:
+        """The listed pages (and found links) left unread, for a stop's note."""
+        frontier = self.frontier
+        unread = frontier.queued_listed + frontier.dropped_listed + self._cancelled_listed
+        at_least = "" if self.listing_done else "at least "
+        found = frontier.queued_found + self._cancelled_found
+        return f"{at_least}{unread} listed pages unread" + (
+            f" and {found} found links" if found else ""
+        )
 
     def _stop_following(self) -> None:
         self.following = False
@@ -720,15 +769,35 @@ class _Pages:
     async def _fetch(self, entry: Entry) -> None:
         # The slot is held until the item is handed off, which bounds the pages
         # held in memory while the consumer is slow
+        task = asyncio.current_task()
+        assert task is not None
         try:
+            # A task created before a refusal may only start after it, when
+            # _cancel_others couldn't see it yet
+            if self.refusal is not None:
+                self._count_cancelled(entry)
+                return
+            self._unanswered.add(task)
             if entry is self._home:
                 response = await self._home_response(entry)
             else:
                 response = await self._get(entry)
+            self._unanswered.discard(task)
             if response is not None and (node := self._node(entry, response)) is not None:
                 await self._emit_page(entry, node, response)
+        except asyncio.CancelledError:
+            if self.refusal is not None:
+                self._count_cancelled(entry)
+            raise
         finally:
+            self._unanswered.discard(task)
             self._limiter.release()
+
+    def _count_cancelled(self, entry: Entry) -> None:
+        if entry.listed:
+            self._cancelled_listed += 1
+        else:
+            self._cancelled_found += 1
 
     async def _home_response(self, entry: Entry) -> Response | None:
         """The homepage, from detection when it fetched it; requested as a fallback
@@ -783,7 +852,12 @@ class _Pages:
         """The page's Product node; without one, the page is counted and its links
         are queued."""
         outcome: str | int
-        if not response.ok:
+        challenge = is_challenge(response)
+        self._note_answer(response, challenge)
+        if challenge:
+            # Not its status, which may be a 2xx or a redirect
+            outcome = "challenge"
+        elif not response.ok:
             # A 404 or 410 is a listed page that no longer exists
             outcome = response.status
         else:
@@ -803,9 +877,39 @@ class _Pages:
             # 503s says nothing about whether the shape holds products
             self._record(entry.url, product=False)
         self._no_item(entry, outcome, counted=True)
-        if response.ok:
+        if response.ok and not challenge:
             self._follow(entry, response)
         return None
+
+    def _note_answer(self, response: Response, challenge: bool) -> None:
+        """Set ``refusal`` at a bot-check page, or once ``SAME_ANSWER_PAGES`` pages in
+        a row answered the same non-2xx status with the same body. A 2xx or a gone
+        page ends the run."""
+        if self.refusal is not None:
+            return
+        if challenge:
+            name = challenge_name(challenge_kind(response))
+            self.refusal = f"stopped at {name} on {response.url}"
+            self._cancel_others()
+        elif response.ok or response.status in GONE:
+            self._last_answer, self._same_answers = None, 0
+        else:
+            answer = (response.status, hash(response.body))
+            self._same_answers = self._same_answers + 1 if answer == self._last_answer else 1
+            self._last_answer = answer
+            if self._same_answers >= SAME_ANSWER_PAGES:
+                self.refusal = (
+                    f"stopped after {SAME_ANSWER_PAGES} pages in a row answered "
+                    f"{response.status} with the same {len(response.body)}-byte page"
+                )
+                self._cancel_others()
+
+    def _cancel_others(self) -> None:
+        """Cancel the fetches still waiting for their page: most are waiting for their
+        turn at the host, and would get the same answer. A page already back is
+        still read."""
+        for task in self._unanswered:
+            task.cancel()
 
     def _no_item(self, entry: Entry, outcome: str | int, *, counted: bool) -> None:
         """Count a page that gave no item: in ``counts`` if it's listed, else in
@@ -833,6 +937,7 @@ class _Pages:
             and self.dry_fetched >= HINT_AFTER
             and self._probe is None
             and self._tg is not None
+            and self.refusal is None
         ):
             # Started early, so it can finish before --bail on a slow store
             self._probe = self._tg.create_task(_probe_others(self.ctx))
@@ -983,14 +1088,17 @@ class _Pages:
         self.ctx.note("pages", note)
 
     async def probe_others(self) -> None:
-        """Run the hint probe unless it already ran during the pages, or is off."""
-        if self.hint and self._probe is None:
+        """Run the hint probe unless it already ran during the pages, is off, or the
+        pages stopped at a refusal, which the probe's requests would get too."""
+        if self.hint and self._probe is None and self.refusal is None:
             await _probe_others(self.ctx)
 
     def stopped_by(self) -> str:
         """Which limits ended the pages, and which shapes were dropped, for a store
         without an item (``--bail``'s is added by the runner)."""
-        if self.capped:
+        if self.refusal is not None:
+            parts = [self.refusal]
+        elif self.capped:
             parts = [f"stopped at the {PROBE_PAGES}-page limit for pages without a Product"]
         else:
             parts = ["no more pages listed"]

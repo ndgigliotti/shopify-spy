@@ -102,6 +102,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         # --bail, any other is served
         if path == "/robots.txt":
             return self._send(404)
+        if self.scenario.endswith("_slow") and count == 1 and path == "/products.json":
+            # Past a third of --bail, so detection requests the homepage alongside (#192)
+            time.sleep(BAIL / 3 + 0.5)
         if self.headers.get("User-Agent", "") == self.agents[0]:
             return self._send(429, headers={"Retry-After": str(BAIL + 1)})
         page = [{"id": 1, "handle": "p1", "title": "P1"}] if "page=1" in self.path else []
@@ -318,6 +321,7 @@ SCENARIOS = {
     "woo_fallback_rate_limited": _Handler._woo_fallback_rate_limited,
     "robots_rate_limited": _Handler._robots_rate_limited,
     "user_agent_rate_limited": _Handler._user_agent_rate_limited,
+    "user_agent_rate_limited_slow": _Handler._user_agent_rate_limited,
     "rate_limited_no_retry_after": _Handler._rate_limited_no_retry_after,
     "forbidden_then_rate_limited": _Handler._forbidden_then_rate_limited,
     "long_retry_after": _Handler._long_retry_after,
@@ -424,6 +428,7 @@ EXPECTED_AUTO = {
     "robots_403_hang": ("timed out", "auto", "failed"),
     # The /products.json probe switches profile on a 429, as a pinned run's page 1 does
     "user_agent_rate_limited": ("ok", "shopify", "detected"),
+    "user_agent_rate_limited_slow": ("ok", "shopify", "detected"),
 }
 
 

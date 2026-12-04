@@ -31,16 +31,34 @@ ROTATE_ON_STATUSES = frozenset({403, 429})
 # "Slow down" responses: they pause the host and raise its delay floor (HostSlot.pause)
 RATE_LIMIT_STATUSES = frozenset({429, 503})
 # Cloudflare marks its challenge responses with this header; older challenge pages
-# only have the interstitial's title
+# only have the interstitial's title, which on a status other than a refusal also
+# needs the challenge script, so an ordinary page that happens to use the title isn't one
 _CHALLENGE_TITLE = b"<title>Just a moment...</title>"
+_CHALLENGE_SCRIPT = b"/cdn-cgi/challenge-platform/"
+# PerimeterX (HUMAN) serves its block page under any status, a 307 with no Location
+# included (#186): its title, with its captcha script or app id
+_PERIMETERX_TITLE = re.compile(rb"<title>\s*Access to this page has been denied", re.I)
+_PERIMETERX_MARKERS = (b"/px/captcha", b"px-captcha", b"_pxAppId", b"captcha.px-cdn.net")
+
+
+def _perimeterx(head: bytes) -> bool:
+    return _PERIMETERX_TITLE.search(head) is not None and any(
+        marker in head for marker in _PERIMETERX_MARKERS
+    )
 
 
 def is_challenge(response: Response) -> bool:
-    """Whether a response is a bot challenge page, which only a real browser that runs
-    its script can pass: no retry or identity change gets past it."""
+    """Whether a response is a bot-check page (a Cloudflare challenge or a PerimeterX
+    block page), which only a real browser that runs its script can pass: no retry or
+    identity change gets past it."""
     if response.headers.get("cf-mitigated", "").strip().lower() == "challenge":
         return True
-    return response.status in (403, 429, 503) and _CHALLENGE_TITLE in response.body[:65536]
+    head = response.body[:65536]
+    if _perimeterx(head):
+        return True
+    if _CHALLENGE_TITLE not in head:
+        return False
+    return response.status in (403, 429, 503) or _CHALLENGE_SCRIPT in head
 
 
 # The markers Scrapling's _detect_cloudflare checks
@@ -53,10 +71,11 @@ _TURNSTILE_SCRIPT = re.compile(
 
 
 def challenge_kind(response: Response) -> str | None:
-    """The kind of Cloudflare challenge a response is, for a store's hint: the
-    challenge script's ``"non-interactive"``, ``"managed"`` or ``"interactive"``,
-    ``"turnstile"`` for a page embedding a Turnstile widget, ``"unknown"`` for a
-    challenge whose page names neither, and None for anything else.
+    """The kind of bot-check page a response is, for a store's hint:
+    ``"perimeterx"`` for a PerimeterX block page; for Cloudflare, the challenge
+    script's ``"non-interactive"``, ``"managed"`` or ``"interactive"``,
+    ``"turnstile"`` for a page embedding a Turnstile widget, or ``"unknown"`` for a
+    challenge whose page names neither; None for anything else.
 
     Only a challenge or a 403 is read, so a normal page with a Turnstile form (a
     contact page, say) isn't one.
@@ -64,11 +83,27 @@ def challenge_kind(response: Response) -> str | None:
     challenge = is_challenge(response)
     if not challenge and response.status != 403:
         return None
+    if challenge and _perimeterx(response.body[:65536]):
+        return "perimeterx"
     if (m := _CHALLENGE_TYPE.search(response.body)) is not None:
         return m.group(1).decode()
     if _TURNSTILE_SCRIPT.search(response.body):
         return "turnstile"
     return "unknown" if challenge else None
+
+
+_CHALLENGE_NAMES = {
+    "non-interactive": "a Cloudflare non-interactive challenge",
+    "managed": "a Cloudflare managed challenge",
+    "interactive": "a Cloudflare interactive challenge",
+    "turnstile": "a page with a Cloudflare Turnstile challenge",
+    "perimeterx": "a PerimeterX bot-check page",
+}
+
+
+def challenge_name(kind: str | None) -> str:
+    """A ``challenge_kind`` in words, such as "a Cloudflare managed challenge"."""
+    return _CHALLENGE_NAMES.get(kind or "", "a Cloudflare challenge")
 
 
 def now() -> float:
@@ -128,6 +163,9 @@ class HostSlot:
         # Whether a request sent since then was answered normally
         self.answered_since_slowdown = True
         self._gate = asyncio.Lock()
+        self._held_retries = 0  # rate-limit retries waiting to be sent (RetryHold)
+        self._no_held_retries = asyncio.Event()
+        self._no_held_retries.set()
 
     def _min_gap(self, image: bool = False) -> float:
         """The hard minimum gap before a request (an image download if ``image``)."""
@@ -142,19 +180,40 @@ class HostSlot:
         if self.throttle.enabled:
             self.delay = max(self.delay, self.crawl_delay)
 
+    def hold_for_retry(self) -> RetryHold:
+        """Mark a rate-limited request's retry as waiting to be sent, so requests that
+        yield to retries (``wait_turn(yields=True)``) leave it the host's next turn."""
+        return RetryHold(self)
+
+    async def retries_sent(self) -> None:
+        """Wait until no rate-limit retry is waiting to be sent."""
+        await self._no_held_retries.wait()
+
     async def wait_turn(
-        self, image: bool = False, excuse: Callable[[float], Callable[[], None]] | None = None
-    ) -> float:
+        self,
+        image: bool = False,
+        excuse: Callable[[float], Callable[[], None]] | None = None,
+        *,
+        hold: RetryHold | None = None,
+        yields: bool = False,
+    ) -> float | None:
         """Wait until the throttle allows the next request to leave; return its send time.
 
         ``excuse`` is called with the part of each wait the robots.txt delay imposes,
-        before it starts, and returns what to call if the wait is cut short.
+        before it starts, and returns what to call if the wait is cut short. ``hold``:
+        this request is that retry, released once it leaves. ``yields``: return None
+        without taking a turn while a rate-limit retry is waiting to be sent (see
+        ``retries_sent``).
         """
         async with self._gate:
             spacing: float | None = None
             # A rate limit can pause the host while we sleep out either wait, so check
             # both again until neither is left
             while True:
+                # A rate limit that came while this request waited makes the retry
+                # it paused the host for the next to go, not this request
+                if yields and self._held_retries:
+                    return None
                 if (pause := self.paused_until - now()) > 0:
                     await asyncio.sleep(pause)
                     spacing = None  # the pause slowed the host: draw at the new pace
@@ -177,6 +236,8 @@ class HostSlot:
                         undo()
                     raise
             self.last_seen = now()
+            if hold is not None:
+                hold.release()
             return self.last_seen
 
     def _draw_spacing(self, image: bool) -> float:
@@ -230,6 +291,24 @@ class HostSlot:
             self.delay = self.floor = min(doubled, self.throttle.max_delay)
         self.slowed_at = now()
         self.answered_since_slowdown = False
+
+
+class RetryHold:
+    """A rate-limited request's retry waiting to be sent (``HostSlot.hold_for_retry``)."""
+
+    def __init__(self, slot: HostSlot) -> None:
+        self._slot: HostSlot | None = slot
+        slot._held_retries += 1
+        slot._no_held_retries.clear()
+
+    def release(self) -> None:
+        """End the hold: the retry left, or won't. Releasing again does nothing."""
+        slot, self._slot = self._slot, None
+        if slot is None:
+            return
+        slot._held_retries -= 1
+        if not slot._held_retries:
+            slot._no_held_retries.set()
 
 
 def parse_retry_after(value: str | None) -> float | None:
