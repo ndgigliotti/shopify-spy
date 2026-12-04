@@ -19,9 +19,11 @@ from shopify_spy._generic import (
     HINT_AFTER,
     PROBE_PAGES,
     READ_AHEAD,
+    SAME_ANSWER_PAGES,
 )
 from shopify_spy._magento import STORE_CONFIG_PATH
 from tests.flow_support import (
+    BOT_CHECK,
     FAST,
     STORE,
     product_page,
@@ -780,7 +782,7 @@ def test_bail_with_no_page_back_times_out():
 
 def test_bail_with_rate_limited_pages_is_an_error():
     # As without --bail (test_short_all_429_listing_is_an_error)
-    routes = pages_store(spread(60), page=lambda loc: slow((429, ""), 0.2))
+    routes = pages_store(spread(60), page=lambda loc: slow((429, loc), 0.2))
     _, result, _ = scrape_ld(routes, bail=0.5, retries=0)
     [s] = result.stores
     assert s.status == "error"
@@ -1055,7 +1057,8 @@ def test_error_statuses_never_drop_a_shape(status):
     goods = [url(i) for i in range(100, 103)]
     routes = {
         SITEMAP: urlset(*gone, *goods),
-        **{loc: (status, "") for loc in gone},
+        # Bodies that differ, so the run of them isn't one repeated answer
+        **{loc: (status, loc) for loc in gone},
         **{loc: product_page(node(int(loc.rsplit("p", 1)[1]))) for loc in goods},
     }
     items, _, fetcher = scrape_ld(routes)
@@ -1160,6 +1163,86 @@ def test_a_repeated_product_is_not_new():
     assert s.status == "partial"
     assert f"stopped after {DRY_PAGES} pages without a new product" in s.stop_note
     assert len(pages_requested(fetcher)) <= 1 + DRY_PAGES + FETCH_CONCURRENCY
+
+
+# --- Refusals (#186) ---
+
+
+def test_a_bot_check_page_stops_the_store():
+    routes = store(40, page=lambda i: product_page(node(i)) if i < 6 else BOT_CHECK)
+    items, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    blocked = [u for u in pages_requested(fetcher) if int(u.rsplit("p", 1)[1]) >= 6]
+    assert len(items) == 6
+    assert 1 <= len(blocked) <= FETCH_CONCURRENCY
+    assert (s.status, s.complete, s.challenge) == ("partial", False, "perimeterx")
+    assert s.responses_by_status[307] == len(blocked)
+    for text in (s.stop_note, s.hint):
+        assert f"stopped at a PerimeterX bot-check page on {url(6)}" in text
+        assert f"; {40 - 6 - len(blocked)} listed pages unread" in text
+
+
+def test_a_bot_check_page_before_any_item_fails_with_the_challenge_hint():
+    routes = store(40, page=lambda i: BOT_CHECK)
+    _, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert len(pages_requested(fetcher)) <= FETCH_CONCURRENCY
+    assert (s.status, s.challenge) == ("error", "perimeterx")
+    assert "stopped at a PerimeterX bot-check page on" in s.errors[0]
+    assert s.hint.startswith("the store answered with a PerimeterX bot-check page")
+    # A store refusing its pages isn't probed for another platform
+    assert not fetcher.count(STORE_CONFIG)
+
+
+def test_a_store_behind_a_bot_check_page_everywhere_is_forbidden():
+    routes = {
+        ROBOTS: BOT_CHECK,
+        HOME: BOT_CHECK,
+        **{f"{STORE}{path}": BOT_CHECK for path in generic.SITEMAP_PATHS},
+    }
+    _, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert (s.status, s.challenge) == ("forbidden", "perimeterx")
+    assert s.robots_unreachable == [STORE]
+    assert s.hint.startswith("the store answered with a PerimeterX bot-check page")
+    assert len(fetcher.requests) == 2 + len(generic.SITEMAP_PATHS)
+
+
+def test_the_same_answer_on_page_after_page_stops_the_store():
+    blocked = (403, "<html>Request blocked</html>")
+    routes = store(60, page=lambda i: product_page(node(i)) if i < 3 else blocked)
+    items, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == 3
+    assert len(set(pages_requested(fetcher))) <= 3 + SAME_ANSWER_PAGES + FETCH_CONCURRENCY
+    assert (s.status, s.complete, s.challenge) == ("partial", False, None)
+    assert (
+        f"stopped after {SAME_ANSWER_PAGES} pages in a row answered 403 with the same "
+        "28-byte page; " in s.stop_note
+    )
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        lambda i: (404, "<html>Not found</html>"),  # gone pages are no refusal
+        lambda i: (410, ""),
+        lambda i: (403, f"<html>blocked {i}</html>"),  # bodies that differ
+        lambda i: (307, ""),
+    ],
+    ids=["404", "410", "403-varied", "307-every-other"],
+)
+def test_other_runs_of_non_answers_go_on(answer):
+    # A product every other page breaks a run of identical answers
+    def page(i):
+        if i >= 30 or (i % 2 and answer(i)[0] == 307):
+            return product_page(node(i))
+        return answer(i)
+
+    items, result, _ = scrape_ld(store(35, page=page))
+    [s] = result.stores
+    assert len(items) >= 5
+    assert "in a row" not in (s.stop_note or "")
 
 
 def test_robots_disallowed_pages_move_no_stop_rule(caplog, pages_made):
