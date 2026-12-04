@@ -10,6 +10,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 
 import pytest
@@ -25,6 +26,7 @@ CLIENT_RENDERED_PAGES = 60
 SALE_PAGES = 300  # mostly_categories: category pages listed before the products
 SHOP_PRODUCTS = 10
 BOT_CHECK_PAGES = 40  # bot_check: listed pages, of which the first 3 answer
+BOT_CHECK_ANSWERED = 3
 
 
 def _offer(price, availability=IN_STOCK, **extra):
@@ -253,6 +255,8 @@ _SCENARIO_PAGES = {
 class _Handler(http.server.BaseHTTPRequestHandler):
     scenario = ""
     hits: list
+    sent: list  # bot_check: the answered pages sent
+    answered: threading.Event  # bot_check: set once they all are
 
     def log_message(self, *args):
         pass
@@ -287,10 +291,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             slug = path.removeprefix("/products/")
             if s == "page_503" and slug == "scarf":
                 return self._send(503)
-            if s == "bot_check" and int(slug.removeprefix("p")) >= 3:
+            if s == "bot_check" and int(slug.removeprefix("p")) >= BOT_CHECK_ANSWERED:
+                # Held until the answered pages are out and read: the store cancels the
+                # fetches still waiting when the block page comes back, so under load
+                # an early one would leave nothing read
+                self.answered.wait(timeout=10)
+                time.sleep(0.5)
                 # PerimeterX's block page, as a 307 with no Location
                 return self._send(307, PERIMETERX_PAGE.encode())
-            return self._send(200, _page(s, slug, host))
+            self._send(200, _page(s, slug, host))
+            if s == "bot_check":
+                self.sent.append(slug)
+                if len(self.sent) >= BOT_CHECK_ANSWERED:
+                    self.answered.set()
+            return None
         return self._send(404)
 
     def _scenario_page(self, path, host):
@@ -305,7 +319,8 @@ def stores():
     servers = []
 
     def start(scenario):
-        handler = type(f"J_{scenario}", (_Handler,), {"scenario": scenario, "hits": []})
+        attrs = {"scenario": scenario, "hits": [], "sent": [], "answered": threading.Event()}
+        handler = type(f"J_{scenario}", (_Handler,), attrs)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
