@@ -40,6 +40,7 @@ from shopify_spy import _sitemap as sitemap
 from shopify_spy._fetch import Response
 from shopify_spy._frontier import (
     LINKS_PER_PAGE,
+    PRODUCT_PRIOR,
     WILDCARD_FIRST,
     Entry,
     Frontier,
@@ -48,6 +49,7 @@ from shopify_spy._frontier import (
     extract_links,
     first_segment,
     fold_path,
+    prior,
     shape,
     trim_query,
     unlikely,
@@ -632,6 +634,10 @@ class _Pages:
         self.platform = platform
         self.source = source
         self.counts = _Counts()  # listed pages
+        # The listed pages counted as no_product in ``counts``, per URL shape
+        self._blank_shapes: Counter[Shape] = Counter()
+        # A likely-product shape (or one segment of the wildcard) was dropped
+        self._likely_dropped = False
         self.found_counts = _Counts()  # pages found by links, the homepage included
         self.emitted = False
         self.sitemap_items = False  # an item came from a listed page or its links
@@ -773,6 +779,7 @@ class _Pages:
             else:
                 self.found_counts.add(outcome, checked, -1)
                 self.counts.add(outcome, checked)
+                self._count_blank(entry.url, outcome)
                 self.failed = self.failed or _fails(outcome)
         # Otherwise it's queued or in flight, and is counted as listed when it's back
 
@@ -1173,6 +1180,8 @@ class _Pages:
         checked = not self.emitted
         entry.outcome = (outcome, checked)
         (self.counts if entry.listed else self.found_counts).add(outcome, checked)
+        if entry.listed:
+            self._count_blank(entry.url, outcome)
         if entry.listed and _fails(outcome):
             self.failed = True
         if entry.listed and self.products_only:
@@ -1196,6 +1205,12 @@ class _Pages:
         ):
             # Started early, so it can finish before --bail on a slow store
             self._probe = self._tg.create_task(_probe_others(self.ctx))
+
+    def _count_blank(self, url: str, outcome: str | int) -> None:
+        """Count a listed page without a Product under its URL shape, for ``reason()``.
+        Only a ranked reader's pages are ``no_product``; a ``keep`` run's are missed."""
+        if outcome == "no_product":
+            self._blank_shapes[shape(url)] += 1
 
     def _count_found_page(self) -> None:
         self.found_pages += 1
@@ -1252,6 +1267,7 @@ class _Pages:
         if page_shape.first == WILDCARD_FIRST:
             self._record_wild(url, page_shape, stats, product)
         elif not stats.products and stats.fetched >= DEAD_AFTER:
+            self._likely_dropped |= prior(page_shape) == PRODUCT_PRIOR
             self._drop_shape(page_shape, stats.fetched, self.frontier.close(page_shape))
 
     def _record_wild(self, url: str, page_shape: Shape, stats: ShapeStats, product: bool) -> None:
@@ -1267,10 +1283,13 @@ class _Pages:
             self._wild_dead[page_shape] += 1
         if not own.closed and not own.products and own.fetched >= DEAD_AFTER:
             own.closed = True
+            # Judged on the wildcard shape, as the segment's own shape has no prior
+            self._likely_dropped |= prior(page_shape) == PRODUCT_PRIOR
             dropped = self.frontier.close_first(page_shape, first)
             self._drop_shape(page_shape._replace(first=first), own.fetched, dropped)
         if not stats.products and self._wild_dead[page_shape] >= DEAD_AFTER:
             before = self.frontier.dropped_listed
+            self._likely_dropped |= prior(page_shape) == PRODUCT_PRIOR
             dropped = self.frontier.close(page_shape)
             self._wild_dropped += self.frontier.dropped_listed - before
             self._drop_shape(page_shape, stats.fetched, dropped)
@@ -1461,9 +1480,33 @@ class _Pages:
             reason += f" ({', '.join(self.listing.roots)})"
         if outcomes := counts.outcomes():
             reason += f": {', '.join(outcomes)}"
+        if shapes := self._shapes_read():
+            reason += f"; {shapes}"
         if self.reason_prefix:
             reason = f"{self.reason_prefix}; {reason}"
         return reason
+
+    def _shapes_read(self) -> str | None:
+        """The listed pages without a Product by URL shape, up to 3, and, once the
+        reader dropped a likely-product shape for having none, how many of them are
+        in such shapes: more time is then unlikely to find a Product."""
+        if not self._blank_shapes:
+            return None
+        ranked = self._blank_shapes.most_common()
+        shown = ", ".join(f"{n} {s.pattern()}" for s, n in ranked[:3])
+        rest = len(ranked) - 3
+        more = f" and {rest} more shape{'s' if rest > 1 else ''}" if rest > 0 else ""
+        text = f"without a Product by URL shape: {shown}{more}"
+        likely = [(s, n) for s, n in ranked if prior(s) == PRODUCT_PRIOR]
+        if self._likely_dropped and likely:
+            patterns = ", ".join(s.pattern() for s, _ in likely[:3])
+            shapes = "URL shapes" if len(likely) > 1 else "a URL shape"
+            text += (
+                f"; {sum(n for _, n in likely)} of those pages are in {shapes} read as "
+                f"likely products ({patterns}), so the store's product pages may not "
+                "publish Product data"
+            )
+        return text
 
     def link_reason(self) -> str:
         """What following links from the homepage found: the pages and their outcomes."""

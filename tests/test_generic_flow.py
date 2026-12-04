@@ -636,7 +636,10 @@ def test_listing_page_counts_as_a_page_without_an_item():
     assert (
         "no schema.org Product JSON-LD or microdata on 1 of 1 product pages checked" in s.errors[0]
     )
-    assert f"checked ({SITEMAP}); no more pages listed" in s.errors[0]
+    assert (
+        f"checked ({SITEMAP}); without a Product by URL shape: 1 /collections/{{slug}}; "
+        "no more pages listed"
+    ) in s.errors[0]
 
 
 def test_single_unmatched_product_kept():
@@ -1238,6 +1241,122 @@ def test_dropped_shape_is_named_when_bail_ends_the_store():
     assert s.duration < 3
     assert DROPPED_PRODUCTS in s.errors[0]
     assert DROPPED_PRODUCTS in s.hint
+    found = re.search(
+        r"on (\d+) of \d+ product pages checked \([^)]*\); without a Product by URL shape: "
+        r"(\d+) /products/\{slug\}; (\d+) of those pages are in a URL shape read as likely "
+        r"products \(/products/\{slug\}\), so the store's product pages may not publish "
+        r"Product data; dropped 1 URL shape",
+        s.errors[0],
+    )
+    assert found, s.errors[0]
+    assert found[1] == found[2] == found[3]
+
+
+# The clause reason() adds for a ranked reader without an item
+CLAUSE = re.compile(r"; without a Product by URL shape: ([^;]*?)(?: and (\d+) more shapes?)?;")
+
+
+def shapes_clause(error):
+    """The (count, pattern) pairs the clause shows, and how many more shapes it names."""
+    found = CLAUSE.search(error)
+    assert found, error
+    shown = [part.split(" ", 1) for part in found[1].split(", ")]
+    return [(int(n), pattern) for n, pattern in shown], int(found[2] or 0)
+
+
+def checked_count(error):
+    return int(re.search(r"on (\d+) of \d+ product pages checked", error)[1])
+
+
+LIKELY = "read as likely products"
+
+
+def test_no_item_at_the_page_limit_names_the_shapes_read():
+    _, result, _ = scrape_ld(pages_store(spread(PROBE_PAGES + 50)))
+    [s] = result.stores
+    assert f"stopped at the {PROBE_PAGES}-page limit" in s.errors[0]
+    shown, more = shapes_clause(s.errors[0])
+    assert len(shown) == 3
+    assert more == 7
+    assert " and 7 more shapes; " in s.errors[0]
+    assert all(pattern.endswith("/{slug}") for _, pattern in shown)
+    assert [n for n, _ in shown] == sorted((n for n, _ in shown), reverse=True)
+    # Ten default-prior shapes of a few pages each: none dropped, no likely-product clause
+    assert LIKELY not in s.errors[0]
+
+
+def test_four_shapes_name_one_more_shape():
+    locs = [
+        f"{STORE}/{name}/page{j}"
+        for name in ("a", "b", "c", "d")
+        for j in range(4 - "abcd".index(name))
+    ]
+    _, result, _ = scrape_ld(pages_store(locs))
+    [s] = result.stores
+    shown, more = shapes_clause(s.errors[0])
+    assert shown == [(4, "/a/{slug}"), (3, "/b/{slug}"), (2, "/c/{slug}")]
+    assert more == 1
+    assert (
+        "; without a Product by URL shape: 4 /a/{slug}, 3 /b/{slug}, 2 /c/{slug} and 1 more shape; "
+        in s.errors[0]
+    )
+
+
+def test_the_shapes_clause_counts_only_listed_pages_when_links_are_followed():
+    listed = [f"{STORE}/c/a", f"{STORE}/c/b", f"{STORE}/d/x"]
+    found = ["/e/one", "/e/two"]
+    routes = {
+        **pages_store(listed),
+        HOME: links(*found),
+        **{f"{STORE}{path}": blank_page() for path in found},
+    }
+    _, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert all(fetcher.count(f"{STORE}{path}") for path in found)
+    assert "then followed links from the homepage: 3 pages checked" in s.errors[0]
+    shown, more = shapes_clause(s.errors[0])
+    assert shown == [(2, "/c/{slug}"), (1, "/d/{slug}")]
+    assert more == 0
+    assert sum(n for n, _ in shown) == checked_count(s.errors[0]) == 3
+
+
+def test_a_dropped_likely_product_shape_says_the_pages_may_not_publish_product_data(
+    monkeypatch, caplog
+):
+    # fischersports: every /{slug}/{num} product page answers without a Product
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+    products = [f"{STORE}/stick-model-{k}/9002973{k:06d}" for k in range(30)]
+    categories = [f"{STORE}/hockey/goalie-sticks-{k}" for k in range(20)]
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        _, result, _ = scrape_ld(pages_store(categories + products))
+    [s] = result.stores
+    assert s.status == "error"
+    assert "Dropping URL shape /{slug}/{num}" in caplog.text
+    shown, _ = shapes_clause(s.errors[0])
+    assert (DEAD_AFTER, "/{slug}/{num}") in shown
+    assert (
+        f"; {DEAD_AFTER} of those pages are in a URL shape {LIKELY} (/{{slug}}/{{num}}), "
+        "so the store's product pages may not publish Product data; no more pages listed"
+    ) in s.errors[0]
+
+
+def test_blank_pagination_pages_alone_are_no_likely_product_clause():
+    pagination = [f"{STORE}/damen-schuhe-{k}/2" for k in range(5)]
+    _, result, _ = scrape_ld(pages_store(pagination + spread(PROBE_PAGES + 10)))
+    [s] = result.stores
+    assert f"stopped at the {PROBE_PAGES}-page limit" in s.errors[0]
+    shown, _ = shapes_clause(s.errors[0])
+    assert shown[0] == (5, "/{slug}/{num}")
+    assert LIKELY not in s.errors[0]
+
+
+def test_a_keep_run_names_no_url_shape(read_pages):
+    read_pages(keep=is_product, product_shape=SHAPE)
+    _, result, _ = scrape_ld(store(3, page=lambda i: blank_page()))
+    [s] = result.stores
+    assert s.status == "error"
+    assert "no schema.org Product JSON-LD or microdata on 3 of 3" in s.errors[0]
+    assert "by URL shape" not in s.errors[0]
 
 
 def test_drought_stops_a_store_that_gives_no_new_item(caplog):
@@ -2002,7 +2121,7 @@ def test_read_pages_with_urls_and_no_item_raises_even_without_a_sitemap(drained)
     assert s.status == "error"
     assert (
         f"GenericError: {PREFIX}; no schema.org Product JSON-LD or microdata on 1 of 1 "
-        "product pages checked; no more pages listed"
+        "product pages checked; without a Product by URL shape: 1 /{slug}; no more pages listed"
     ) in s.errors[0]
     assert page in requested(fetcher)
 
@@ -2012,7 +2131,10 @@ def test_read_pages_with_urls_and_no_item_names_the_sitemaps(drained):
     _, result, _ = scrape_ld(store(2, page=lambda i: blank_page()))
     [s] = result.stores
     assert s.status == "error"
-    assert f"2 of 2 product pages checked ({SITEMAP}); no more pages listed" in s.errors[0]
+    assert (
+        f"2 of 2 product pages checked ({SITEMAP}); without a Product by URL shape: "
+        "2 /products/{slug}; no more pages listed"
+    ) in s.errors[0]
 
 
 def test_reason_prefix_starts_the_bail_reason(drained):

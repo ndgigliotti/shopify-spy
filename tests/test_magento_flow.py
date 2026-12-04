@@ -638,7 +638,8 @@ def test_404_with_pages_without_product_data_names_both_reasons():
     assert store.status == "error"
     assert last_error(store) == (
         f"{GRAPHQL_404}; no schema.org Product JSON-LD or microdata on 2 of 2 product pages "
-        f"checked ({SITEMAP}); no more pages listed; then followed links from the homepage: "
+        f"checked ({SITEMAP}); without a Product by URL shape: 2 /{{slug}}.html; "
+        "no more pages listed; then followed links from the homepage: "
         "1 pages checked, none with a Product: 1 answered 404"
     )
 
