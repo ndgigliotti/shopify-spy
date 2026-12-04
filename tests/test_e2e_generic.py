@@ -288,24 +288,28 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if path == "/blog/hello":
             return self._send(200, _html())
         if path.startswith("/products/"):
-            slug = path.removeprefix("/products/")
-            if s == "page_503" and slug == "scarf":
-                return self._send(503)
-            if s == "bot_check" and int(slug.removeprefix("p")) >= BOT_CHECK_ANSWERED:
-                # Held until the answered pages are out and read: the store cancels the
-                # fetches still waiting when the block page comes back, so under load
-                # an early one would leave nothing read
-                self.answered.wait(timeout=10)
-                time.sleep(0.5)
-                # PerimeterX's block page, as a 307 with no Location
-                return self._send(307, PERIMETERX_PAGE.encode())
-            self._send(200, _page(s, slug, host))
-            if s == "bot_check":
-                self.sent.append(slug)
-                if len(self.sent) >= BOT_CHECK_ANSWERED:
-                    self.answered.set()
-            return None
+            return self._product(path.removeprefix("/products/"), host)
         return self._send(404)
+
+    def _product(self, slug, host):
+        s = self.scenario
+        if s == "page_503" and slug == "scarf":
+            return self._send(503)
+        if s != "bot_check":
+            return self._send(200, _page(s, slug, host))
+        if int(slug.removeprefix("p")) >= BOT_CHECK_ANSWERED:
+            # Held until the answered pages are out and read: the store cancels the
+            # fetches still waiting when the block page comes back, so under load
+            # an early one would leave nothing read
+            self.answered.wait(timeout=10)
+            time.sleep(0.5)
+            # PerimeterX's block page, as a 307 with no Location
+            return self._send(307, PERIMETERX_PAGE.encode())
+        self._send(200, _page(s, slug, host))
+        self.sent.append(slug)
+        if len(self.sent) >= BOT_CHECK_ANSWERED:
+            self.answered.set()
+        return None
 
     def _scenario_page(self, path, host):
         """A page of the link-following scenarios, or None for the shared routes."""
