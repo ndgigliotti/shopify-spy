@@ -74,6 +74,6 @@ A wrong flag, a value out of range or a malformed URL argument stops the CLI
 before anything is scraped, with the reason on one line. Read the message and
 `spy scrape --help`, fix the command, and run it again. Exit codes are listed
 under
-[Exit status](https://github.com/ndgigliotti/shopify-spy/blob/v0.7.0/docs/troubleshooting.md#exit-status).
+[Exit status](https://github.com/ndgigliotti/shopify-spy/blob/v0.8.0/docs/troubleshooting.md#exit-status).
 
-More: [Troubleshooting](https://github.com/ndgigliotti/shopify-spy/blob/v0.7.0/docs/troubleshooting.md#store-statuses).
+More: [Troubleshooting](https://github.com/ndgigliotti/shopify-spy/blob/v0.8.0/docs/troubleshooting.md#store-statuses).
