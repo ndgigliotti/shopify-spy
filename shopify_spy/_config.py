@@ -5,6 +5,7 @@ with ``Config.to_kwargs()``.
 """
 
 import difflib
+import re
 from collections.abc import Mapping
 from enum import StrEnum
 from pathlib import Path
@@ -19,6 +20,13 @@ from shopify_spy._utils import blank_to_none
 
 OutputFormat = Literal["json", "jsonl", "csv", "xlsx", "xml"]
 OutputSchema = Literal["native", "unified"]
+
+# fullmatch, not match with "$": "$" also matches before a trailing newline
+_RUN_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,99}")
+# Windows reserves these device names even with an extension ("nul.x_<TS>.jsonl")
+_WINDOWS_RESERVED = frozenset(
+    ["CON", "PRN", "AUX", "NUL"] + [f"{dev}{n}" for dev in ("COM", "LPT") for n in range(10)]
+)
 
 
 class Platform(StrEnum):
@@ -59,6 +67,23 @@ class OutputConfig(_Section):
     format: OutputFormat = "jsonl"
     schema_: OutputSchema | None = Field(default=None, alias="schema")  # None = format's
     images_subdir: str = "images"
+    name: str | None = None  # File name before the timestamp; None = the store's host
+
+    @field_validator("name")
+    @classmethod
+    def _check_name(cls, value: str | None) -> str | None:
+        value = blank_to_none(value)
+        if value is None:
+            return None
+        if not _RUN_NAME_RE.fullmatch(value):
+            raise ValueError(
+                "use 1 to 100 of the characters A-Z a-z 0-9 . _ + -, "
+                "starting with a letter or digit"
+            )
+        device = value.split(".", 1)[0].upper()
+        if device in _WINDOWS_RESERVED:
+            raise ValueError(f"{device} is a reserved device name on Windows")
+        return value
 
     @property
     def images_dir(self) -> Path:
@@ -183,6 +208,7 @@ output:
   format: jsonl       # Output format: json, jsonl, csv, xlsx, xml
   # schema: unified   # native (as scraped) or unified (row per variant; csv and xlsx always)
   images_subdir: images  # Subdirectory for downloaded images
+  # name: weekly-prices  # File name before the timestamp (default: the store's host)
 
 network:
   concurrent_requests: 16  # Concurrent requests per host

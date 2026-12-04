@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import logging
+import re
 import signal
 import sys
 import time
@@ -214,7 +215,9 @@ SCRAPE_EPILOG = "\n\n".join(
         "(every item of two stores, as CSV)",
         "Results: items go to <output>/data/; each run also writes a status file (every "
         f"store's status and item count) to <output>/status/, and images to {_IMAGES_DIR}. "
-        "--peek writes nothing.",
+        "Files are named after the store's host (the first host and a count of the others "
+        "for several stores, or --name) and the run's UTC start time, as "
+        "allbirds-com_2024-01-15T10-30-00+00-00.jsonl. --peek writes nothing.",
         "Exit status: 0 when any store produced items (failed stores are listed); 1 when "
         "none did, the output couldn't be written, or the input was invalid (no URLs or "
         "no valid --url-file lines, a bad --proxy, --proxy-file or --impersonate, an "
@@ -348,6 +351,16 @@ def scrape(
             "--output",
             "-o",
             help=f"Output directory for results (default: {_OUTPUT_DIR}).",
+            rich_help_panel=OUTPUT_PANEL,
+        ),
+    ] = None,
+    name: Annotated[
+        str | None,
+        typer.Option(
+            "--name",
+            help="File name before the timestamp, for the data, status and log files: "
+            "1 to 100 of A-Z a-z 0-9 . _ + - (default: the store's host with dots as "
+            "hyphens, or the first host and a count such as allbirds-com+2).",
             rich_help_panel=OUTPUT_PANEL,
         ),
     ] = None,
@@ -578,6 +591,7 @@ def scrape(
         collections=collections,
         images=images,
         output=output,
+        name=name,
         format=format,
         schema=schema,
         concurrent=concurrent,
@@ -861,6 +875,7 @@ def apply_cli_overrides(
     min_delay: float | None = None,
     image_delay: float | None = None,
     peek: bool = False,
+    name: str | None = None,
 ) -> tuple[Any, dict[tuple[str, str], str]]:
     """Merge CLI options into the config file's raw data. ``None`` keeps the file's
     value.
@@ -872,6 +887,7 @@ def apply_cli_overrides(
     if not isinstance(data, dict):
         return data, {}
     user_agent = blank_to_none(user_agent)
+    name = blank_to_none(name)
     given = [
         ("scrape", "platform", "--platform", platform),
         ("scrape", "products", "--products", products),
@@ -880,6 +896,7 @@ def apply_cli_overrides(
         ("scrape", "limit", "--limit", limit),
         ("scrape", "bail", "--bail", bail),
         ("output", "dir", "--output", output),
+        ("output", "name", "--name", name),
         ("output", "format", "--format", format),
         ("output", "schema", "--schema", schema),
         ("network", "concurrent_requests", "--concurrent", concurrent),
@@ -1036,7 +1053,7 @@ def run_scrape(
     status_file: Path | None = None
     writer: ItemWriter | None = None
     if not peek:
-        writer, status_file, log_file = _prepare_files(config, output_dir)
+        writer, status_file, log_file = _prepare_files(config, output_dir, urls)
 
     kwargs: dict[str, Any] = config.to_kwargs()
     kwargs["on_failure"] = "ignore"
@@ -1113,14 +1130,16 @@ def run_scrape(
     _exit_on_zero_items(out, stores, config, multi=multi, paths=paths)
 
 
-def _prepare_files(config: Config, output_dir: Path) -> tuple[ItemWriter, Path, Path]:
+def _prepare_files(
+    config: Config, output_dir: Path, urls: list[str]
+) -> tuple[ItemWriter, Path, Path]:
     """Create the output directories and reserve the run's file names; return the data
     writer and the status and log file paths."""
     _make_dir(output_dir)
     if config.scrape.images:
         _make_dir(output_dir / config.output.images_subdir)
     timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H-%M-%S+00-00")
-    name = f"{config.scrape.platform.value}_spider"
+    name = _run_name(urls, config.output.name)
     ext = EXTENSIONS[config.output.format]
     log_dir = _log_dir()
     stem = _reserve_stem(f"{name}_{timestamp}", output_dir, ext, log_dir)
@@ -1128,6 +1147,36 @@ def _prepare_files(config: Config, output_dir: Path) -> tuple[ItemWriter, Path, 
         output_dir / "data" / f"{stem}{ext}", config.output.format, schema=config.output.schema_
     )
     return writer, output_dir / "status" / f"{stem}_status.json", log_dir / f"{stem}.log"
+
+
+_MAX_NAME = 100
+_UNSAFE_NAME_CHARS = re.compile(r"[^a-z0-9-]+")
+
+
+def _run_name(urls: list[str], name: str | None) -> str:
+    """The run's file name before the timestamp: ``name`` if given, else the first
+    store's host, plus ``+N`` for N other hosts, cut to 100 characters."""
+    if name is not None:
+        return name
+    hosts = list(dict.fromkeys(_name_host(url) for url in urls))
+    if not hosts:
+        return "store"
+    suffix = f"+{len(hosts) - 1}" if len(hosts) > 1 else ""
+    return hosts[0][: _MAX_NAME - len(suffix)].rstrip("-") + suffix
+
+
+def _name_host(url: str) -> str:
+    """A URL's host as a file name part: lowercase, no leading ``www.``, punycode, and
+    every dot or other character outside ``[a-z0-9-]`` turned into ``-``, so the
+    extension holds the name's only dot (and Windows never sees a ``:``)."""
+    parsed = normalize_url(url)
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    try:
+        host = host.encode("idna").decode("ascii")
+    except UnicodeError:
+        pass  # A label too long for the codec; the substitution below still makes it safe
+    host = _UNSAFE_NAME_CHARS.sub("-", host.lower()).strip("-") or "store"
+    return host if parsed.port is None else f"{host}-{parsed.port}"
 
 
 def _print_settings(stores: int, config: Config, output_dir: Path) -> None:
