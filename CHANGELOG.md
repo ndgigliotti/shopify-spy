@@ -76,6 +76,14 @@
   waiting for it, while a Shopify answer from it doesn't wait on the homepage.
   The default `--bail` is unchanged
   ([#180](https://github.com/ndgigliotti/shopify-spy/issues/180)).
+- A Shopify store that rate limits one browser profile could fail detection
+  rate limited when `/products.json` was slow enough to have the homepage
+  requested alongside it: both requests were refused, the homepage's retry took
+  the host's turn when the Retry-After pause ended, and the `/products.json`
+  retry on the switched profile waited a throttle gap past `--bail`. A homepage
+  rate limited there (429 or 503) is now retried only once `/products.json`
+  settles nothing
+  ([#192](https://github.com/ndgigliotti/shopify-spy/issues/192)).
 - WooCommerce paging stops at the last page the Store API's `X-WP-TotalPages`
   header names, rather than spending a request on an empty page past it
   ([#180](https://github.com/ndgigliotti/shopify-spy/issues/180)).
