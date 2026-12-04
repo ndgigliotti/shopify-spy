@@ -83,7 +83,6 @@ MAX_LINK_PAGES = 1000  # link-found pages without a Product before links stop be
 # Distinct product names one identifier (a SKU, say) may carry before it's taken for a
 # theme's filler value and no longer dedupes; room for a product in nine languages
 IDENTITY_NAMES = 10
-_GTINS = ("gtin", "gtin13", "gtin14", "gtin12", "gtin8")
 _PLACEHOLDERS = frozenset(
     {"", "null", "none", "n/a", "na", "undefined", "-", "does not apply", "not applicable"}
 )
@@ -108,8 +107,7 @@ def _identity_key(node: dict[str, Any]) -> str | None:
     brands = jsonld.brand_names(node)
 
     def value(key: str) -> str | None:
-        found = jsonld.text(node.get(key))
-        found = found.strip() if found is not None else ""
+        found = (jsonld.text(node.get(key)) or "").strip()
         folded = found.casefold()
         if folded in _PLACEHOLDERS or not found.strip("0") or folded in brands:
             return None
@@ -119,7 +117,7 @@ def _identity_key(node: dict[str, Any]) -> str | None:
         return f"group:{found}"
     if found := value("sku"):
         return f"sku:{found}"
-    if found := next(filter(None, map(value, _GTINS)), None):
+    if found := next(filter(None, map(value, jsonld.GTINS)), None):
         return f"gtin:{found}"
     if found := value("mpn"):
         return f"mpn:{found}"
@@ -416,15 +414,16 @@ class _Listing:
         robots.txt-listed ones read that didn't."""
         on_site, cross_host = await self._robots_sitemaps()
         found, unread = await self._read_all(on_site)
+        if found and unread:
+            logger.info("Some robots.txt sitemaps were unreadable for %s", self.ctx.url)
+        if not found:
+            for path in self.paths:
+                if (doc := await self._read(f"{self.ctx.url}{path}")) is not None:
+                    found = [doc]
+                    break
         if found:
-            if unread:
-                logger.info("Some robots.txt sitemaps were unreadable for %s", self.ctx.url)
             self._skip(*cross_host)
             return found, unread
-        for path in self.paths:
-            if (doc := await self._read(f"{self.ctx.url}{path}")) is not None:
-                self._skip(*cross_host)
-                return [doc], unread
         found, more = await self._read_all(cross_host)
         return found, unread + more
 
@@ -914,16 +913,10 @@ class _Pages:
                 break
             if paged or url in self._held or not self.listing.contains(url):
                 continue
-            if not shape(url).first or self._seen(url):
+            if not shape(url).first or self.frontier.known(url):
                 continue
             self._held[url] = (entry.depth + 1, entry.from_sitemap)
             added += 1
-
-    def _seen(self, url: str) -> bool:
-        try:
-            return canonicalize_url(url) in self.frontier.seen
-        except ValueError:
-            return True
 
     def _release_held(self) -> int:
         """Queue the held links whose shape has given a product; how many were new."""

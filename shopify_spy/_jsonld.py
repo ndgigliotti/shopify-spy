@@ -262,17 +262,15 @@ class _Graph:
         except ValueError:
             return ref
 
-    def brand_names(self, node: dict[str, Any]) -> set[str]:
-        """``brand_names`` with ``@id`` references looked up in the page's graph."""
-        return brand_names(node, lambda ref: self.nodes.get(self.key(ref)))
-
     def rating_block(self, node: dict[str, Any]) -> bool:
         """Whether a node is a review widget's shop-wide rating block, written as a
         Product named like its brand, with no ``offers`` and no ``sku``."""
         if is_group(node) or _sold(node):
             return False
         found = name(node.get("name"))
-        return found is not None and found.casefold() in self.brand_names(node)
+        return found is not None and found.casefold() in brand_names(
+            node, lambda ref: self.nodes.get(self.key(ref))
+        )
 
     def split_variants(
         self, products: list[dict[str, Any]]

@@ -30,6 +30,8 @@ UNLIKELY_SEGMENTS = frozenset(
      "contact", "help", "faq", "terms", "privacy", "policies", "pages", "search", "tag",
      "tags", "career", "careers", "jobs", "events", "calendar", "community", "content"}
 )  # fmt: skip
+# Segments a listed shape keeps as they are: never a locale, never pooled
+KNOWN_SEGMENTS = PRODUCT_SEGMENTS | UNLIKELY_SEGMENTS
 PRODUCT_PRIOR = 0.5
 UNLIKELY_PRIOR = 0.05
 DEFAULT_PRIOR = 0.2
@@ -95,7 +97,7 @@ def _segments(url: str) -> list[str]:
     segments = [s for s in urllib.parse.urlsplit(url).path.split("/") if s]
     lead = segments[0].lower() if segments else ""
     # A listed segment is kept, so /dp/B000123 stays a product shape
-    if _LOCALE.match(lead) and lead not in PRODUCT_SEGMENTS | UNLIKELY_SEGMENTS:
+    if _LOCALE.match(lead) and lead not in KNOWN_SEGMENTS:
         segments = segments[1:]
     return segments
 
@@ -120,7 +122,7 @@ def shape(url: str) -> Shape:
     if (
         len(segments) == 2
         and last_class == "num"
-        and first not in PRODUCT_SEGMENTS | UNLIKELY_SEGMENTS
+        and first not in KNOWN_SEGMENTS
         and len(_TOKEN_SPLIT.split(segments[0])) >= 2
     ):
         first = WILDCARD_FIRST
@@ -224,6 +226,13 @@ class Frontier:
         entry.queued = True
         self._count(entry, 1)
         return True
+
+    def known(self, url: str) -> bool:
+        """Whether ``url`` was queued already, or can't be (it doesn't parse)."""
+        try:
+            return canonicalize_url(url) in self.seen
+        except ValueError:
+            return True
 
     def _count(self, entry: Entry, n: int) -> None:
         if entry.listed:
