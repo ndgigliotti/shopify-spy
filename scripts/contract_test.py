@@ -447,8 +447,7 @@ def strip_status(status):
     s = {k: v for k, v in status.items() if k not in ("duration_seconds", "log_file")}
     # Detection time varies run to run, like duration_seconds
     s["urls"] = [
-        {k: v for k, v in u.items() if k != "detection_seconds"} if isinstance(u, dict) else u
-        for u in status.get("urls", [])
+        {k: v for k, v in u.items() if k != "detection_seconds"} for u in status.get("urls", [])
     ]
     return s
 
