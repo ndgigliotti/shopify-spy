@@ -35,10 +35,11 @@ from shopify_spy import _shopify as shopify
 from shopify_spy import _wix as wix
 from shopify_spy import _woocommerce as woocommerce
 from shopify_spy._fetch import Response
-from shopify_spy._policy import is_challenge, now
+from shopify_spy._policy import RATE_LIMIT_STATUSES, is_challenge, now, parse_retry_after
 from shopify_spy._proxies import ProxySnapshot
 from shopify_spy._session import (
     DETECT_HOMEPAGE,
+    DETECT_HOMEPAGE_ALONGSIDE,
     DETECT_PROBE,
     DETECT_PRODUCTS,
     RequestFailed,
@@ -203,6 +204,12 @@ class _Detection:
         # The 2xx page /products.json ended on, past any redirect
         self.landed: Response | None = None
 
+    def done_with(self, stats: StoreStats) -> None:
+        """Take a request's stats out of ``in_flight``."""
+        # By identity: StoreStats compare by value, so the probe's and the homepage's,
+        # both still empty, are equal and list.remove would take the wrong one (#192)
+        self.in_flight = [s for s in self.in_flight if s is not stats]
+
     def note(self, fact: str, *, inconclusive: bool = True) -> None:
         self.facts.append(fact)
         self.inconclusive = self.inconclusive or inconclusive
@@ -308,7 +315,7 @@ class _Detection:
         else:
             if (outcome := _outcome(response)) is not None:
                 self.note_products(f"/products.json {outcome}")
-        self.in_flight.remove(self.products_stats)
+        self.done_with(self.products_stats)
         if self.waiting_on == "/products.json and the homepage":
             self.waiting_on = "the homepage"
         self.answered = not _refused(response)
@@ -328,13 +335,14 @@ class _Detection:
     async def homepage(self) -> str | None:
         """Step 2, then step 3 when the markers don't settle it."""
         url = f"{self.ctx.url}/"
-        self.identity_before = copy.copy(self.session.identity)
-        if self.session.proxy is not None:
-            self.proxy_before = self.session.proxy.snapshot()
-        response, why = await self.fetch_homepage(url)
-        found = _page_markers(response) if why is None else []
+        self.save_identity()
+        alongside = self.pending is not None
+        response, why, found = await self.fetch_marked(url)
         if (platform := await self.products_verdict(found)) is not None:
             return platform
+        if alongside and self.retry_deferred(response):
+            # The retry the first request ended without: it switched for it already
+            response, why, found = await self.fetch_marked(url, attempt=1)
         if why is not None:
             return await self.no_homepage(why)
         if response is None:  # robots.txt disallows it
@@ -364,6 +372,28 @@ class _Detection:
         if response.ok and not found:
             self.note("the homepage had no platform markers", inconclusive=False)
         return await self.read_markers(found)
+
+    async def fetch_marked(
+        self, url: str, attempt: int = 0
+    ) -> tuple[Response | None, str | None, list[str]]:
+        """``fetch_homepage`` and the platforms the response's markers name."""
+        response, why = await self.fetch_homepage(url, attempt)
+        return response, why, _page_markers(response) if why is None else []
+
+    def retry_deferred(self, response: Response | None) -> bool:
+        """Whether a homepage requested alongside /products.json, which settled
+        nothing, gets the retry of a rate limit it was left without
+        (DETECT_HOMEPAGE_ALONGSIDE): one it would otherwise have had."""
+        if response is None or response.status not in RATE_LIMIT_STATUSES:
+            return False
+        if is_challenge(response):
+            return False
+        retry = self.session.retry
+        retry_after = parse_retry_after(response.headers.get("retry-after"))
+        # No cap: a rate limit's Retry-After wait is excused from --bail
+        return retry.should_retry_status(response.status, 0) and not retry.retry_after_too_long(
+            retry_after, None
+        )
 
     async def get_within(self, share: float, url: str, **kwargs: Any) -> Response | None:
         """``session.get`` capped, with --bail, at ``share`` of the store's remaining
@@ -402,11 +432,14 @@ class _Detection:
             assert budget is not None
             raise _CapExpired(budget) from None
 
-    async def fetch_homepage(self, url: str) -> tuple[Response | None, str | None]:
+    async def fetch_homepage(
+        self, url: str, attempt: int = 0
+    ) -> tuple[Response | None, str | None]:
         """The homepage's response, or why there is none when it failed or ran past
         its time cap: with --bail, half the store's remaining bail time, since a slow
         homepage leaves the JSON endpoints time to answer. A response /products.json
-        was redirected to is reused rather than fetched again."""
+        was redirected to is reused rather than fetched again. ``attempt``: retries
+        already spent, see ``StoreSession.get``."""
         known = None
         if self.landed is not None:
             known = {canonicalize_url(self.landed.url): self.landed}
@@ -415,8 +448,9 @@ class _Detection:
             "the homepage" if self.pending is None else "/products.json and the homepage"
         )
         try:
+            kind = DETECT_HOMEPAGE if self.pending is None else DETECT_HOMEPAGE_ALONGSIDE
             response = await self.get_within(
-                0.5, url, kind=DETECT_HOMEPAGE, stats=self.homepage_stats, known=known
+                0.5, url, kind=kind, stats=self.homepage_stats, known=known, attempt=attempt
             )
         except _CapExpired as exc:
             response, why = None, f"no answer from {url} within {exc.budget:.1f}s"
@@ -435,7 +469,7 @@ class _Detection:
                 self.homepage_stats.responses += 1
                 self.homepage_stats.by_status[response.status] += 1
         # Not in a finally: a cancellation leaves it in, for detect() to join
-        self.in_flight.remove(self.homepage_stats)
+        self.done_with(self.homepage_stats)
         return response, why
 
     async def refused_homepage(self, why: str) -> str | None:
@@ -469,6 +503,12 @@ class _Detection:
             return self.failed(why)
         self.restore_identity()
         return await self.probe(_BLIND_PROBES) or self.not_detected()
+
+    def save_identity(self) -> None:
+        """Note the profile and proxy ``restore_identity`` returns to."""
+        self.identity_before = copy.copy(self.session.identity)
+        if self.session.proxy is not None:
+            self.proxy_before = self.session.proxy.snapshot()
 
     def restore_identity(self) -> None:
         """Undo the homepage's profile and proxy switches: a store that refuses its HTML

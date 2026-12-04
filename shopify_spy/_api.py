@@ -606,7 +606,9 @@ _SCRAPE_DOC = """
             bail-length limit (not counting the waits robots.txt Crawl-delay or
             Request-rate puts between its requests), in which the homepage is
             requested alongside a ``/products.json`` that hasn't answered after a
-            third of the remaining time, and gets half the time left; then
+            third of the remaining time, and gets half the time left (rate
+            limited there, it is retried only once ``/products.json`` settles
+            nothing); then
             scraping gets the full bail, so a slow store can take up to twice as
             long to give up.
             A Retry-After longer than 60s isn't waited out or retried: it pauses
