@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
+from shopify_spy._policy import challenge_name
+
 if TYPE_CHECKING:
     from shopify_spy._session import StoreStats
 
@@ -152,9 +154,10 @@ class StoreResult:
     # listed pages unread". It can sit on a complete store, explaining a known gap; None
     # when nothing is known missing
     stop_note: str | None = None
-    # The kind of Cloudflare challenge the store answered with, from the page: the
-    # challenge script's "non-interactive", "managed" or "interactive", "turnstile"
-    # for a page embedding a Turnstile widget, or "unknown"; None without a challenge
+    # The kind of bot-check page the store answered with: "perimeterx" for a
+    # PerimeterX block page; for Cloudflare, the challenge script's "non-interactive",
+    # "managed" or "interactive", "turnstile" for a page embedding a Turnstile widget,
+    # or "unknown"; None without one
     challenge: str | None = None
     # Only detection's homepage request got the challenge
     challenged_homepage_only: bool = False
@@ -232,18 +235,10 @@ def fallback_hint(store: StoreResult) -> str | None:
     return detected or store.stop_note
 
 
-_CHALLENGE_NAMES = {
-    "non-interactive": "a Cloudflare non-interactive challenge",
-    "managed": "a Cloudflare managed challenge",
-    "interactive": "a Cloudflare interactive challenge",
-    "turnstile": "a page with a Cloudflare Turnstile challenge",
-}
-
-
 def challenge_hint(store: StoreResult) -> str:
     """The hint for a store that failed on a challenge: its kind, that only a browser
     passes it, and what works without one."""
-    name = _CHALLENGE_NAMES.get(store.challenge or "", "a Cloudflare challenge")
+    name = challenge_name(store.challenge)
     lead = f"the store answered with {name}, which needs a browser to pass"
     # Naming the platform skips the homepage, so only then is that the way past it
     if store.challenged_homepage_only and (detection := detection_hint(store)) is not None:
@@ -352,8 +347,9 @@ def diagnose(
     Blocking causes only count if the store never got a 2xx: a 403 recovered by a UA
     swap, or the products.json 404 that triggers the sitemap fallback, isn't why a
     store that also got a 2xx came up empty. A refusal (robots.txt, 403) wins over a
-    429, and a 429 over a 404, which may only be a fallback's (a rate-limited
-    products.json falls back to the sitemap). 5xx errors count last. A 429 counts
+    429, a 429 over a bot-check page under another status (which isn't a 2xx), and
+    that over a 404, which may only be a fallback's (a rate-limited products.json
+    falls back to the sitemap). 5xx errors count last. A 429 counts
     only if retries didn't get past it (``stats.rate_limits``, which includes
     robots.txt, probe and fallback requests): then a store that ran out of time with no
     items is rate limited too.
@@ -374,6 +370,9 @@ def diagnose(
             return StoreStatus.forbidden
         if stats.rate_limits > 0 and not stopped:
             return StoreStatus.rate_limited
+        # A bot-check page refuses whatever its status (a PerimeterX 307, say)
+        if stats.challenged > 0:
+            return StoreStatus.forbidden
         if stats.by_status[404] > 0:
             return StoreStatus.not_found
         if any(code >= 500 for code in stats.by_status) and not stopped:

@@ -381,9 +381,14 @@ async def _fetch_robots(
     # Scrapy parses any body it gets back, even an error page (which has no rules,
     # so everything is allowed)
     rules = RobotsRules(response.text)
-    # A server error or rate limit with no rules in its body means robots.txt wasn't
-    # read; one that carries rules (say, a CDN's stale copy) is applied as fetched
-    if (response.status >= 500 or response.status == 429) and not rules.has_groups:
+    # A server error, rate limit or bot-check page with no rules in its body means
+    # robots.txt wasn't read; one that carries rules (say, a CDN's stale copy) is
+    # applied as fetched
+    if rules.has_groups:
+        return rules, landed
+    if is_challenge(response):
+        return RobotsRules(None, unreachable=f"bot-check page ({response.status})"), landed
+    if response.status >= 500 or response.status == 429:
         return RobotsRules(response.text, unreachable=f"HTTP {response.status}"), landed
     return rules, landed
 
@@ -427,7 +432,8 @@ class StoreStats:
 
     requests: int = 0  # every request attempt, any kind
     responses: int = 0  # every hop
-    successes: int = 0  # 2xx responses
+    successes: int = 0  # 2xx responses, bot-check pages left out
+    challenged: int = 0  # bot-check pages (_policy.is_challenge), any status
     by_status: Counter[int] = field(default_factory=Counter)
     # Requests that ended on a 429, of any kind but images
     rate_limits: int = 0
@@ -448,6 +454,7 @@ class StoreStats:
         """Add ``other``'s diagnosis counts (not its requests or profile switches)."""
         self.responses += other.responses
         self.successes += other.successes
+        self.challenged += other.challenged
         self.by_status.update(other.by_status)
         self.robots_disallowed += other.robots_disallowed
         self.rate_limits += other.rate_limits
@@ -572,7 +579,7 @@ class StoreContext:
         response, stats = entry
         if count:
             self.session.stats.add(stats)
-            self.session.stats.successes += success and response.ok
+            self.session.stats.successes += success and response.ok and not is_challenge(response)
         return response
 
     async def probe_platform(
@@ -835,11 +842,14 @@ class StoreSession:
         return delay, self._excuse_from_bail(delay) if excused else None
 
     @staticmethod
-    def _count_response(response: Response, kind: RequestKind, stats: StoreStats) -> None:
+    def _count_response(
+        response: Response, kind: RequestKind, stats: StoreStats, challenge: bool
+    ) -> None:
         if kind.counted:
             stats.responses += 1
             stats.by_status[response.status] += 1
-            stats.successes += response.ok and kind.success
+            stats.successes += response.ok and kind.success and not challenge
+            stats.challenged += challenge
 
     @staticmethod
     def _count_error(error: FetchError, kind: RequestKind, stats: StoreStats) -> None:
@@ -924,7 +934,8 @@ class StoreSession:
         whether to swap the store's identity before the retry. ``proxy_took``: the
         proxy list answers this refusal (``_swap_with_proxy`` switches the profile
         along with it), so it puts no profile on trial or on the host's refused list."""
-        if status < 400 or status == 404:
+        # A bot-check page is never a normal answer, whatever its status
+        if not challenge and (status < 400 or status == 404):
             self.identity.answered(sent)
             return False
         if proxy_took or challenge or not kind.may_rotate_on(status):
@@ -1179,7 +1190,8 @@ class StoreSession:
             return None
         if route is None or response.status != 407:
             slot.adjust(response.latency, response.status, sent.at)
-        self._count_response(response, kind, stats)
+        challenge = is_challenge(response)
+        self._count_response(response, kind, stats, challenge)
         logger.debug(
             "%s %s -> %d in %.2fs (attempt %d, %s)",
             sent.request.method,
@@ -1191,7 +1203,6 @@ class StoreSession:
         )
         retry_after = parse_retry_after(response.headers.get("retry-after"))
         rate_limited = response.status in RATE_LIMIT_STATUSES
-        challenge = is_challenge(response)
         self._note_challenge(response, kind)
         proxy_step = self._note_proxy(kind, route, response.status, challenge)
         will_retry = self._will_retry(kind, response.status, attempt, challenge, proxy_step)
