@@ -12,7 +12,7 @@ import json
 import logging
 import re
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -57,7 +57,8 @@ def _types(node: dict[str, Any]) -> list[Any]:
     return [term(k) for k in (kind if isinstance(kind, list) else [kind])]
 
 
-def _is_group(node: dict[str, Any]) -> bool:
+def is_group(node: dict[str, Any]) -> bool:
+    """Whether a node is typed ``ProductGroup``."""
     return "ProductGroup" in _types(node)
 
 
@@ -135,7 +136,7 @@ def _unmatched(products: list[dict[str, Any]], *, fallback: bool) -> dict[str, A
     if len(products) <= 1:
         return products[0] if products else None
     if not fallback:
-        groups = [p for p in products if _is_group(p)]
+        groups = [p for p in products if is_group(p)]
         if len(groups) == 1:
             return groups[0]
     sold = [p for p in products if _sold(p)]
@@ -262,21 +263,13 @@ class _Graph:
             return ref
 
     def brand_names(self, node: dict[str, Any]) -> set[str]:
-        """The casefolded names of a node's brands: strings, nodes with a ``name``,
-        or ``@id`` references to such nodes."""
-        names = set()
-        for brand in listify(node.get("brand")):
-            if _is_reference(brand):
-                brand = self.nodes.get(self.key(brand["@id"]))
-            value = brand.get("name") if isinstance(brand, dict) else brand
-            if found := name(value):
-                names.add(found.casefold())
-        return names
+        """``brand_names`` with ``@id`` references looked up in the page's graph."""
+        return brand_names(node, lambda ref: self.nodes.get(self.key(ref)))
 
     def rating_block(self, node: dict[str, Any]) -> bool:
         """Whether a node is a review widget's shop-wide rating block, written as a
         Product named like its brand, with no ``offers`` and no ``sku``."""
-        if _is_group(node) or _sold(node):
+        if is_group(node) or _sold(node):
             return False
         found = name(node.get("name"))
         return found is not None and found.casefold() in self.brand_names(node)
@@ -287,9 +280,7 @@ class _Graph:
         """The candidates without the Products whose ``isVariantOf`` names a group
         among them, and those variants by their group's ``id()``."""
         groups = {
-            self.key(p["@id"]): p
-            for p in products
-            if _is_group(p) and isinstance(p.get("@id"), str)
+            self.key(p["@id"]): p for p in products if is_group(p) and isinstance(p.get("@id"), str)
         }
         kept: list[dict[str, Any]] = []
         variants: dict[int, list[dict[str, Any]]] = {}
@@ -399,6 +390,19 @@ def name(value: Any) -> str | None:
     """A name field, unescaped, on one line (some pages break names with newlines)."""
     found = unescaped(value)
     return " ".join(found.split()) if found is not None else None
+
+
+def brand_names(node: dict[str, Any], lookup: Callable[[str], Any] | None = None) -> set[str]:
+    """The casefolded names of a node's brands: strings, or nodes with a ``name``;
+    with ``lookup``, also ``@id`` references to such nodes."""
+    names = set()
+    for brand in listify(node.get("brand")):
+        if lookup is not None and _is_reference(brand):
+            brand = lookup(brand["@id"])
+        value = brand.get("name") if isinstance(brand, dict) else brand
+        if found := name(value):
+            names.add(found.casefold())
+    return names
 
 
 def listify(value: Any) -> list[Any]:

@@ -43,6 +43,7 @@ from shopify_spy._frontier import (
     ShapeStats,
     extract_links,
     first_segment,
+    fold_path,
     shape,
     trim_query,
     unlikely,
@@ -75,6 +76,13 @@ DEAD_AFTER = 12  # pages of one URL shape without a Product that drop the shape
 READ_AHEAD = 5000  # listed URLs queued ahead of the fetches, to rank across sitemaps
 MAX_LINK_DEPTH = 3  # links from a listed page or the homepage; pagination doesn't count
 MAX_LINK_PAGES = 1000  # link-found pages without a Product before links stop being followed
+# Distinct product names one identifier (a SKU, say) may carry before it's taken for a
+# theme's filler value and no longer dedupes; room for a product in nine languages
+IDENTITY_NAMES = 10
+_GTINS = ("gtin", "gtin13", "gtin14", "gtin12", "gtin8")
+_PLACEHOLDERS = frozenset(
+    {"", "null", "none", "n/a", "na", "undefined", "-", "does not apply", "not applicable"}
+)
 # WordPress taxonomy sitemaps (Yoast's and Rank Math's product_cat-sitemap.xml, core's
 # wp-sitemap-taxonomies-product_cat-1.xml) list category, tag and brand pages
 _TAXONOMY_FRAGMENTS = (
@@ -86,6 +94,32 @@ _TAXONOMY_FRAGMENTS = (
     "product-brand",
     "taxonom",
 )
+
+
+def _identity_key(node: dict[str, Any]) -> str | None:
+    """Which product a node is, across the locale, variant and parent pages that
+    repeat it: a group's ``productGroupID``, else its ``sku``, GTIN or ``mpn``.
+    None without one, or with only a placeholder (blank, ``n/a``, zeros, the
+    brand's name)."""
+    brands = jsonld.brand_names(node)
+
+    def value(key: str) -> str | None:
+        found = jsonld.text(node.get(key))
+        found = found.strip() if found is not None else ""
+        folded = found.casefold()
+        if folded in _PLACEHOLDERS or not found.strip("0") or folded in brands:
+            return None
+        return found
+
+    if jsonld.is_group(node) and (found := value("productGroupID")):
+        return f"group:{found}"
+    if found := value("sku"):
+        return f"sku:{found}"
+    if found := next(filter(None, map(value, _GTINS)), None):
+        return f"gtin:{found}"
+    if found := value("mpn"):
+        return f"mpn:{found}"
+    return None
 
 
 class GenericError(Exception):
@@ -580,7 +614,11 @@ class _Pages:
         self.robots_before_walk: int | None = None  # the store's robots.txt skips then
         self._home: Entry | None = None  # the seeded homepage, once queued
         self._drought_note = ""
-        self._keys: set[str] = set()  # new-item keys emitted
+        self._keys: set[str] = set()  # new-item keys emitted: URL keys and identifiers
+        # Distinct names seen per identifier, and the identifiers retired for naming
+        # IDENTITY_NAMES products (a theme's filler SKU), which key by URL instead
+        self._ident_names: dict[str, set[str]] = {}
+        self._retired: set[str] = set()
         self._refused: set[str] = set()  # listed URLs of a dropped shape, read after it
         self._limiter = asyncio.Semaphore(FETCH_CONCURRENCY)
         self._fetches: set[asyncio.Task[None]] = set()
@@ -1096,16 +1134,22 @@ class _Pages:
     async def _emit_page(self, entry: Entry, node: dict[str, Any], response: Response) -> None:
         self._record(entry.url, product=True)
         entry.outcome = ("item", False)
-        key = self._item_key(node, response)
-        new = key not in self._keys
+        ident = self._identity(node)
+        key = self._url_key(node, response)
+        new = (ident or key) not in self._keys
         if new:
             self._keys.add(key)
+            if ident is not None:
+                self._keys.add(ident)
             self.since_new = 0
-        elif self.emitted:
+        elif self.emitted and not (ident is not None and entry.listed):
+            # A listed copy (another locale's, say) is neutral: a sitemap listing
+            # every product under several locales is read as before
             self.since_new += 1
-        # A listed page emits even a repeat, as sitemap stores always have; a page
-        # reached by a link only a new product
-        if not (entry.listed or new):
+        # A product named by an identifier is emitted once, from whichever page came
+        # first. Without one, a listed page emits even a repeat, as sitemap stores
+        # always have; a page reached by a link only a new product
+        if not new and (ident is not None or not entry.listed):
             return
         if entry.listed:
             self.listed_items += 1
@@ -1117,10 +1161,31 @@ class _Pages:
         item = _item(node, response, self.ctx.images, self.platform, self.source)
         await self._emit_item(item)
 
-    def _item_key(self, node: dict[str, Any], response: Response) -> str:
-        """Which product a page gave, to tell a new item from a repeat (a variant's
-        URL, say): the node's ``url`` when it's a page on the store's site, else the
-        page's, with only the query parameters that name a product kept.
+    def _identity(self, node: dict[str, Any]) -> str | None:
+        """The node's identifier (``_identity_key``), unless it's retired: once it
+        has named ``IDENTITY_NAMES`` different products, it's a theme's filler."""
+        ident = _identity_key(node)
+        if ident is None or ident in self._retired:
+            return None
+        names = self._ident_names.setdefault(ident, set())
+        if (found := jsonld.name(node.get("name"))) is not None:
+            names.add(found.casefold())
+        if len(names) < IDENTITY_NAMES:
+            return ident
+        logger.info(
+            "Identifier %s names %d different products; keying its pages by URL",
+            ident,
+            len(names),
+        )
+        self._retired.add(ident)
+        del self._ident_names[ident]
+        return None
+
+    def _url_key(self, node: dict[str, Any], response: Response) -> str:
+        """Which product a page without an identifier gave, to tell a new item from
+        a repeat (a variant's URL, say): the node's ``url`` when it's a page on the
+        store's site, else the page's, with only the query parameters that name a
+        product kept and the path casefolded (stores link one page in several cases).
 
         The site root or another site's URL on every Product (some themes do that)
         would otherwise make every product look like one.
@@ -1135,9 +1200,9 @@ class _Pages:
                     and parts.path not in ("", "/")
                     and self.listing.contains(resolved)
                 ):
-                    return trim_query(resolved)
+                    return fold_path(trim_query(resolved))
         try:
-            return trim_query(response.url)
+            return fold_path(trim_query(response.url))
         except ValueError:
             return response.url
 

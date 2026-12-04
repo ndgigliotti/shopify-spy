@@ -1283,13 +1283,163 @@ def test_sparse_products_in_one_shape_are_no_drought():
 
 
 def test_a_repeated_product_is_not_new():
+    # No identifier, so pages are keyed by URL
     locs = [f"{url(0)}?color=c{i}" for i in range(150)]
-    routes = {SITEMAP: urlset(*locs), **{loc: product_page(node(0)) for loc in locs}}
+    routes = {SITEMAP: urlset(*locs), **{loc: product_page(node(0, sku=None)) for loc in locs}}
     _, result, fetcher = scrape_ld(routes)
     [s] = result.stores
     assert s.status == "partial"
     assert f"stopped after {DRY_PAGES} pages without a new product" in s.stop_note
     assert len(pages_requested(fetcher)) <= 1 + DRY_PAGES + FETCH_CONCURRENCY
+
+
+# --- One item per product (#166) ---
+
+
+def test_a_product_under_two_locale_paths_is_one_item():
+    paths = ["/shop/gift-card-GIFTV_Grey.html", "/us/shop/gift-card-GIFTV_Grey.html"]
+    routes = {
+        SITEMAP: urlset(*(f"{STORE}{p}" for p in paths)),
+        **{f"{STORE}{p}": product_page(slug_node(p, sku="GIFTV_Grey")) for p in paths},
+    }
+    items, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == 1
+    assert all(fetcher.count(f"{STORE}{p}") == 1 for p in paths)
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+
+
+def group_node(path, group_id="904515-M"):
+    return {
+        "@context": "https://schema.org",
+        "@type": "ProductGroup",
+        "name": "Oval case",
+        "productGroupID": group_id,
+        "url": f"{STORE}{path}",
+        "hasVariant": [
+            {"@type": "Product", "sku": f"{group_id}-{c}", "offers": {"price": "9.00"}}
+            for c in ("red", "blue")
+        ],
+    }
+
+
+def test_colour_pages_of_one_group_are_one_item():
+    paths = [f"/p/oval-case/54008069902{n}" for n in range(4)]
+    routes = {
+        SITEMAP: urlset(*(f"{STORE}{p}" for p in paths)),
+        **{f"{STORE}{p}": product_page(group_node(p)) for p in paths},
+    }
+    items, _, _ = scrape_ld(routes)
+    assert len(items) == 1
+
+
+def test_a_parent_page_repeating_a_variant_sku_is_one_item():
+    variant, parent = "/product/sticks/small-dog/", "/product/sticks/"
+    routes = {
+        SITEMAP: urlset(f"{STORE}{variant}", f"{STORE}{parent}"),
+        **{f"{STORE}{p}": product_page(slug_node(p, sku="F5001")) for p in (variant, parent)},
+    }
+    items, _, _ = scrape_ld(routes)
+    assert len(items) == 1
+
+
+def test_variant_pages_with_their_own_skus_are_one_item_each():
+    paths = [f"/en/shirt/{size}" for size in ("s", "m", "l")]
+    routes = {
+        SITEMAP: urlset(*(f"{STORE}{p}" for p in paths)),
+        **{
+            f"{STORE}{p}": product_page(slug_node("/en/shirt", sku=f"SHIRT-{p[-1]}")) for p in paths
+        },
+    }
+    items, _, _ = scrape_ld(routes)
+    assert sorted(i["sku"] for i in items) == ["SHIRT-l", "SHIRT-m", "SHIRT-s"]
+
+
+def test_a_repeat_does_not_count_toward_the_item_limit(monkeypatch):
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+    locs = [url(0), f"{STORE}/us/products/p0", url(1)]
+    routes = {
+        SITEMAP: urlset(*locs),
+        **{loc: product_page(node(0, url=loc)) for loc in locs[:2]},
+        url(1): product_page(node(1)),
+    }
+    items, result, _ = scrape_ld(routes, max_items_per_store=2)
+    assert sorted(i["sku"] for i in items) == ["SKU0", "SKU1"]
+    assert result.stores[0].finish_reason == "item_limit"
+
+
+def test_listed_locale_copies_are_no_drought(monkeypatch):
+    monkeypatch.setattr(generic, "DRY_PAGES", 5)
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+    first = [url(i) for i in range(8)]
+    second = [f"{STORE}/fr/products/p{i}" for i in range(8)]
+    routes = {
+        SITEMAP: urlset(*first, *second),
+        **{loc: product_page(node(i % 8, url=loc)) for i, loc in enumerate(first + second)},
+    }
+    items, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == 8
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+    assert all(fetcher.count(loc) == 1 for loc in first + second)
+
+
+def test_a_filler_sku_on_many_products_is_retired(caplog):
+    paths = [f"/products/item-{k}" for k in range(15)]
+    routes = {
+        SITEMAP: urlset(*(f"{STORE}{p}" for p in paths)),
+        **{
+            f"{STORE}{p}": product_page(slug_node(p, name=f"Item {k}", sku="FILLER"))
+            for k, p in enumerate(paths)
+        },
+    }
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, _, _ = scrape_ld(routes)
+    assert len(items) >= 6
+    assert f"Identifier sku:FILLER names {generic.IDENTITY_NAMES} different products" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [{"sku": "0"}, {"sku": "N/A"}, {"sku": " "}, {"sku": None, "mpn": "Acme", "brand": "acme"}],
+    ids=["zero", "n/a", "blank", "mpn-brand"],
+)
+def test_placeholder_identifiers_do_not_dedupe(codes):
+    paths = ["/products/a", "/products/b"]
+    routes = {
+        SITEMAP: urlset(*(f"{STORE}{p}" for p in paths)),
+        **{f"{STORE}{p}": product_page(slug_node(p, name=p, **codes)) for p in paths},
+    }
+    items, _, _ = scrape_ld(routes)
+    assert len(items) == 2
+
+
+def test_a_link_differing_from_an_item_only_by_case_is_never_requested():
+    routes = {
+        SITEMAP: urlset(url(0), f"{STORE}/cat/all"),
+        url(0): product_page(node(0, sku=None)),
+        f"{STORE}/cat/all": links("/Products/P0"),
+        f"{STORE}/Products/P0": product_page(node(0, sku=None)),
+    }
+    items, _, fetcher = scrape_ld(routes)
+    assert len(items) == 1
+    assert fetcher.count(f"{STORE}/Products/P0") == 0
+
+
+def test_url_keys_ignore_path_case_for_found_pages_only():
+    alt = f"{STORE}/products/p0-alt"
+    upper = f"{STORE}/PRODUCTS/P0"
+    routes = {
+        SITEMAP: urlset(url(0), f"{STORE}/cat/all", upper),
+        url(0): product_page(node(0, sku=None)),
+        # A listed page whose key repeats is still emitted, as before
+        upper: product_page(node(0, sku=None, url=upper)),
+        f"{STORE}/cat/all": links("/products/p0-alt"),
+        alt: product_page(node(0, sku=None, url=f"{STORE}/Products/P0")),
+    }
+    items, _, fetcher = scrape_ld(routes)
+    assert sorted(i["html_url"] for i in items) == [upper, url(0)]
+    assert fetcher.count(alt) == 1
 
 
 # --- Refusals (#186) ---

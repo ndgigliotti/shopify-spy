@@ -182,6 +182,9 @@ class Frontier:
     def __init__(self, ranked: bool = True) -> None:
         self.ranked = ranked
         self.seen: dict[str, Entry] = {}  # canonicalize_url key -> entry
+        # The seen keys with their path casefolded, as many as share each: a link
+        # differing from a seen URL only by case is the same page (lurch.de)
+        self._folded: Counter[str] = Counter()
         self.stats: dict[Shape, ShapeStats] = {}
         self.queued_listed = 0
         self.queued_found = 0
@@ -205,7 +208,8 @@ class Frontier:
             key = canonicalize_url(entry.url)
         except ValueError:  # e.g. "http://[::1"
             return False
-        if key in self.seen:
+        folded = fold_path(key)
+        if key in self.seen or (not entry.listed and folded in self._folded):
             return False
         group: Shape | None = None
         if self.ranked:
@@ -215,6 +219,7 @@ class Frontier:
         entry.seq = self._seq
         self._seq += 1
         self.seen[key] = entry
+        self._folded[folded] += 1
         self._queues.setdefault(group, deque()).append(entry)
         entry.queued = True
         self._count(entry, 1)
@@ -325,13 +330,24 @@ class Frontier:
                 if not entry.listed:
                     entry.queued = False
                     self._count(entry, -1)
-                    del self.seen[canonicalize_url(entry.url)]
+                    key = canonicalize_url(entry.url)
+                    del self.seen[key]
+                    folded = fold_path(key)
+                    self._folded[folded] -= 1
+                    if not self._folded[folded]:
+                        del self._folded[folded]
                     dropped += 1
             if kept:
                 self._queues[group] = kept
             else:
                 del self._queues[group]
         return dropped
+
+
+def fold_path(url: str) -> str:
+    """The URL with its path casefolded."""
+    parts = urllib.parse.urlsplit(url)
+    return parts._replace(path=parts.path.casefold()).geturl()
 
 
 def _keep_params(url: str, keep: Callable[[str], bool]) -> str:

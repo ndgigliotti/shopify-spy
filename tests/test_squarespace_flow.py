@@ -182,6 +182,17 @@ def test_reads_only_the_listed_product_pages():
     assert s.stop_note is None
 
 
+def test_product_pages_sharing_a_sku_are_one_item():
+    def page(slug):
+        return product_page({**node(slug), "sku": "TEE-1"})
+
+    items, result, fetcher = scrape_sq(store(2, page=page))
+    [s] = result.stores
+    assert len(items) == 1
+    assert requested(fetcher) == [SITEMAP, *map(url, SLUGS[:2])]
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+
+
 def test_gone_product_pages_after_the_first_item_are_noted():
     gone = [url(f"gone-{i}") for i in range(7)]
     routes = store(3, extra_locs=gone)

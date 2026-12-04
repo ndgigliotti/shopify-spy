@@ -150,6 +150,17 @@ def test_push_refuses_a_seen_url():
     assert not frontier.push(Entry("http://[::1"))
 
 
+def test_push_refuses_a_link_differing_from_a_seen_url_only_by_case():
+    frontier = Frontier()
+    assert frontier.push(listed("/LURCH-Trinkhalm-Schwarz/00240978"))
+    assert not frontier.push(found("/LURCH-Trinkhalm-schwarz/00240978"))
+    # The sitemap's own URLs are its claim of distinct pages
+    assert frontier.push(listed("/lurch-trinkhalm-schwarz/00240978"))
+    assert frontier.push(found("/products/p1"))
+    assert frontier.drop_found() == 1
+    assert frontier.push(found("/Products/P1"))
+
+
 def test_close_drops_the_queue_and_refuses_the_shape():
     frontier = Frontier()
     for i in range(3):
