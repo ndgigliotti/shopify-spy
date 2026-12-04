@@ -122,6 +122,17 @@ class Paging(enum.Enum):
     FAILED = enum.auto()  # anything else that stopped it partway
 
 
+class Fetch(enum.Enum):
+    """How fetching one listed product's document went."""
+
+    READ = enum.auto()  # emitted now, or its product was read before
+    FAILED = enum.auto()  # no response, an error status, or an answer without a product
+    GONE = enum.auto()  # a 404 or 410
+    # No answer that counts: not sent (robots.txt, a redirect target already
+    # fetched), or redirected to another page, which drops a product like a 404
+    SKIPPED = enum.auto()
+
+
 class ListedCollection(NamedTuple):
     collection: dict[str, Any]  # an entry of /collections.json
     handle: str
@@ -809,18 +820,18 @@ async def _fetch_documents(
         # The slot is held until the item is handed off, so a paused consumer
         # stops the fetching too
         try:
-            read = await _fetch_document(ctx, emit, url, seen)
+            outcome = await _fetch_document(ctx, emit, url, seen)
         except RequestFailed as exc:
             logger.info("Request failed: %s", exc)
-            read = False
+            outcome = Fetch.FAILED
         finally:
             limiter.release()
-        if read is False:
+        if outcome is Fetch.FAILED:
             unread.add(key)
             if handle is not None:
                 # Released, so a later entry for the product (another locale's) is tried
                 seen.handles.discard(handle)
-        elif read:
+        elif outcome is Fetch.READ:
             unread.discard(key)
 
     async with asyncio.TaskGroup() as tg:
@@ -842,30 +853,27 @@ async def _fetch_documents(
     return failed
 
 
-async def _fetch_document(ctx: StoreContext, emit: Emit, url: str, seen: Seen) -> bool | None:
-    """Fetch and emit one listed product's document unless its product ID was seen.
-
-    Returns True if the product was read (now or before), False if it failed, and
-    None if the request wasn't sent (robots.txt, a redirect target already fetched)
-    or the product no longer exists.
-    """
+async def _fetch_document(ctx: StoreContext, emit: Emit, url: str, seen: Seen) -> Fetch:
+    """Fetch and emit one listed product's document unless its product ID was seen."""
     response = await ctx.session.get(url)
     if response is None:
-        return None
+        return Fetch.SKIPPED
     data, missed = _listed_document(response, url)
     if data is None:
-        return False if missed else None
+        if missed:
+            return Fetch.FAILED
+        return Fetch.GONE if response.status in GONE else Fetch.SKIPPED
     product_id = str(data["product"]["id"])
     if product_id in seen.ids:
         logger.debug("Product %s was already read; skipping %s", product_id, url)
-        return True
+        return Fetch.READ
     seen.ids.add(product_id)
     data["url"] = response.url
     data["store"] = urllib.parse.urlsplit(response.url).netloc
     data["platform"] = "shopify"
     data["image_urls"] = image_urls(data, ctx.images)
     await emit(data)
-    return True
+    return Fetch.READ
 
 
 def _listed_document(response: Response, url: str) -> tuple[dict[str, Any] | None, bool]:
