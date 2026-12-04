@@ -564,21 +564,18 @@ def failed_pages_note(counts: _Counts) -> str | None:
     """The note for listed pages that answered an error status other than gone, or
     failed to respond, with the gone pages beside them; None when none did. A
     bot-check page isn't counted: it stops the pages, and the refusal's note says so."""
-    failed = [
-        f"{n} answered {status}"
-        for status, n in sorted(counts.statuses.items())
-        if status not in GONE
-    ]
+    bad = sorted((s, n) for s, n in counts.statuses.items() if s not in GONE)
+    gone = sorted((s, n) for s, n in counts.statuses.items() if s in GONE)
+    parts = [f"{n} answered {s}" for s, n in bad]
     if counts.failed:
-        failed.append(f"{counts.failed} failed to respond")
-    if not failed:
+        parts.append(f"{counts.failed} failed to respond")
+    if not parts:
         return None
-    n = sum(n for status, n in counts.statuses.items() if status not in GONE)
-    note = f"{plural(n + counts.failed, 'listed page')} failed: {', '.join(failed)}"
-    gone = [
-        f"{n} answered {status}" for status, n in sorted(counts.statuses.items()) if status in GONE
-    ]
-    return f"{note}; {', '.join(gone)}" if gone else note
+    total = sum(n for _, n in bad) + counts.failed
+    note = f"{plural(total, 'listed page')} failed: {', '.join(parts)}"
+    if not gone:
+        return note
+    return f"{note}; {', '.join(f'{n} answered {s}' for s, n in gone)}"
 
 
 def _fails(outcome: str | int) -> bool:
