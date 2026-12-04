@@ -21,8 +21,9 @@ from shopify_spy._utils import blank_to_none
 OutputFormat = Literal["json", "jsonl", "csv", "xlsx", "xml"]
 OutputSchema = Literal["native", "unified"]
 
+MAX_RUN_NAME = 100
 # fullmatch, not match with "$": "$" also matches before a trailing newline
-_RUN_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,99}")
+_RUN_NAME_RE = re.compile(rf"[A-Za-z0-9][A-Za-z0-9._+-]{{0,{MAX_RUN_NAME - 1}}}")
 # Windows reserves these device names even with an extension ("nul.x_<TS>.jsonl")
 _WINDOWS_RESERVED = frozenset(
     ["CON", "PRN", "AUX", "NUL"] + [f"{dev}{n}" for dev in ("COM", "LPT") for n in range(10)]
@@ -77,7 +78,7 @@ class OutputConfig(_Section):
             return None
         if not _RUN_NAME_RE.fullmatch(value):
             raise ValueError(
-                "use 1 to 100 of the characters A-Z a-z 0-9 . _ + -, "
+                f"use 1 to {MAX_RUN_NAME} of the characters A-Z a-z 0-9 . _ + -, "
                 "starting with a letter or digit"
             )
         device = value.split(".", 1)[0].upper()

@@ -23,6 +23,7 @@ from typer.core import MarkupMode, TyperCommand, TyperGroup
 
 from shopify_spy._api import DOCS_URL, AsyncScrapeRun, scrape_async
 from shopify_spy._config import (
+    MAX_RUN_NAME,
     Config,
     ConfigError,
     NetworkConfig,
@@ -1149,7 +1150,6 @@ def _prepare_files(
     return writer, output_dir / "status" / f"{stem}_status.json", log_dir / f"{stem}.log"
 
 
-_MAX_NAME = 100
 _UNSAFE_NAME_CHARS = re.compile(r"[^a-z0-9-]+")
 
 
@@ -1164,7 +1164,7 @@ def _run_name(urls: list[str], name: str | None) -> str:
         first_urls.setdefault(_host_key(url), url)
     suffix = f"+{len(first_urls) - 1}" if len(first_urls) > 1 else ""
     host = _name_host(next(iter(first_urls.values())))
-    return host[: _MAX_NAME - len(suffix)].rstrip("-") + suffix
+    return host[: MAX_RUN_NAME - len(suffix)].rstrip("-") + suffix
 
 
 def _host_key(url: str) -> tuple[str, int | None]:
