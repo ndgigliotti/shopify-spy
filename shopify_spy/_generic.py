@@ -61,6 +61,7 @@ from shopify_spy._session import (
     RequestKind,
     StoreContext,
     StoreStats,
+    plural,
 )
 from shopify_spy._utils import canonicalize_url, hostname
 from shopify_spy._woocommerce import FETCH_CONCURRENCY, GONE, _site, moved_away
@@ -559,6 +560,24 @@ def listed_pages_note(counts: _Counts, items: int) -> str | None:
     return f"{gaps} of {gaps + items} listed product pages gave no item: {', '.join(outcomes)}"
 
 
+def failed_pages_note(counts: _Counts) -> str | None:
+    """The note for listed pages that answered an error status other than gone, or
+    failed to respond, with the gone pages beside them; None when none did. A
+    bot-check page isn't counted: it stops the pages, and the refusal's note says so."""
+    bad = sorted((s, n) for s, n in counts.statuses.items() if s not in GONE)
+    gone = sorted((s, n) for s, n in counts.statuses.items() if s in GONE)
+    parts = [f"{n} answered {s}" for s, n in bad]
+    if counts.failed:
+        parts.append(f"{counts.failed} failed to respond")
+    if not parts:
+        return None
+    total = sum(n for _, n in bad) + counts.failed
+    note = f"{plural(total, 'listed page')} failed: {', '.join(parts)}"
+    if not gone:
+        return note
+    return f"{note}; {', '.join(f'{n} answered {s}' for s, n in gone)}"
+
+
 def _fails(outcome: str | int) -> bool:
     """Whether a listed page's outcome makes the store incomplete: no response, an
     error status other than gone, a bot-check page, or a product page without a
@@ -774,6 +793,7 @@ class _Pages:
                 self.found_counts.add(outcome, checked, -1)
                 self.counts.add(outcome, checked)
                 self.failed = self.failed or _fails(outcome)
+                self._update_note()
         # Otherwise it's queued or in flight, and is counted as listed when it's back
 
     def _count_dropped_listed(self, url: str) -> None:
@@ -1001,6 +1021,7 @@ class _Pages:
         logger.warning("%s; stopping %s", refusal, self.ctx.url)
         self.failed = True
         self.ctx.note("refusal", f"{refusal}; {self._unread()}")
+        self._update_note()
         # A store that refuses its pages would refuse the probe's requests too
         if self._probe is not None:
             self._probe.cancel()
@@ -1175,7 +1196,7 @@ class _Pages:
         (self.counts if entry.listed else self.found_counts).add(outcome, checked)
         if entry.listed and _fails(outcome):
             self.failed = True
-        if entry.listed and self.products_only:
+        if entry.listed and (self.products_only or self.emitted):
             self._update_note()  # gone pages mostly come after the first item
         if counted:
             if self.emitted:
@@ -1397,22 +1418,29 @@ class _Pages:
         elif not self.emitted:
             note = self._dropped_shapes() if self.closed else None
         elif self.link_walk:
-            if self.listing.skipped:
-                why = (
-                    "the sitemaps read gave none; sitemaps on another host not read: "
-                    + ", ".join(self.listing.skipped)
-                )
-            elif self.listing.roots:
-                why = "the sitemap's pages gave none"
-            else:
-                why = "no usable sitemap"
-            note = (
-                f"products were found only by following links from the homepage ({why}), "
-                "so the catalog may be incomplete"
-            )
-            if self.links_dry:
-                note += f"; stopped following links after {DRY_PAGES} pages without a new product"
+            note = self._link_walk_note()
         self.ctx.note("pages", note)
+        # Without an item, the store's error names the outcomes; after a refusal, its
+        # note says why the store is partial, and these pages are mostly its
+        failed = self.emitted and self.refusal is None and not self.products_only
+        self.ctx.note("failed", failed_pages_note(self.counts) if failed else None)
+
+    def _link_walk_note(self) -> str:
+        if self.listing.skipped:
+            why = "the sitemaps read gave none; sitemaps on another host not read: " + ", ".join(
+                self.listing.skipped
+            )
+        elif self.listing.roots:
+            why = "the sitemap's pages gave none"
+        else:
+            why = "no usable sitemap"
+        note = (
+            f"products were found only by following links from the homepage ({why}), "
+            "so the catalog may be incomplete"
+        )
+        if self.links_dry:
+            note += f"; stopped following links after {DRY_PAGES} pages without a new product"
+        return note
 
     async def probe_others(self) -> None:
         """Run the hint probe unless it already ran during the pages, is off, or the
