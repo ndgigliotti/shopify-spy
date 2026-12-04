@@ -15,6 +15,7 @@ import urllib.parse
 import pytest
 
 from shopify_spy._generic import DEAD_AFTER, FETCH_CONCURRENCY, MAX_LINK_PAGES, PROBE_PAGES
+from tests.flow_support import PERIMETERX_PAGE
 
 pytestmark = pytest.mark.e2e
 
@@ -23,6 +24,7 @@ OUT_OF_STOCK = "https://schema.org/OutOfStock"
 CLIENT_RENDERED_PAGES = 60
 SALE_PAGES = 300  # mostly_categories: category pages listed before the products
 SHOP_PRODUCTS = 10
+BOT_CHECK_PAGES = 40  # bot_check: listed pages, of which the first 3 answer
 
 
 def _offer(price, availability=IN_STOCK, **extra):
@@ -161,6 +163,9 @@ def _sitemaps(scenario, host):
         return {"/sitemap.xml": _urlset(host, sales + products)}
     if scenario == "robots_blocks_products":
         return {"/sitemap.xml": _urlset(host, [f"/products/p{i}" for i in range(5)])}
+    if scenario == "bot_check":
+        pages = [f"/products/p{i}" for i in range(BOT_CHECK_PAGES)]
+        return {"/sitemap.xml": _urlset(host, pages)}
     return {}  # no_sitemap, no_sitemap_two_deep, endless_space
 
 
@@ -284,6 +289,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             slug = path.removeprefix("/products/")
             if s == "page_503" and slug == "scarf":
                 return self._send(503)
+            if s == "bot_check" and int(slug.removeprefix("p")) >= 3:
+                # PerimeterX's block page, as a 307 with no Location
+                return self._send(307, PERIMETERX_PAGE.encode())
             return self._send(200, _page(s, slug, host))
         return self._send(404)
 
@@ -465,3 +473,17 @@ def test_robots_blocks_the_product_path(tmp_path, stores):
     assert (entry["code"], entry["items"]) == ("error", 0), result.stderr
     assert rows == []
     assert not [h for h in hits if h.startswith("/products/")]
+
+
+def test_a_bot_check_page_stops_the_store(tmp_path, stores):
+    url, hits = stores("bot_check")
+    result, status, rows = _scrape(tmp_path, [url])
+    (entry,) = status["urls"]
+    assert (entry["code"], entry["items"], entry["complete"]) == ("partial", 3, False), (
+        result.stderr
+    )
+    assert len(rows) == 3
+    blocked = [h for h in hits if h.startswith("/products/p") and int(h[11:]) >= 3]
+    assert 1 <= len(blocked) <= FETCH_CONCURRENCY
+    assert "stopped at a PerimeterX bot-check page on " in entry["stop_note"]
+    assert entry["hint"] == entry["stop_note"]
