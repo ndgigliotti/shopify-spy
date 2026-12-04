@@ -1,11 +1,11 @@
 # Library recipes
 
-Run a script with `uv run --with 'shopify-spy>=0.7' python script.py`, or put
+Run a script with `uv run --with 'shopify-spy>=0.8' python script.py`, or put
 the dependency in the script itself so `uv run script.py` works anywhere:
 
 ```python
 # /// script
-# dependencies = ["shopify-spy>=0.7"]
+# dependencies = ["shopify-spy>=0.8"]
 # ///
 import shopify_spy as spy
 ```
@@ -167,4 +167,4 @@ Nothing prints by default; logs go to the `shopify_spy` logger. To watch a run,
 configure logging first, for example `logging.basicConfig(level="INFO")`.
 
 More: `help(spy.scrape)` and
-[Use as a library](https://github.com/ndgigliotti/shopify-spy/blob/v0.7.0/docs/library.md).
+[Use as a library](https://github.com/ndgigliotti/shopify-spy/blob/v0.8.0/docs/library.md).
