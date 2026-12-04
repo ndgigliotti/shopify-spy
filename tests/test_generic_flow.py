@@ -288,6 +288,139 @@ def test_off_site_child_sitemap_not_read():
     assert not result.stores[0].complete
 
 
+OTHER = "https://sitemaps.other.test"
+
+
+def test_a_cross_host_child_sitemap_is_read_when_no_child_is_on_site():
+    child = f"{OTHER}/products.xml"
+    routes = {
+        SITEMAP: sitemapindex(child),
+        child: urlset(url(0), url(1)),
+        url(0): product_page(node(0)),
+        url(1): product_page(node(1)),
+    }
+    items, result, fetcher = scrape_ld(routes)
+    assert len(items) == 2
+    assert fetcher.count(child) == 1
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_a_cross_host_child_sitemap_yields_only_on_site_pages():
+    child = f"{OTHER}/products.xml"
+    routes = {
+        SITEMAP: sitemapindex(child),
+        child: urlset(url(0), f"{OTHER}/products/p9"),
+        url(0): product_page(node(0)),
+        f"{OTHER}/products/p9": product_page(node(9, OTHER)),
+    }
+    items, result, fetcher = scrape_ld(routes)
+    assert len(items) == 1
+    assert fetcher.count(f"{OTHER}/products/p9") == 0
+    assert not result.stores[0].complete
+
+
+def test_a_cross_host_sitemap_never_makes_its_host_the_store_s(pages_made):
+    child = f"{OTHER}/products.xml"
+    routes = {
+        SITEMAP: sitemapindex(child),
+        child: urlset(f"{STORE}/cat/all", url(0)),
+        f"{STORE}/cat/all": links(f"{OTHER}/products/p9"),
+        url(0): product_page(node(0)),
+        f"{OTHER}/products/p9": product_page(node(9, OTHER)),
+    }
+    items, _, fetcher = scrape_ld(routes)
+    assert len(items) == 1
+    assert fetcher.count(f"{OTHER}/products/p9") == 0
+    [pages] = pages_made
+    assert not pages.listing.contains(child)
+
+
+def test_a_cross_host_child_that_fails_leaves_the_listing_incomplete(pages_made):
+    child = f"{OTHER}/products.xml"
+    routes = {SITEMAP: sitemapindex(child), child: (404, "")}
+    _, result, _ = scrape_ld(routes)
+    [pages] = pages_made
+    assert pages.listing.unread == [child]
+    assert not pages.listing.contains(child)
+    assert not result.stores[0].complete
+
+
+def test_a_sister_domain_child_is_skipped_beside_an_on_site_one(caplog, pages_made):
+    sister = "https://shop-sister.test/products-1.xml"
+    routes = {
+        SITEMAP: sitemapindex(sister, f"{STORE}/products-1.xml"),
+        f"{STORE}/products-1.xml": urlset(url(0)),
+        url(0): product_page(node(0)),
+        sister: urlset("https://shop-sister.test/products/p0"),
+    }
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == 1
+    assert fetcher.count(sister) == 0
+    # As before: the off-site child counts as left out
+    assert (s.status, s.complete) == ("partial", False)
+    [pages] = pages_made
+    assert pages.listing.skipped == [sister]
+    assert f"Not reading sitemap {sister} on another host: {STORE} serves" in caplog.text
+
+
+def test_a_cross_host_robots_sitemap_is_skipped_while_one_on_site_parses(caplog, pages_made):
+    cross = f"{OTHER}/sitemap.xml"
+    routes = {ROBOTS: (200, f"Sitemap: {cross}\n"), cross: urlset(url(5)), **store(1)}
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape_ld(routes)
+    assert len(items) == 1
+    assert fetcher.count(cross) == 0
+    assert result.stores[0].complete
+    [pages] = pages_made
+    assert pages.listing.skipped == [cross]
+    assert f"Not reading sitemap {cross} on another host: {STORE} serves" in caplog.text
+
+
+def test_a_cross_host_robots_sitemap_is_read_when_nothing_on_site_parses():
+    cross = f"{OTHER}/sitemap.xml"
+    routes = {
+        ROBOTS: (200, f"Sitemap: {cross}\n"),
+        cross: urlset(url(0), url(1)),
+        url(0): product_page(node(0)),
+        url(1): product_page(node(1)),
+    }
+    items, result, fetcher = scrape_ld(routes)
+    assert len(items) == 2
+    assert fetcher.count(cross) == 1
+    assert (result.stores[0].status, result.stores[0].complete) == ("ok", True)
+
+
+def test_a_cross_host_robots_sitemap_its_host_disallows_is_not_fetched(pages_made):
+    cross = f"{OTHER}/sitemap.xml"
+    routes = {
+        ROBOTS: (200, f"Sitemap: {cross}\n"),
+        f"{OTHER}/robots.txt": (200, "User-agent: *\nDisallow: /\n"),
+        cross: urlset(url(0)),
+        url(0): product_page(node(0)),
+    }
+    _, _, fetcher = scrape_ld(routes)
+    [pages] = pages_made
+    assert pages.listing.roots == []
+    assert fetcher.count(cross) == 0
+
+
+def test_a_link_walk_names_the_skipped_sitemaps():
+    cross = f"{OTHER}/sitemap.xml"
+    blanks = [f"{STORE}/info/page{k}" for k in range(generic.HINT_AFTER)]
+    routes = {
+        ROBOTS: (200, f"Sitemap: {cross}\n"),
+        **pages_store(blanks),
+        HOME: links("/products/a"),
+        **products_at("/products/a"),
+    }
+    items, result, _ = scrape_ld(routes)
+    [s] = result.stores
+    assert len(items) == 1
+    assert "sitemaps on another host not read: " + cross in s.stop_note
+
+
 def test_unreadable_child_sitemap_is_partial():
     routes = {
         SITEMAP: sitemapindex(f"{STORE}/products-1.xml", f"{STORE}/products-2.xml"),

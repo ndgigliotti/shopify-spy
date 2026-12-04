@@ -1370,6 +1370,20 @@ def test_multi_domain_module_sitemaps_read_the_stores_own_language_file():
     assert result.stores[0].complete is True
 
 
+def test_a_sister_domain_module_file_is_not_read_beside_the_stores_own(caplog):
+    sister = "https://www.shop-other.test/1_en_0_sitemap.xml"
+    routes = store({CLOTHES: [listing(entry(1))]})
+    routes[INDEX] = cdata_index(sister, EN_SITEMAP)
+    routes[sister] = cdata_urlset("https://www.shop-other.test/en/3-clothes")
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape_ps(routes)
+    assert len(items) == 1
+    assert fetcher.count(sister) == 0
+    assert f"Not reading sitemap {sister} on another host" in caplog.text
+    # As before: the sister domain's file counts as left out
+    assert result.stores[0].complete is False
+
+
 def test_choose_sitemaps_drops_other_domains_module_files():
     own, other = f"{STORE}/1_en_shop.test_0_sitemap.xml", f"{STORE}/1_en_x.test_0_sitemap.xml"
     assert choose_sitemaps([other, own], "en", {"shop.test"}) == [own]

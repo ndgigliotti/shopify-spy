@@ -277,6 +277,12 @@ class _Listing:
     lists those that weren't readable; ``filtered`` counts the page locs that
     ``keep`` turned down. ``on_entry(sitemap_url, entry)`` sees each page entry
     of the sitemaps read for pages.
+
+    A sitemap on another host that the store's robots.txt or sitemap index refers
+    to is read only when nothing on the store's site serves: no robots.txt
+    sitemap or well-known path parses, or no chosen index child is on the site.
+    Only its on-site pages are yielded, and its host never joins the site.
+    ``skipped`` lists the ones left unread because an on-site one served.
     """
 
     def __init__(
@@ -302,6 +308,7 @@ class _Listing:
         self.complete = False
         self._dropped = 0
         self.unread: list[str] = []  # chosen sitemaps that couldn't be read
+        self.skipped: list[str] = []  # sitemaps on another host left unread
 
     def no_page_reason(self, product_shape: str | None) -> str | None:
         """Why the sitemaps that answered gave no page to read, once drained: some
@@ -344,10 +351,17 @@ class _Listing:
         read = {doc.url: doc for doc in found if doc.root == "urlset"}
         # Products are chosen before the off-site and unread ones are counted, so a
         # sitemap that wouldn't have been read doesn't make the listing incomplete
-        for source in self.choose(self._sources(found) + missing):
+        chosen = self.choose(self._sources(found) + missing)
+        # Every source was referred to by the store's host (its robots.txt or an
+        # index read from it), so one on another host is read when none is local
+        local = any(self.contains(c) for c in chosen if c not in missing)
+        for source in chosen:
             if source in missing:
                 self.unread.append(source)
-            elif self._on_site(source):
+            elif local and not self.contains(source):
+                self._dropped += 1  # left out, as an off-site page is
+                self._skip(source)
+            else:
                 async for loc in self._source_locs(source, read):
                     if self._wanted(loc):
                         self.source_of.setdefault(loc, source)
@@ -374,50 +388,74 @@ class _Listing:
                     self.on_entry(source, entry)
                 yield entry.loc
             return
+        # A sitemap on another host doesn't make its hosts the store's
+        on_site = self.contains(source)
         walk = sitemap.iter_locs(self.ctx.session, source, on_entry=self.on_entry)
         async for loc in walk:
-            self.sites |= {_site(host) for host in walk.hosts}
+            if on_site:
+                self.sites |= {_site(host) for host in walk.hosts}
             yield loc
         if not walk.root_ok:
             self.unread.append(source)
 
     async def _top_level(self) -> tuple[list[_Sitemap], list[str]]:
         """The robots.txt-listed sitemaps that parse, else the first well-known one,
-        and the robots.txt-listed ones that didn't."""
-        listed = await self._robots_sitemaps()
+        else the robots.txt-listed ones on another host that parse; and the
+        robots.txt-listed ones read that didn't."""
+        on_site, cross_host = await self._robots_sitemaps()
+        found, unread = await self._read_all(on_site)
+        if found:
+            if unread:
+                logger.info("Some robots.txt sitemaps were unreadable for %s", self.ctx.url)
+            self._skip(*cross_host)
+            return found, unread
+        for path in self.paths:
+            if (doc := await self._read(f"{self.ctx.url}{path}")) is not None:
+                self._skip(*cross_host)
+                return [doc], unread
+        found, more = await self._read_all(cross_host)
+        return found, unread + more
+
+    async def _read_all(self, urls: list[str]) -> tuple[list[_Sitemap], list[str]]:
+        """The sitemaps among ``urls`` that parse, and those that didn't."""
         found: list[_Sitemap] = []
         unread: list[str] = []
-        for url in listed:
+        for url in urls:
             if (doc := await self._read(url)) is None:
                 unread.append(url)
             else:
                 found.append(doc)
-        if found:
-            if unread:
-                logger.info("Some robots.txt sitemaps were unreadable for %s", self.ctx.url)
-            return found, unread
-        for path in self.paths:
-            if (doc := await self._read(f"{self.ctx.url}{path}")) is not None:
-                return [doc], unread
-        return [], unread
+        return found, unread
 
-    async def _robots_sitemaps(self) -> list[str]:
-        """The on-site ``Sitemap:`` URLs in robots.txt, in order, without repeats."""
+    def _skip(self, *urls: str) -> None:
+        for url in urls:
+            self.skipped.append(url)
+            logger.info(
+                "Not reading sitemap %s on another host: %s serves the store's own",
+                url,
+                self.ctx.url,
+            )
+
+    async def _robots_sitemaps(self) -> tuple[list[str], list[str]]:
+        """The ``Sitemap:`` URLs in robots.txt, in order, without repeats: those on
+        the store's site, and those on another host."""
         session = self.ctx.session
         robots_url = f"{self.ctx.url}/robots.txt"
         rules = await session.registry.robots(self.ctx.url, session)
-        listed = []
+        on_site: list[str] = []
+        cross_host: list[str] = []
         for value in rules.sitemaps:
             try:
                 url = urllib.parse.urljoin(robots_url, value)
             except ValueError:
                 continue
-            if url not in listed and self._on_site(url):
-                listed.append(url)
-        self._dropped = 0  # an off-site Sitemap: line isn't a page left out
-        return listed
+            group = on_site if self.contains(url) else cross_host
+            if url not in group:
+                group.append(url)
+        return on_site, cross_host
 
     async def _read(self, url: str) -> _Sitemap | None:
+        on_site = self.contains(url)
         self.tried.append(url)
         try:
             response = await self.ctx.session.get(url)
@@ -431,7 +469,9 @@ class _Listing:
         if root is None:
             logger.info("Not a sitemap: %s", response.url)
             return None
-        self.sites.add(_site(hostname(response.url)))
+        # A redirect from an on-site sitemap extends the site; one on another host doesn't
+        if on_site:
+            self.sites.add(_site(hostname(response.url)))
         self.roots.append(response.url)
         return _Sitemap(response.url, root, entries)
 
@@ -1229,7 +1269,15 @@ class _Pages:
         elif not self.emitted:
             note = self._dropped_shapes() if self.closed else None
         elif self.link_walk:
-            why = "the sitemap's pages gave none" if self.listing.roots else "no usable sitemap"
+            if self.listing.skipped:
+                why = (
+                    "the sitemaps read gave none; sitemaps on another host not read: "
+                    + ", ".join(self.listing.skipped)
+                )
+            elif self.listing.roots:
+                why = "the sitemap's pages gave none"
+            else:
+                why = "no usable sitemap"
             note = (
                 f"products were found only by following links from the homepage ({why}), "
                 "so the catalog may be incomplete"
