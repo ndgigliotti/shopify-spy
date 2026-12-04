@@ -48,6 +48,20 @@ UUID = "550e8400-e29b-41d4-a716-446655440000"
         ("/rc-one-ultra-sr/9002973325242.html", Shape(WILDCARD_FIRST, 2, "num", "html")),
         ("/de/rc-one-ultra-sr/9002973325242", Shape(WILDCARD_FIRST, 2, "num", "")),
         ("/shop-all/tops/123", Shape("shop-all", 3, "num", "")),
+        ("/shoes/womens-boots/12", Shape("shoes", 3, "num", "")),
+        ("/press-releases/7", Shape(WILDCARD_FIRST, 2, "num", "")),
+        (
+            "/TV-Entertainment/Foto-Video/Zubehoer-Foto-Video/Taschen/Olympus-Ledertasch/656500058",
+            Shape(WILDCARD_FIRST, 6, "num", ""),
+        ),
+        ("/de/Drucker/Canon-CLI-8-c-cyan/656500343", Shape(WILDCARD_FIRST, 3, "num", "")),
+        ("/Drucker/Canon-CLI-8/656500343.44", Shape(WILDCARD_FIRST, 3, "num", "")),
+        (
+            "/Kampagnen/CYBERWEEK-2026-AT/Anker-EverFrost-2-40L/656776850",
+            Shape(WILDCARD_FIRST, 4, "num", ""),
+        ),
+        ("/ratgeber/x/Blue-Widget/123456", Shape("ratgeber", 4, "num", "")),
+        ("/products/x/Blue-Widget/123456", Shape("products", 4, "num", "")),
         ("/size-guide/v2", Shape("size-guide", 2, "slug", "")),
         ("/v/1.2.3", Shape("v", 2, "num", "")),
         ("/clip.mp4", Shape("", 1, "slug", "mp4")),
@@ -68,6 +82,20 @@ def test_shopware_product_urls_share_one_shape():
     [wildcard] = shapes
     assert prior(wildcard) == 0.5
     assert wildcard.pattern() == "/{slug}/{num}"
+
+
+def test_deep_shopware_product_urls_share_one_shape_per_depth():
+    paths = [
+        "/TV-Entertainment/Foto-Video/Zubehoer-Foto-Video/Taschen/Olympus-Ledertasch/656500058",
+        "/Smartphone-IT/Drucker/Tinte/Canon/Canon-CLI-8-c-cyan/656500343",
+        "/Haushalt/Kueche/Kaffee/Zubehoer/Jura-Filter/656500999",
+    ]
+    shapes = {shape(STORE + path) for path in paths}
+    assert len(shapes) == 1
+    [wildcard] = shapes
+    assert prior(wildcard) == 0.5
+    assert wildcard.pattern() == "/{slug}/*/*/*/*/{num}"
+    assert shape(f"{STORE}/Haushalt/Jura-Filter/656500999") != wildcard
 
 
 def test_shape_ignores_query_and_fragment():
@@ -95,6 +123,13 @@ def test_pattern():
         ("/jobs/12345", 0.05),
         ("/category/123", 0.2),
         ("/shop/tops/long-sleeve-tops", 0.2),
+        ("/Informationen/UEber-0815", 0.05),
+        ("/Produktratgeber/Druckerpatronen", 0.05),
+        ("/legal/imprint/", 0.05),
+        ("/ratgeber/x/Blue-Widget/123456", 0.05),
+        ("/Aktionen/Dewalt-BF26", 0.2),
+        ("/Markenwelten/SHOP-Jura", 0.2),
+        ("/Kampagnen/CYBERWEEK-2026-AT/Anker-EverFrost-2-40L/656776850", 0.5),
         ("/products", 0.2),
         ("/", 0.2),
     ],
@@ -198,6 +233,21 @@ def test_close_first_drops_one_segment_of_the_wildcard():
         "/blue-widget-1/101",
         "/blue-widget-2/102",
         "/red-widget/5",
+    ]
+
+
+def test_close_first_drops_one_top_category_of_a_deep_wildcard():
+    frontier = Frontier()
+    for i in range(2):
+        frontier.push(listed(f"/Service/Ersatzteile/Blue-Part-{i}/{100000 + i}"))
+        frontier.push(listed(f"/Haushalt/Kueche/Jura-Filter-{i}/{200000 + i}"))
+    wildcard = shape(f"{STORE}/Service/Ersatzteile/Blue-Part-0/100000")
+    assert wildcard == Shape(WILDCARD_FIRST, 4, "num", "")
+    assert frontier.close_first(wildcard, "service") == 2
+    assert not frontier.push(listed("/Service/Ersatzteile/Blue-Part-7/100007"))
+    assert [frontier.pop().url.removeprefix(STORE) for _ in range(2)] == [
+        "/Haushalt/Kueche/Jura-Filter-0/200000",
+        "/Haushalt/Kueche/Jura-Filter-1/200001",
     ]
 
 

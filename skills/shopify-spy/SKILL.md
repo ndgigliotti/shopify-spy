@@ -85,8 +85,8 @@ know it, or when a store's hint or `detection: failed` says to.
   saying why and what it left unread. Listed pages that answered an error
   status or didn't respond also make it `partial`, with `stop_note` counting
   them (`8 listed pages failed: 3 answered 502, 4 answered 521, 1 answered 522; 5 answered 404`). When only unlikely pages (blog, news,
-  careers, or shapes that gave no product) were left, it ends `ok` with a
-  `stop_note` naming them.
+  careers, legal or German info pages such as `impressum`, or shapes that gave
+  no product) were left, it ends `ok` with a `stop_note` naming them.
 - On any platform but Shopify (unless read from product pages) and PrestaShop,
   `stop_note` (also in the status file) says why part of a catalog couldn't be
   read: a page that stopped the pager, WooCommerce variations without prices,
