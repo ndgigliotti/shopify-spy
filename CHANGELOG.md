@@ -82,7 +82,8 @@
   the host's turn when the Retry-After pause ended, and the `/products.json`
   retry on the switched profile waited a throttle gap past `--bail`. A homepage
   rate limited there (429 or 503) is now retried only once `/products.json`
-  settles nothing
+  settles nothing, and a homepage still waiting for its turn when
+  `/products.json` is rate limited leaves the host's next turn to that retry
   ([#192](https://github.com/ndgigliotti/shopify-spy/issues/192)).
 - Detection no longer fails a store with an error when the homepage requested
   alongside a slow `/products.json` runs past its time cap before either request

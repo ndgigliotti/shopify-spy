@@ -128,6 +128,9 @@ class HostSlot:
         # Whether a request sent since then was answered normally
         self.answered_since_slowdown = True
         self._gate = asyncio.Lock()
+        self._held_retries = 0  # rate-limit retries waiting to be sent (RetryHold)
+        self._no_held_retries = asyncio.Event()
+        self._no_held_retries.set()
 
     def _min_gap(self, image: bool = False) -> float:
         """The hard minimum gap before a request (an image download if ``image``)."""
@@ -142,19 +145,40 @@ class HostSlot:
         if self.throttle.enabled:
             self.delay = max(self.delay, self.crawl_delay)
 
+    def hold_for_retry(self) -> RetryHold:
+        """Mark a rate-limited request's retry as waiting to be sent, so requests that
+        yield to retries (``wait_turn(yields=True)``) leave it the host's next turn."""
+        return RetryHold(self)
+
+    async def retries_sent(self) -> None:
+        """Wait until no rate-limit retry is waiting to be sent."""
+        await self._no_held_retries.wait()
+
     async def wait_turn(
-        self, image: bool = False, excuse: Callable[[float], Callable[[], None]] | None = None
-    ) -> float:
+        self,
+        image: bool = False,
+        excuse: Callable[[float], Callable[[], None]] | None = None,
+        *,
+        hold: RetryHold | None = None,
+        yields: bool = False,
+    ) -> float | None:
         """Wait until the throttle allows the next request to leave; return its send time.
 
         ``excuse`` is called with the part of each wait the robots.txt delay imposes,
-        before it starts, and returns what to call if the wait is cut short.
+        before it starts, and returns what to call if the wait is cut short. ``hold``:
+        this request is that retry, released once it leaves. ``yields``: return None
+        without taking a turn while a rate-limit retry is waiting to be sent (see
+        ``retries_sent``).
         """
         async with self._gate:
             spacing: float | None = None
             # A rate limit can pause the host while we sleep out either wait, so check
             # both again until neither is left
             while True:
+                # A rate limit that came while this request waited makes the retry
+                # it paused the host for the next to go, not this request
+                if yields and self._held_retries:
+                    return None
                 if (pause := self.paused_until - now()) > 0:
                     await asyncio.sleep(pause)
                     spacing = None  # the pause slowed the host: draw at the new pace
@@ -177,6 +201,8 @@ class HostSlot:
                         undo()
                     raise
             self.last_seen = now()
+            if hold is not None:
+                hold.release()
             return self.last_seen
 
     def _draw_spacing(self, image: bool) -> float:
@@ -230,6 +256,24 @@ class HostSlot:
             self.delay = self.floor = min(doubled, self.throttle.max_delay)
         self.slowed_at = now()
         self.answered_since_slowdown = False
+
+
+class RetryHold:
+    """A rate-limited request's retry waiting to be sent (``HostSlot.hold_for_retry``)."""
+
+    def __init__(self, slot: HostSlot) -> None:
+        self._slot: HostSlot | None = slot
+        slot._held_retries += 1
+        slot._no_held_retries.clear()
+
+    def release(self) -> None:
+        """End the hold: the retry left, or won't. Releasing again does nothing."""
+        slot, self._slot = self._slot, None
+        if slot is None:
+            return
+        slot._held_retries -= 1
+        if not slot._held_retries:
+            slot._no_held_retries.set()
 
 
 def parse_retry_after(value: str | None) -> float | None:

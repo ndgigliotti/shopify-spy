@@ -48,6 +48,7 @@ from shopify_spy._policy import (
     ROTATE_ON_STATUSES,
     HostSlot,
     IdentityPool,
+    RetryHold,
     RetryPolicy,
     RobotsRules,
     ThrottleSettings,
@@ -113,6 +114,9 @@ class RequestKind:
     # False ends the request on a 429 or 503 it would retry, after the switch and the
     # pause of the host that retry would have had, so the caller can send it later
     retry_rate_limits: bool = True
+    # Leaves the host's turn to a rate-limit retry waiting to be sent, even one whose
+    # rate limit came while this request already waited for its turn
+    yields_to_retries: bool = False
 
     def may_rotate_on(self, status: int) -> bool:
         """Whether this kind may switch the browser profile on ``status``."""
@@ -148,10 +152,16 @@ DETECT_PRODUCTS = RequestKind(
     crawl_delay_excused=True,
 )
 DETECT_HOMEPAGE = RequestKind("detect", dedupe=False, success=False, crawl_delay_excused=True)
-# The homepage while /products.json is pending: a retry of a rate limit here would
-# take the host's turn from the probe's retry, which settles more (#192)
+# The homepage while /products.json is pending: neither a retry of a rate limit here
+# nor its first send may take the host's turn from the probe's retry, which settles
+# more (#192)
 DETECT_HOMEPAGE_ALONGSIDE = RequestKind(
-    "detect", dedupe=False, success=False, crawl_delay_excused=True, retry_rate_limits=False
+    "detect",
+    dedupe=False,
+    success=False,
+    crawl_delay_excused=True,
+    retry_rate_limits=False,
+    yields_to_retries=True,
 )
 # Optional endpoint checks, like PROBE, that never switch the profile before the
 # chosen adapter starts
@@ -1133,33 +1143,43 @@ class StoreSession:
         method: str,
         body: bytes | None,
         headers: Mapping[str, str] | None,
+        hold: RetryHold | None = None,
     ) -> _Sent:
-        """Send the request once, when the origin's slot allows."""
+        """Send the request once, when the origin's slot allows. ``hold``: this is
+        the retry of a rate limit, which the slot holds a turn for."""
         # A request no proxy is left for fails without waiting a turn of the slot,
         # which would hold back the slot's other users as a send does
         self._route(url, kind, stats)
-        async with self._store_slots, slot.semaphore:
-            sent_at = await slot.wait_turn(
-                kind.image,
-                excuse=self._excuse_crawl_delay if kind.crawl_delay_excused else None,
-            )
-            route = self._route(url, kind, stats)
-            self.stats.requests += 1
-            request = Request(
-                method=method,
-                url=url,
-                identity=self.identity.current,
-                timeout=self.request_timeout,
-                headers=headers or {},
-                body=body,
-                proxy=None if route is None else route.url,
-            )
-            outcome: Response | FetchError
-            try:
-                outcome = await self._send(request, route)
-            except FetchError as exc:
-                outcome = exc
-        return _Sent(request, route, sent_at, outcome)
+        while True:
+            if kind.yields_to_retries:
+                # Outside the semaphores, which the retry may need
+                await slot.retries_sent()
+            async with self._store_slots, slot.semaphore:
+                sent_at = await slot.wait_turn(
+                    kind.image,
+                    excuse=self._excuse_crawl_delay if kind.crawl_delay_excused else None,
+                    hold=hold,
+                    yields=kind.yields_to_retries,
+                )
+                if sent_at is None:
+                    continue
+                route = self._route(url, kind, stats)
+                self.stats.requests += 1
+                request = Request(
+                    method=method,
+                    url=url,
+                    identity=self.identity.current,
+                    timeout=self.request_timeout,
+                    headers=headers or {},
+                    body=body,
+                    proxy=None if route is None else route.url,
+                )
+                outcome: Response | FetchError
+                try:
+                    outcome = await self._send(request, route)
+                except FetchError as exc:
+                    outcome = exc
+                return _Sent(request, route, sent_at, outcome)
 
     def _will_retry(
         self,
@@ -1280,12 +1300,15 @@ class StoreSession:
         # Whether a 429 is this request's last word: retries used up, or a shutdown (or
         # --bail, for a wait without Retry-After) cut its wait short
         limited = False
+        hold: RetryHold | None = None
         try:
             while True:
                 if self.registry.shutdown.is_set():
                     raise ShutdownRequested
                 try:
-                    sent = await self._send_once(url, kind, stats, slot, method, body, headers)
+                    sent = await self._send_once(
+                        url, kind, stats, slot, method, body, headers, hold
+                    )
                     step = self._after_send(url, kind, stats, slot, sent, attempt)
                 except RequestFailed:
                     # The request ends on its own error, not a 429 an earlier attempt got
@@ -1304,10 +1327,14 @@ class StoreSession:
                 )
                 if step.rate_limited:
                     slot.pause(delay, kind.image)
+                # The previous one was released when this send left
+                hold = slot.hold_for_retry() if step.rate_limited else None
                 attempt += 1
                 logger.info(
                     "Retrying %s (attempt %d, %s) in %.1fs", url, attempt, step.reason, delay
                 )
                 await self._sleep_before_retry(delay, excused_until)
         finally:
+            if hold is not None:
+                hold.release()
             stats.rate_limits += limited and kind.rate_limits
