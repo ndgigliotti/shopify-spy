@@ -110,6 +110,9 @@ class RequestKind:
     # The statuses that may switch the profile, narrowing the retry policy's (None
     # keeps all of them); a 403 left out is final, as with rotate=False
     rotate_on: frozenset[int] | None = None
+    # False ends the request on a 429 or 503 it would retry, after the switch and the
+    # pause of the host that retry would have had, so the caller can send it later
+    retry_rate_limits: bool = True
 
     def may_rotate_on(self, status: int) -> bool:
         """Whether this kind may switch the browser profile on ``status``."""
@@ -145,6 +148,11 @@ DETECT_PRODUCTS = RequestKind(
     crawl_delay_excused=True,
 )
 DETECT_HOMEPAGE = RequestKind("detect", dedupe=False, success=False, crawl_delay_excused=True)
+# The homepage while /products.json is pending: a retry of a rate limit here would
+# take the host's turn from the probe's retry, which settles more (#192)
+DETECT_HOMEPAGE_ALONGSIDE = RequestKind(
+    "detect", dedupe=False, success=False, crawl_delay_excused=True, retry_rate_limits=False
+)
 # Optional endpoint checks, like PROBE, that never switch the profile before the
 # chosen adapter starts
 DETECT_PROBE = RequestKind(
@@ -641,6 +649,7 @@ class StoreSession:
         stats: StoreStats | None = None,
         headers: Mapping[str, str] | None = None,
         known: Mapping[str, Response] | None = None,
+        attempt: int = 0,
     ) -> Response | None:
         """Fetch a URL; return None if it was skipped (duplicate or robots.txt).
 
@@ -652,6 +661,8 @@ class StoreSession:
         ``headers`` go with every hop and override the profile's; dedupe ignores them.
         ``known`` maps canonical URLs to responses already fetched: a hop to one of
         them, the first included, returns that response instead of being sent.
+        ``attempt``: retries the first hop already spent, as a request a
+        ``retry_rate_limits=False`` kind ended did.
         """
         if kind.dedupe and self._is_duplicate(url):
             return None
@@ -662,7 +673,10 @@ class StoreSession:
             if (reused := (known or {}).get(key)) is not None:
                 logger.debug("Reusing the response already fetched from %s", url)
                 return reused
-            response = await self._fetch_with_retries(url, kind, stats, headers=headers)
+            response = await self._fetch_with_retries(
+                url, kind, stats, headers=headers, attempt=attempt
+            )
+            attempt = 0
             if response is None:
                 return None
             target = _followed_redirect(url, response) if follow_redirects else None
@@ -909,7 +923,10 @@ class StoreSession:
         # A page that names its kind tells more than one that doesn't
         if self.stats.challenge in (None, "unknown"):
             self.stats.challenge = found
-        self.stats.challenged_beyond_homepage |= kind is not DETECT_HOMEPAGE
+        self.stats.challenged_beyond_homepage |= kind not in (
+            DETECT_HOMEPAGE,
+            DETECT_HOMEPAGE_ALONGSIDE,
+        )
 
     def _note_identity(
         self,
@@ -1208,6 +1225,9 @@ class StoreSession:
             self._swap_with_proxy(url, kind, identity, profile_too)
         elif swap:
             self._swap_identity(url, kind)
+        if rate_limited and not challenge and not kind.retry_rate_limits:
+            slot.pause(self._retry_delay(attempt, retry_after, True)[0], kind.image)
+            return response
         return _Retry(retry_after, rate_limited, str(response.status))
 
     def _after_error(
@@ -1250,8 +1270,10 @@ class StoreSession:
         method: str = "GET",
         body: bytes | None = None,
         headers: Mapping[str, str] | None = None,
+        attempt: int = 0,
     ) -> Response | None:
-        """Send the request with retries; its diagnosis counts go to ``stats``."""
+        """Send the request with retries, ``attempt`` of them already spent; its
+        diagnosis counts go to ``stats``."""
         if not await self._cleared(url, kind, stats):
             return None
         slot = self.registry.slot(url, kind.slot)
@@ -1259,7 +1281,6 @@ class StoreSession:
         # --bail, for a wait without Retry-After) cut its wait short
         limited = False
         try:
-            attempt = 0
             while True:
                 if self.registry.shutdown.is_set():
                     raise ShutdownRequested
