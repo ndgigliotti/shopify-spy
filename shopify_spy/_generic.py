@@ -1420,11 +1420,10 @@ class _Pages:
         elif self.link_walk:
             note = self._link_walk_note()
         self.ctx.note("pages", note)
-        if not self.products_only:
-            # Without an item, the store's error names the outcomes; after a refusal,
-            # its note says why the store is partial, and these pages are mostly its
-            failed = self.emitted and self.refusal is None
-            self.ctx.note("failed", failed_pages_note(self.counts) if failed else None)
+        # Without an item, the store's error names the outcomes; after a refusal, its
+        # note says why the store is partial, and these pages are mostly its
+        failed = self.emitted and self.refusal is None and not self.products_only
+        self.ctx.note("failed", failed_pages_note(self.counts) if failed else None)
 
     def _link_walk_note(self) -> str:
         if self.listing.skipped:
