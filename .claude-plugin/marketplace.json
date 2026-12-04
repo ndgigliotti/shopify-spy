@@ -12,7 +12,7 @@
       "source": {
         "source": "github",
         "repo": "ndgigliotti/shopify-spy",
-        "ref": "v0.8.0"
+        "ref": "v0.8.1"
       },
       "description": "Agent Skill for scraping product and collection data from Shopify, WooCommerce, Magento, BigCommerce, Squarespace, PrestaShop, Wix and other stores with the shopify-spy CLI or Python library.",
       "strict": false

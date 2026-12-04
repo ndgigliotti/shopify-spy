@@ -167,4 +167,4 @@ Nothing prints by default; logs go to the `shopify_spy` logger. To watch a run,
 configure logging first, for example `logging.basicConfig(level="INFO")`.
 
 More: `help(spy.scrape)` and
-[Use as a library](https://github.com/ndgigliotti/shopify-spy/blob/v0.8.0/docs/library.md).
+[Use as a library](https://github.com/ndgigliotti/shopify-spy/blob/v0.8.1/docs/library.md).

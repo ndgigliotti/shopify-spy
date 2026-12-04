@@ -12,7 +12,7 @@ description: >-
 license: MIT
 compatibility: Needs network access, and Python 3.11+ with uv (or an installed shopify-spy package).
 metadata:
-  version: "0.8.0"
+  version: "0.8.1"
 ---
 
 # shopify-spy
@@ -128,7 +128,7 @@ that refused: use one only when the user asks for it. The user writes the file;
 pass its path and never read, print or copy it, since it holds credentials.
 The status file's `proxy`, `proxy_line` and `proxy_changes` say which proxy
 each store ended on.
-See [Proxies](https://github.com/ndgigliotti/shopify-spy/blob/v0.8.0/docs/cli.md#proxies).
+See [Proxies](https://github.com/ndgigliotti/shopify-spy/blob/v0.8.1/docs/cli.md#proxies).
 
 ## References
 
