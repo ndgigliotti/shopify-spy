@@ -15,7 +15,13 @@ import urllib.parse
 
 import pytest
 
-from shopify_spy._generic import DEAD_AFTER, FETCH_CONCURRENCY, MAX_LINK_PAGES, PROBE_PAGES
+from shopify_spy._generic import (
+    DEAD_AFTER,
+    DRY_PAGES,
+    FETCH_CONCURRENCY,
+    MAX_LINK_PAGES,
+    PROBE_PAGES,
+)
 from tests.flow_support import PERIMETERX_PAGE
 
 pytestmark = pytest.mark.e2e
@@ -27,6 +33,10 @@ SALE_PAGES = 300  # mostly_categories: category pages listed before the products
 SHOP_PRODUCTS = 10
 BOT_CHECK_PAGES = 40  # bot_check: listed pages, of which the first 3 answer
 BOT_CHECK_ANSWERED = 3
+STALLED_CATEGORIES = 3 * DRY_PAGES  # stalled: root-level pages without a product link
+LINKED_PRODUCTS = [f"/shop/x-{i}.html" for i in range(6)]  # linked_products: all listed
+SHOPWARE_CATEGORIES = 60
+SHOPWARE_PRODUCTS = [f"/blue-widget-{k}/{1000 + k}" for k in range(20)]
 
 
 def _offer(price, availability=IN_STOCK, **extra):
@@ -129,6 +139,14 @@ _SITEMAP_XML = {
     "page_503": ["/products/hat", "/products/cap", "/products/scarf"],
     "robots_blocks_products": [f"/products/p{i}" for i in range(5)],
     "bot_check": [f"/products/p{i}" for i in range(BOT_CHECK_PAGES)],
+    "stalled": ["/shop/prod-a.html", *(f"/cat-{k}" for k in range(STALLED_CATEGORIES))],
+    "linked_products": LINKED_PRODUCTS,
+    # Shopware's order: root and two-segment categories, then /{product-name}/{number}
+    "shopware": [
+        *(f"/cat-{k}" for k in range(SHOPWARE_CATEGORIES // 2)),
+        *(f"/dept{k}/sub{k}" for k in range(SHOPWARE_CATEGORIES // 2)),
+        *SHOPWARE_PRODUCTS,
+    ],
 }
 
 
@@ -159,6 +177,19 @@ def _sitemaps(scenario, host):
                 host, ["/products/hat", "/products/cap"]
             ),
             "/xmlsitemap.php?type=categories&page=1": _urlset(host, ["/shop-all"]),
+        }
+    if scenario == "cross_host_child":
+        # The store's index names its one child on another host (localhost for
+        # 127.0.0.1), which lists the store's own pages
+        own = host.replace("localhost", "127.0.0.1")
+        other = own.replace("127.0.0.1", "localhost")
+        return {
+            "/sitemap.xml": _index(own, []).replace(
+                b"</sitemapindex>",
+                f"<sitemap><loc>http://{other}/products-1.xml</loc></sitemap>"
+                "</sitemapindex>".encode(),
+            ),
+            "/products-1.xml": _urlset(own, ["/products/hat", "/products/cap"]),
         }
     if scenario == "mostly_categories":
         # sweatybetty.com's order: category pages that answer 404 or carry no
@@ -244,7 +275,51 @@ def _endless(path, query, host):
     return None
 
 
+def _stalled(path, _query, host):
+    """stalled: one listed product page links two unlisted products, the homepage a
+    third; the listed categories link none."""
+    if path == "/":
+        return _links_page(["/shop/prod-d.html", "/cat-0"])
+    if path == "/shop/prod-a.html":
+        page = _html(_simple("prod-a", host))
+        return page.replace(
+            b"<body>", b'<body><a href="/shop/prod-b.html">b</a><a href="/shop/prod-c.html">c</a>'
+        )
+    if path.startswith("/shop/prod-"):
+        return _html(_simple(path.removeprefix("/shop/").removesuffix(".html"), host))
+    if path.startswith("/cat-"):
+        return _links_page([])
+    return None
+
+
+def _linked_products(path, _query, host):
+    """linked_products: every product is listed, and each page links the others, an
+    unlisted /about-us and an unlisted parent page repeating the first one's SKU."""
+    links = "".join(
+        f'<a href="{p}">x</a>' for p in [*LINKED_PRODUCTS, "/about-us", "/shop/parent-x.html"]
+    ).encode()
+    if path == "/shop/parent-x.html":
+        return _html(_simple("x-0", host))
+    if path in LINKED_PRODUCTS:
+        slug = path.removeprefix("/shop/").removesuffix(".html")
+        return _html(_simple(slug, host)).replace(b"<body>", b"<body>" + links)
+    if path == "/about-us":
+        return _links_page([])
+    return None
+
+
+def _shopware(path, _query, host):
+    if path in SHOPWARE_PRODUCTS:
+        return _html(_simple(path.split("/")[1], host))
+    if path.startswith(("/cat-", "/dept")):
+        return _links_page([])
+    return None
+
+
 _SCENARIO_PAGES = {
+    "stalled": _stalled,
+    "linked_products": _linked_products,
+    "shopware": _shopware,
     "mostly_categories": _mostly_categories,
     "no_sitemap_two_deep": _two_deep,
     "endless_space": _endless,
@@ -505,3 +580,43 @@ def test_a_bot_check_page_stops_the_store(tmp_path, stores):
     assert 1 <= len(blocked) <= FETCH_CONCURRENCY
     assert "stopped at a PerimeterX bot-check page on " in entry["stop_note"]
     assert entry["hint"] == entry["stop_note"]
+
+
+def test_a_stalled_store_reads_product_page_links_and_the_homepage(tmp_path, stores):
+    url, hits = stores("stalled")
+    result, status, rows = _scrape(tmp_path, [url])
+    (entry,) = status["urls"]
+    assert entry["items"] == 4, result.stderr
+    assert {r["handle"] for r in rows} == {f"prod-{c}.html" for c in "abcd"}
+    # Read only once the listed categories stopped giving products
+    cats_before = [h for h in hits[: hits.index("/shop/prod-b.html")] if h.startswith("/cat-")]
+    assert len(cats_before) >= DRY_PAGES
+    assert hits.count("/") == 1
+
+
+def test_a_complete_sitemap_sends_no_request_beyond_its_pages(tmp_path, stores):
+    url, hits = stores("linked_products")
+    result, status, rows = _scrape(tmp_path, [url])
+    (entry,) = status["urls"]
+    assert (entry["code"], entry["items"], entry["complete"]) == ("ok", 6, True), result.stderr
+    assert entry["stop_note"] is None
+    assert sorted(hits) == sorted(["/robots.txt", "/sitemap.xml", *LINKED_PRODUCTS])
+
+
+def test_shopware_products_listed_after_categories_are_read_early(tmp_path, stores):
+    url, hits = stores("shopware")
+    result, status, rows = _scrape(tmp_path, [url])
+    (entry,) = status["urls"]
+    assert (entry["code"], entry["items"]) == ("ok", len(SHOPWARE_PRODUCTS)), result.stderr
+    pages = _store_hits(hits)
+    assert set(pages[:10]) & set(SHOPWARE_PRODUCTS), pages[:10]
+
+
+def test_a_child_sitemap_on_another_host_is_read(tmp_path, stores):
+    url, hits = stores("cross_host_child")
+    result, status, rows = _scrape(tmp_path, [url])
+    (entry,) = status["urls"]
+    assert (entry["code"], entry["items"]) == ("ok", 2), result.stderr
+    assert {r["handle"] for r in rows} == {"hat", "cap"}
+    assert {r["store"] for r in rows} == {url.removeprefix("http://")}
+    assert "/products-1.xml" in hits
