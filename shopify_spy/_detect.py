@@ -335,9 +335,7 @@ class _Detection:
     async def homepage(self) -> str | None:
         """Step 2, then step 3 when the markers don't settle it."""
         url = f"{self.ctx.url}/"
-        self.identity_before = copy.copy(self.session.identity)
-        if self.session.proxy is not None:
-            self.proxy_before = self.session.proxy.snapshot()
+        self.save_identity()
         alongside = self.pending is not None
         response, why, found = await self.fetch_marked(url)
         if (platform := await self.products_verdict(found)) is not None:
@@ -505,6 +503,12 @@ class _Detection:
             return self.failed(why)
         self.restore_identity()
         return await self.probe(_BLIND_PROBES) or self.not_detected()
+
+    def save_identity(self) -> None:
+        """Note the profile and proxy ``restore_identity`` returns to."""
+        self.identity_before = copy.copy(self.session.identity)
+        if self.session.proxy is not None:
+            self.proxy_before = self.session.proxy.snapshot()
 
     def restore_identity(self) -> None:
         """Undo the homepage's profile and proxy switches: a store that refuses its HTML
