@@ -888,6 +888,28 @@ def test_rate_limited_homepage_alongside_leaves_the_host_to_the_probe():
     assert s.identity_changes == 1
 
 
+def test_homepage_alongside_queued_behind_a_rate_limit_leaves_the_host_to_the_probe():
+    # #192 again: the throttle spaces /products.json past a third of the bail time after
+    # robots.txt, so the homepage is requested alongside before the probe's 429 comes
+    # back, and waits out the host's Retry-After pause with it. Had the homepage taken
+    # the turn when the pause ends, the probe's retry would go a throttle gap later,
+    # past --bail
+    async def store(request):
+        if request.identity.impersonate == DEFAULT_IMPERSONATE:
+            return 429, "", {"Retry-After": "1"}
+        if request.url == HOME:
+            return html("<body></body>")
+        return products(2) if request.url == bulk_url(1) else products(0)
+
+    fetcher = FakeFetcher({bulk_url(1): store, bulk_url(2): store, HOME: store})
+    options = {"throttle_start_delay": 0.5, "throttle_min_delay": 0, "throttle_jitter": 0}
+    _, result, _ = auto(fetcher, bail=1.2, throttle=True, _backoff=True, **options)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status, s.items) == ("shopify", "detected", "ok", 2)
+    sent = [r.url for r in fetcher.requests]
+    assert sent[:3] == [ROBOTS, bulk_url(1), bulk_url(1)]
+
+
 def test_homepage_alongside_cut_short_before_the_probe_answers_still_reads_shopify():
     # Both requests' stats are still empty when the homepage's cap ends it, so they
     # compare equal: removing the homepage's by equality took the probe's out of the
