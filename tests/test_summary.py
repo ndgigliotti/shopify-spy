@@ -467,6 +467,7 @@ def test_squarespace_item_types_are_exported():
         "prestashop",
         "wix",
         "magento",
+        "shopify",
     )
     assert get_args(generic_hints["source"]) == ("product_page",)
 
@@ -525,10 +526,11 @@ def test_prestashop_product_page_item_is_a_generic_product():
     assert (s.min_price, s.max_price, s.currency) == (Decimal("12.50"), Decimal("20"), "USD")
 
 
-def test_magento_product_page_item_is_a_generic_product():
-    page_item = GENERIC_PRODUCT | {"platform": "magento", "source": "product_page"}
+@pytest.mark.parametrize("platform", ["magento", "shopify"])
+def test_product_page_item_is_a_generic_product(platform):
+    page_item = GENERIC_PRODUCT | {"platform": platform, "source": "product_page"}
     s = spy.summarize(page_item)
-    assert (s.kind, s.platform, s.id) == ("product", "magento", "HAT-1")
+    assert (s.kind, s.platform, s.id) == ("product", platform, "HAT-1")
     assert (s.min_price, s.max_price, s.currency) == (Decimal("12.50"), Decimal("20"), "USD")
 
 

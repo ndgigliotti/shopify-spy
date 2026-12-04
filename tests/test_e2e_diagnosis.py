@@ -270,6 +270,28 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._send(200, body, {"Content-Type": "text/html"})
         return self._send(404)
 
+    def _headless_product_pages(self, path, count):
+        # A headless storefront whose homepage names no myshopify.com domain: its
+        # /products.json and product .json URLs 404, its product pages carry JSON-LD
+        host = self.headers["Host"]
+        if path == "/sitemap.xml":
+            ns = "http://www.sitemaps.org/schemas/sitemap/0.9"
+            urls = "".join(f"<url><loc>http://{host}/products/p{i}</loc></url>" for i in range(3))
+            body = f'<?xml version="1.0"?><urlset xmlns="{ns}">{urls}</urlset>'
+            return self._send(200, body.encode(), {"Content-Type": "application/xml"})
+        if path.startswith("/products/") and not path.endswith(".json"):
+            node = {
+                "@context": "https://schema.org",
+                "@type": "Product",
+                "name": path.rsplit("/", 1)[-1],
+                "offers": {"@type": "Offer", "price": "9.90", "priceCurrency": "USD"},
+            }
+            body = f'<html><script type="application/ld+json">{json.dumps(node)}</script></html>'
+            return self._send(200, body.encode(), {"Content-Type": "text/html"})
+        if path == "/":
+            return self._send(200, b"<html></html>", {"Content-Type": "text/html"})
+        return self._send(404)
+
 
 SITE_OWNER_ROBOTS = {
     "owner_block_all": SITE_OWNER_BLOCK_ALL,
@@ -291,6 +313,7 @@ SCENARIOS = {
     "products_404_sitemap_hang": _Handler._products_failed_sitemap_hang,
     "products_429_sitemap_hang": _Handler._products_failed_sitemap_hang,
     "headless_myshopify": _Handler._headless_myshopify,
+    "headless_product_pages": _Handler._headless_product_pages,
     "rate_limited": _Handler._rate_limited_or_unavailable,
     "unavailable": _Handler._rate_limited_or_unavailable,
     "woo_rate_limited": _Handler._rate_limited_or_unavailable,
@@ -706,6 +729,29 @@ def test_headless_store_products_come_from_its_myshopify_domain(tmp_path, stores
     # The sitemap is checked once at the empty page; it lists nothing more to fetch
     assert hits.get("/sitemap.xml") == 1
     assert not [p for p in hits if p.startswith("/products/")]
+
+
+def test_headless_store_products_come_from_its_product_pages(tmp_path, stores):
+    """A store whose /products.json and product .json URLs 404 while its product
+    pages answer is read from the pages' schema.org data (#182)."""
+    url = stores("headless_product_pages")
+    # Without --no-throttle the slot's delays across /products.json, the sitemap, the
+    # product .json URLs and the pages can outlast the short e2e --bail
+    _, status = _run_verbose(tmp_path, [url], *SHOPIFY, "--no-throttle")
+    [store] = status["urls"]
+    assert {k: store[k] for k in ("items", "status", "complete", "products_from", "hint")} == {
+        "items": 3,
+        "status": "ok",
+        "complete": True,
+        "products_from": "product pages",
+        "hint": (
+            "products came from product pages; the store's product .json URLs answered 404 or 410"
+        ),
+    }
+    [output] = (tmp_path / "out").rglob("*.jsonl")
+    items = [json.loads(line) for line in output.read_text().splitlines()]
+    assert sorted(i["html_url"] for i in items) == [f"{url}/products/p{i}" for i in range(3)]
+    assert {(i["platform"], i["source"]) for i in items} == {("shopify", "product_page")}
 
 
 def test_non_public_redirect_refused(tmp_path, stores, forwarding_proxy):

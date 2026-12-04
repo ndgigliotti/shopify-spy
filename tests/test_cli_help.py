@@ -100,6 +100,10 @@ def test_piped_help_lists_options_by_task():
     assert positions == sorted(positions)
     assert out.index("--url-file") < out.index("--platform") < out.index("--limit")
     assert out.index("--limit") < out.index("--output") < out.index("--concurrent")
+    output = out[out.index("Output:") : out.index("Network:")]
+    assert output.index("--output") < output.index("--name") < output.index("--format")
+    assert "the store's host" in output[output.index("--name") : output.index("--format")]
+    assert "Files are named after the store's host" in out
     assert out.index("--ignore-robots") < out.index("--bail") < out.index("--quiet")
     network = out[out.index("Network:") : out.index("Run control:")]
     assert network.index("--user-agent") < network.index("-I, --impersonate BROWSER")

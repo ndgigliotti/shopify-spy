@@ -125,7 +125,14 @@ def test_magento_products_from_hint_names_the_graphql_api():
     assert result.hint == "products came from product pages, not the storefront GraphQL API"
 
 
-@pytest.mark.parametrize("platform", ["magento", "prestashop"])
+def test_shopify_product_pages_hint_names_the_product_json_404s():
+    result = _result(StoreStatus.ok, False, products_from="product pages")
+    assert result.hint == (
+        "products came from product pages; the store's product .json URLs answered 404 or 410"
+    )
+
+
+@pytest.mark.parametrize("platform", ["magento", "prestashop", "shopify"])
 def test_stop_note_replaces_the_product_pages_hint(platform):
     note = "stopped after 100 pages without a new product; 40 listed pages unread"
     result = dataclasses.replace(

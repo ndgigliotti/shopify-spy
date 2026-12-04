@@ -21,6 +21,10 @@ collection items have `collection` in its place.
 - `.url` is the scraped `.json` document; there is no currency field.
 - `.collection.title`, `.collection.handle`, `.collection.products_count`
 
+- `.source` is `product_page` on a headless store's items read from product
+  pages, because its product `.json` URLs answered 404 or 410: the generic shape
+  with `"platform": "shopify"`, and no `.product`.
+
 ```bash
 jq 'select(.product) | {title: .product.title, prices: [.product.variants[].price]}'
 ```
@@ -185,5 +189,5 @@ product's range on each of its rows. `compare_at_price` is set only when
 jq -r 'select(.available) | [.store, .title, .variant_title, .sku, .price, .currency] | @tsv'
 ```
 
-More: [Output](https://github.com/ndgigliotti/shopify-spy/blob/v0.7.0/docs/output.md#unified-schema),
+More: [Output](https://github.com/ndgigliotti/shopify-spy/blob/v0.8.0/docs/output.md#unified-schema),
 which also covers each platform's native fields.

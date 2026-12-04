@@ -12,7 +12,7 @@ description: >-
 license: MIT
 compatibility: Needs network access, and Python 3.11+ with uv (or an installed shopify-spy package).
 metadata:
-  version: "0.7.0"
+  version: "0.8.0"
 ---
 
 # shopify-spy
@@ -25,7 +25,7 @@ library. Nothing needs installing first:
 
 ```bash
 uvx shopify-spy scrape --peek https://www.example.com   # one item as JSONL, writes nothing
-uv run --with 'shopify-spy>=0.7' python script.py       # a library script
+uv run --with 'shopify-spy>=0.8' python script.py       # a library script
 ```
 
 Run the CLI as `uvx shopify-spy ...` (or `uvx --from shopify-spy spy ...`),
@@ -66,7 +66,8 @@ know it, or when a store's hint or `detection: failed` says to.
 - `shopify`, `woocommerce`, `magento` and `bigcommerce` read the platform's own
   API: many products per request, with variants and stock. When Magento's
   GraphQL query 404s, is disallowed by robots.txt or answers an error, it reads
-  product pages instead (`products_from` is `product pages`).
+  product pages instead (`products_from` is `product pages`), and so does a
+  headless Shopify store whose product .json URLs answer 404.
 - `prestashop` pages each category's listing as JSON, many products per
   request but without stock, and falls back to product pages when no listing
   answers JSON. A product is emitted once, with its default `category_name`.
@@ -84,9 +85,10 @@ know it, or when a store's hint or `detection: failed` says to.
   saying why and what it left unread. When only unlikely pages (blog, news,
   careers, or shapes that gave no product) were left, it ends `ok` with a
   `stop_note` naming them.
-- On any platform but Shopify and PrestaShop, `stop_note` (also in the status
-  file) says why part of a catalog couldn't be read: a page that stopped the
-  pager, WooCommerce variations without prices, product pages that answered 404.
+- On any platform but Shopify (unless read from product pages) and PrestaShop,
+  `stop_note` (also in the status file) says why part of a catalog couldn't be
+  read: a page that stopped the pager, WooCommerce variations without prices,
+  product pages that answered 404.
   It can be set on an `ok` store too; report it to the user with the items.
 - A store with no platform detected is read as `generic`.
 - `--no-products` applies to Shopify stores only. `--collections` reads
@@ -124,7 +126,7 @@ that refused: use one only when the user asks for it. The user writes the file;
 pass its path and never read, print or copy it, since it holds credentials.
 The status file's `proxy`, `proxy_line` and `proxy_changes` say which proxy
 each store ended on.
-See [Proxies](https://github.com/ndgigliotti/shopify-spy/blob/v0.7.0/docs/cli.md#proxies).
+See [Proxies](https://github.com/ndgigliotti/shopify-spy/blob/v0.8.0/docs/cli.md#proxies).
 
 ## References
 

@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import logging
+import re
 import signal
 import sys
 import time
@@ -22,6 +23,7 @@ from typer.core import MarkupMode, TyperCommand, TyperGroup
 
 from shopify_spy._api import DOCS_URL, AsyncScrapeRun, scrape_async
 from shopify_spy._config import (
+    MAX_RUN_NAME,
     Config,
     ConfigError,
     NetworkConfig,
@@ -80,7 +82,7 @@ LIBRARY_EPILOG = (
     "Also a Python library: import shopify_spy as spy; "
     "spy.scrape(urls) yields items as dicts (options: help(spy.scrape)). "
     "Run a script without installing anything: "
-    "uv run --with 'shopify-spy>=0.7' python script.py"
+    "uv run --with 'shopify-spy>=0.8' python script.py"
 )
 # Whole pages, not headings: installed help keeps these links for good
 DOCS_EPILOG = (
@@ -214,7 +216,9 @@ SCRAPE_EPILOG = "\n\n".join(
         "(every item of two stores, as CSV)",
         "Results: items go to <output>/data/; each run also writes a status file (every "
         f"store's status and item count) to <output>/status/, and images to {_IMAGES_DIR}. "
-        "--peek writes nothing.",
+        "Files are named after the store's host (the first host and a count of the others "
+        "for several stores, or --name) and the run's UTC start time, as "
+        "allbirds-com_2024-01-15T10-30-00+00-00.jsonl. --peek writes nothing.",
         "Exit status: 0 when any store produced items (failed stores are listed); 1 when "
         "none did, the output couldn't be written, or the input was invalid (no URLs or "
         "no valid --url-file lines, a bad --proxy, --proxy-file or --impersonate, an "
@@ -348,6 +352,16 @@ def scrape(
             "--output",
             "-o",
             help=f"Output directory for results (default: {_OUTPUT_DIR}).",
+            rich_help_panel=OUTPUT_PANEL,
+        ),
+    ] = None,
+    name: Annotated[
+        str | None,
+        typer.Option(
+            "--name",
+            help="File name before the timestamp, for the data, status and log files: "
+            "1 to 100 of A-Z a-z 0-9 . _ + - (default: the store's host with dots as "
+            "hyphens, or the first host and a count such as allbirds-com+2).",
             rich_help_panel=OUTPUT_PANEL,
         ),
     ] = None,
@@ -578,6 +592,7 @@ def scrape(
         collections=collections,
         images=images,
         output=output,
+        name=name,
         format=format,
         schema=schema,
         concurrent=concurrent,
@@ -861,6 +876,7 @@ def apply_cli_overrides(
     min_delay: float | None = None,
     image_delay: float | None = None,
     peek: bool = False,
+    name: str | None = None,
 ) -> tuple[Any, dict[tuple[str, str], str]]:
     """Merge CLI options into the config file's raw data. ``None`` keeps the file's
     value.
@@ -872,6 +888,7 @@ def apply_cli_overrides(
     if not isinstance(data, dict):
         return data, {}
     user_agent = blank_to_none(user_agent)
+    name = blank_to_none(name)
     given = [
         ("scrape", "platform", "--platform", platform),
         ("scrape", "products", "--products", products),
@@ -880,6 +897,7 @@ def apply_cli_overrides(
         ("scrape", "limit", "--limit", limit),
         ("scrape", "bail", "--bail", bail),
         ("output", "dir", "--output", output),
+        ("output", "name", "--name", name),
         ("output", "format", "--format", format),
         ("output", "schema", "--schema", schema),
         ("network", "concurrent_requests", "--concurrent", concurrent),
@@ -1036,7 +1054,7 @@ def run_scrape(
     status_file: Path | None = None
     writer: ItemWriter | None = None
     if not peek:
-        writer, status_file, log_file = _prepare_files(config, output_dir)
+        writer, status_file, log_file = _prepare_files(config, output_dir, urls)
 
     kwargs: dict[str, Any] = config.to_kwargs()
     kwargs["on_failure"] = "ignore"
@@ -1113,14 +1131,16 @@ def run_scrape(
     _exit_on_zero_items(out, stores, config, multi=multi, paths=paths)
 
 
-def _prepare_files(config: Config, output_dir: Path) -> tuple[ItemWriter, Path, Path]:
+def _prepare_files(
+    config: Config, output_dir: Path, urls: list[str]
+) -> tuple[ItemWriter, Path, Path]:
     """Create the output directories and reserve the run's file names; return the data
     writer and the status and log file paths."""
     _make_dir(output_dir)
     if config.scrape.images:
         _make_dir(output_dir / config.output.images_subdir)
     timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H-%M-%S+00-00")
-    name = f"{config.scrape.platform.value}_spider"
+    name = _run_name(urls, config.output.name)
     ext = EXTENSIONS[config.output.format]
     log_dir = _log_dir()
     stem = _reserve_stem(f"{name}_{timestamp}", output_dir, ext, log_dir)
@@ -1128,6 +1148,42 @@ def _prepare_files(config: Config, output_dir: Path) -> tuple[ItemWriter, Path, 
         output_dir / "data" / f"{stem}{ext}", config.output.format, schema=config.output.schema_
     )
     return writer, output_dir / "status" / f"{stem}_status.json", log_dir / f"{stem}.log"
+
+
+_UNSAFE_NAME_CHARS = re.compile(r"[^a-z0-9-]+")
+
+
+def _run_name(urls: list[str], name: str | None) -> str:
+    """The run's file name before the timestamp: ``name`` if given, else the first
+    store's host, plus ``+N`` for N other hosts, cut to 100 characters."""
+    if name is not None:
+        return name
+    # Count hosts before _name_host folds them: a.b.com and a-b.com are two stores
+    first_urls: dict[tuple[str, int | None], str] = {}
+    for url in urls:
+        first_urls.setdefault(_host_key(url), url)
+    suffix = f"+{len(first_urls) - 1}" if len(first_urls) > 1 else ""
+    host = _name_host(next(iter(first_urls.values())))
+    return host[: MAX_RUN_NAME - len(suffix)].rstrip("-") + suffix
+
+
+def _host_key(url: str) -> tuple[str, int | None]:
+    """A URL's lowercase host without a leading ``www.``, and its explicit port."""
+    parsed = normalize_url(url)
+    return (parsed.hostname or "").lower().removeprefix("www."), parsed.port
+
+
+def _name_host(url: str) -> str:
+    """A URL's host as a file name part: lowercase, no leading ``www.``, punycode, and
+    every dot or other character outside ``[a-z0-9-]`` turned into ``-``, so the
+    extension holds the name's only dot (and Windows never sees a ``:``)."""
+    host, port = _host_key(url)
+    try:
+        host = host.encode("idna").decode("ascii")
+    except UnicodeError:
+        pass  # A label too long for the codec; the substitution below still makes it safe
+    host = _UNSAFE_NAME_CHARS.sub("-", host).strip("-") or "store"
+    return host if port is None else f"{host}-{port}"
 
 
 def _print_settings(stores: int, config: Config, output_dir: Path) -> None:
@@ -1398,8 +1454,8 @@ def _store_hints(stores: list[StoreResult]) -> list[str]:
     """``StoreResult.hint`` of each store that failed, produced nothing or has a stop
     note (a partial generic store's), with its host.
 
-    A Shopify store's products_from hint is left out once it has items, since the
-    summary already shows where they came from, even when the store then failed.
+    A Shopify store's myshopify.com host hint is left out once it has items, since
+    the summary already shows where they came from, even when the store then failed.
     """
     return [
         f"{escape(_host(s.input_url))}: {escape(s.hint)}"
@@ -1409,7 +1465,11 @@ def _store_hints(stores: list[StoreResult]) -> list[str]:
             s.items == 0
             or (
                 (s.failed or s.stop_note is not None)
-                and (s.products_from is None or s.platform != "shopify")
+                and (
+                    s.products_from is None
+                    or s.platform != "shopify"
+                    or s.products_from == "product pages"
+                )
             )
         )
     ]

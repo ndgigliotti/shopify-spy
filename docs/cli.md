@@ -62,6 +62,7 @@ spy scrape --peek https://www.example.com 2>/dev/null | jq '.product.title'
 ### Output
 
 - `--output, -o PATH`: the output directory (default: `./output`).
+- `--name NAME`: the name before the timestamp in the run's data, status and log file names (default: the store's host with its dots as hyphens, such as `allbirds-com`, or the first host and a count of the others for several stores, such as `allbirds-com+4`). 1 to 100 of the characters `A-Z a-z 0-9 . _ + -`, starting with a letter or digit, and not a Windows device name such as `nul`. A blank value counts as unset. Set it for scheduled or multi-store runs so their files have a stable glob; see [Files](output.md#files).
 - `--format, -F FORMAT`: `jsonl` (the default), `json`, `csv`, `xlsx` or `xml`. `xlsx` needs the `excel` extra; see [Excel output](output.md#excel-output).
 - `--schema SCHEMA`: `native` (items as scraped, the default) or `unified` (a row per variant). CSV and XLSX are always unified. See [Schemas](output.md#schemas).
 - `--peek`: print one item to stdout as JSONL and exit, creating no files or directories. With `--schema unified`, it prints that item's unified rows. Warnings, errors and the prompt for a URL go to stderr, so stdout stays valid JSONL. With `--verbose`, debug logs go to stderr too.
@@ -134,6 +135,7 @@ output:
   format: jsonl       # Output format: json, jsonl, csv, xlsx, xml
   # schema: unified   # native (as scraped) or unified (row per variant; csv and xlsx always)
   images_subdir: images  # Subdirectory for downloaded images
+  # name: weekly-prices  # File name before the timestamp (default: the store's host)
 
 network:
   concurrent_requests: 16  # Concurrent requests per host

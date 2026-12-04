@@ -57,6 +57,12 @@ Read the hint first: it is specific to the store and usually names the fix.
   items are `GenericProductItem`s; sample a big catalog with `--limit`. When
   the product pages stopped short or left a gap, as for a PrestaShop store read
   this way, the hint is the `stop_note` saying what was left unread.
+- **Shopify `products_from` is `product pages`:** a headless store whose
+  `/products.json` and listed product `.json` URLs answered 404 or 410 while a
+  product's page answered, so the product pages were read instead, one request
+  per product, as `generic` reads them. The items are `GenericProductItem`s
+  with `platform` `shopify`; sample a big catalog with `--limit`. A gap left by
+  the pages makes the hint the `stop_note`, as for Magento.
 - **Magento `robots_blocked`:** many Magento stores disallow URLs with query
   strings, which covers the GraphQL query. The product pages are read instead;
   this status means they gave nothing either. The hint says so. Same rule: ask
@@ -68,6 +74,6 @@ A wrong flag, a value out of range or a malformed URL argument stops the CLI
 before anything is scraped, with the reason on one line. Read the message and
 `spy scrape --help`, fix the command, and run it again. Exit codes are listed
 under
-[Exit status](https://github.com/ndgigliotti/shopify-spy/blob/v0.7.0/docs/troubleshooting.md#exit-status).
+[Exit status](https://github.com/ndgigliotti/shopify-spy/blob/v0.8.0/docs/troubleshooting.md#exit-status).
 
-More: [Troubleshooting](https://github.com/ndgigliotti/shopify-spy/blob/v0.7.0/docs/troubleshooting.md#store-statuses).
+More: [Troubleshooting](https://github.com/ndgigliotti/shopify-spy/blob/v0.8.0/docs/troubleshooting.md#store-statuses).

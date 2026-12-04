@@ -17,6 +17,7 @@ from tests.flow_support import (
     catalog,
     collection_url,
     product,
+    product_page,
     products,
     redirect,
     requested,
@@ -1411,3 +1412,282 @@ async def test_paused_consumer_bounds_sitemap_fetches():
         fetched = sum(r.url.endswith(".json") and "/products/" in r.url for r in fetcher.requests)
     # The queue, the delivery slot, the consumed item and one window of fetches
     assert fetched <= QUEUE_SIZE + 2 + _shopify.FETCH_CONCURRENCY
+
+
+# --- Sitemaps robots.txt names ---
+
+ROBOTS = f"{STORE}/robots.txt"
+PRODUCTS_SITEMAP = f"{STORE}/products-sitemap.xml"
+PAGES_SITEMAP = f"{STORE}/pages-sitemap.xml"
+ROBOTS_SITEMAPS = (200, f"User-agent: *\nSitemap: {PRODUCTS_SITEMAP}\nSitemap: {PAGES_SITEMAP}\n")
+
+
+def test_robots_sitemap_lists_the_products_when_sitemap_xml_is_missing():
+    routes = {
+        bulk_url(1): (404, ""),
+        SITEMAP: (404, ""),
+        ROBOTS: ROBOTS_SITEMAPS,
+        PRODUCTS_SITEMAP: urlset(f"{STORE}/products/a", f"{STORE}/products/b"),
+        PAGES_SITEMAP: urlset(f"{STORE}/pages/about"),
+        f"{STORE}/products/a.json": {"product": {"id": 1, "handle": "a"}},
+        f"{STORE}/products/b.json": {"product": {"id": 2, "handle": "b"}},
+    }
+    items, result, fetcher = scrape(routes)
+    assert sorted(i["product"]["handle"] for i in items) == ["a", "b"]
+    assert fetcher.count(PAGES_SITEMAP) == 0
+    store = result.stores[0]
+    assert (store.status, store.complete) == ("ok", True)
+    assert store.products_from is None
+
+
+def test_robots_sitemap_not_read_when_sitemap_xml_answers():
+    routes = {
+        bulk_url(1): (404, ""),
+        SITEMAP: urlset(f"{STORE}/products/a"),
+        ROBOTS: ROBOTS_SITEMAPS,
+        PRODUCTS_SITEMAP: urlset(f"{STORE}/products/b"),
+        f"{STORE}/products/a.json": {"product": {"id": 1, "handle": "a"}},
+    }
+    items, _, fetcher = scrape(routes)
+    assert [i["product"]["handle"] for i in items] == ["a"]
+    assert fetcher.count(PRODUCTS_SITEMAP) == 0
+
+
+def test_robots_sitemap_naming_sitemap_xml_on_another_host_is_not_read_again():
+    # robots.txt names the missing /sitemap.xml on the site's www host, which a
+    # walk would find gone (or deduped), making an empty store look partial
+    www_sitemap = SITEMAP.replace("://", "://www.", 1)
+    routes = {
+        bulk_url(1): (404, ""),
+        SITEMAP: (404, ""),
+        ROBOTS: (200, f"User-agent: *\nSitemap: {www_sitemap}\n"),
+    }
+    items, result, fetcher = scrape(routes)
+    assert items == []
+    assert fetcher.count(www_sitemap) == 0
+    _, unnamed, _ = scrape({**routes, ROBOTS: (200, "User-agent: *\n")})
+    store, expected = result.stores[0], unnamed.stores[0]
+    assert (store.status, store.complete) == (expected.status, expected.complete)
+
+
+@pytest.mark.parametrize("ending", ["empty_page", "error_page"])
+def test_robots_sitemap_not_read_when_bulk_lists_products(ending):
+    # Bulk paging checks its end against /sitemap.xml alone: a 404 there ends it at
+    # the empty page, and a bulk list that read products never reads robots.txt's
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): products(0) if ending == "empty_page" else (503, ""),
+        SITEMAP: (404, ""),
+        ROBOTS: ROBOTS_SITEMAPS,
+        PRODUCTS_SITEMAP: product_sitemap(260),
+    }
+    items, result, fetcher = scrape(routes, retries=0)
+    assert len(items) == 250
+    assert fetcher.count(PRODUCTS_SITEMAP) == 0
+    assert product_documents(fetcher) == []
+    store = result.stores[0]
+    expected = ("ok", True) if ending == "empty_page" else ("partial", False)
+    assert (store.status, store.complete) == expected
+
+
+# --- Headless stores: product pages when the product .json URLs 404 (#182) ---
+
+HEADLESS_HINT = (
+    "products came from product pages; the store's product .json URLs answered 404 or 410"
+)
+
+
+def page_node(name: str) -> dict:
+    return {
+        "@type": "Product",
+        "name": name,
+        "offers": {"@type": "Offer", "price": "9.90", "priceCurrency": "USD"},
+    }
+
+
+def listed(n: int) -> list[str]:
+    return [f"{STORE}/products/p{i}" for i in range(n)]
+
+
+def headless_store(n: int, page=None, **extra) -> dict:
+    """A store whose /products.json and listed product .json URLs all 404, and
+    whose homepage names no myshopify.com domain; its product pages answer ``page``
+    (by default a schema.org Product)."""
+    routes = {bulk_url(1): (404, ""), SITEMAP: urlset(*listed(n))}
+    for i, loc in enumerate(listed(n)):
+        routes[loc] = page if page is not None else product_page(page_node(f"Product {i}"))
+    return routes | extra
+
+
+def page_requests(fetcher: FakeFetcher) -> list[str]:
+    return [u for u in requested(fetcher) if "/products/" in u and not u.endswith(".json")]
+
+
+def assert_from_pages(items, store, count):
+    assert len(items) == count
+    assert {(i["platform"], i["source"]) for i in items} == {("shopify", "product_page")}
+    assert (store.status, store.complete) == ("ok", True)
+    assert store.products_from == "product pages"
+    assert store.hint == HEADLESS_HINT
+
+
+@pytest.mark.parametrize("n", [8, 3])
+def test_headless_store_reads_its_product_pages(n):
+    # Fewer products than FETCH_CONCURRENCY are all queued before any answer, so
+    # the check runs after the listing ends
+    items, result, fetcher = scrape(headless_store(n))
+    assert_from_pages(items, result.stores[0], n)
+    assert len(product_documents(fetcher)) == n
+    assert sorted(i["name"] for i in items) == sorted(f"Product {i}" for i in range(n))
+
+
+def test_headless_store_stops_requesting_product_json_once_the_check_confirms():
+    items, result, fetcher = scrape(headless_store(100))
+    assert_from_pages(items, result.stores[0], 100)
+    assert len(product_documents(fetcher)) <= (
+        _shopify.HEADLESS_CHECK_AFTER[0] + _shopify.FETCH_CONCURRENCY
+    )
+    pages = page_requests(fetcher)
+    assert len(pages) == 101  # every page once, and the probed one twice
+    assert set(pages) == set(listed(100))
+
+
+def test_headless_store_reads_each_product_page_once_across_locales():
+    locs = [*listed(4), *(f"{STORE}/en-ca/products/p{i}" for i in range(4))]
+    routes = headless_store(4, **{SITEMAP: urlset(*locs)})
+    items, result, fetcher = scrape(routes)
+    assert_from_pages(items, result.stores[0], 4)
+    assert not any("/en-ca/" in u for u in page_requests(fetcher))
+
+
+def test_store_with_working_bulk_requests_no_product_page():
+    items, result, fetcher = scrape(headless_store(3) | catalog(3))
+    assert len(items) == 3 and all("source" not in i for i in items)
+    assert page_requests(fetcher) == []
+    assert result.stores[0].products_from is None
+
+
+@pytest.mark.parametrize(("n", "gone"), [(8, 6), (60, 40)])
+def test_store_with_some_products_gone_keeps_reading_product_json(n, gone):
+    routes = headless_store(n, page=(404, ""))
+    for i in range(gone, n):
+        routes[f"{STORE}/products/p{i}.json"] = {"product": {"id": i, "handle": f"p{i}"}}
+    items, result, fetcher = scrape(routes)
+    assert len(items) == n - gone
+    assert all("source" not in i for i in items)
+    # Something was read by the time a check came due, or the one probe 404ed
+    assert len(page_requests(fetcher)) <= (0 if n < _shopify.FETCH_CONCURRENCY else 1)
+    store = result.stores[0]
+    assert store.products_from is None
+    assert (store.status, store.complete) == ("ok", True)
+
+
+def test_store_whose_products_are_all_gone_is_empty_after_a_few_checks():
+    items, result, fetcher = scrape(headless_store(60, page=(404, "")))
+    assert items == []
+    # The checks at 5 and 50 404s while queuing, and one after the listing ends
+    assert len(page_requests(fetcher)) <= 3
+    assert len(set(page_requests(fetcher))) == len(page_requests(fetcher))
+    store = result.stores[0]
+    assert store.status == "empty"
+    assert store.products_from is None
+
+
+def test_small_store_whose_products_are_all_gone_is_checked_once():
+    items, result, fetcher = scrape(headless_store(3, page=(404, "")))
+    assert items == []
+    assert len(page_requests(fetcher)) == 1
+    assert result.stores[0].status == "empty"
+
+
+@pytest.mark.parametrize("target", ["/password", "/collections/all"])
+def test_product_page_redirected_elsewhere_does_not_switch(target):
+    routes = headless_store(8, page=redirect(f"{STORE}{target}", 302))
+    routes[f"{STORE}{target}"] = (200, "<html></html>", {"Content-Type": "text/html"})
+    items, result, fetcher = scrape(routes)
+    assert items == []
+    assert len(page_requests(fetcher)) == 1
+    assert result.stores[0].status == "empty"
+    assert result.stores[0].products_from is None
+
+
+def test_failed_product_page_check_does_not_switch():
+    items, result, fetcher = scrape(
+        headless_store(8, page=FetchConnectionError("refused")), retries=0
+    )
+    assert items == []
+    assert len(page_requests(fetcher)) == 1
+    assert result.stores[0].status == "empty"
+
+
+def test_product_read_while_the_check_waits_ends_it():
+    async def slow_product(request):
+        await asyncio.sleep(0.2)
+        return {"product": {"id": 1, "handle": "p0"}}
+
+    routes = headless_store(40, page=(404, ""))
+    routes[f"{STORE}/products/p0.json"] = slow_product
+    items, result, fetcher = scrape(routes)
+    assert [i["product"]["handle"] for i in items] == ["p0"]
+    assert page_requests(fetcher) == []
+    assert result.stores[0].products_from is None
+
+
+def test_headless_store_without_product_data_on_its_pages_is_an_error():
+    page = (200, "<html><body>rendered in the browser</body></html>", {"Content-Type": "text/html"})
+    items, result, _ = scrape(headless_store(8, page=page))
+    assert items == []
+    store = result.stores[0]
+    assert store.status == "error"
+    error = store.errors[0].strip().splitlines()[-1]
+    assert error.removeprefix("shopify_spy._shopify.ShopifyError: ").startswith(
+        "8 listed product .json URLs answered 404 or 410; "
+    )
+    assert "no schema.org Product JSON-LD or microdata" in error
+    for text in (store.hint or "", *store.errors):
+        assert "raise bail" not in text and "raise --bail" not in text
+
+
+def test_headless_store_with_its_products_in_a_robots_txt_sitemap():
+    routes = headless_store(
+        3,
+        **{
+            SITEMAP: (404, ""),
+            ROBOTS: ROBOTS_SITEMAPS,
+            PRODUCTS_SITEMAP: urlset(*listed(3)),
+            PAGES_SITEMAP: urlset(f"{STORE}/pages/about"),
+        },
+    )
+    items, result, fetcher = scrape(routes)
+    assert_from_pages(items, result.stores[0], 3)
+    assert fetcher.count(PAGES_SITEMAP) == 0
+
+
+def test_item_limit_on_product_pages_keeps_products_from():
+    items, result, _ = scrape(headless_store(8), max_items_per_store=2)
+    assert len(items) == 2
+    store = result.stores[0]
+    assert store.products_from == "product pages"
+    assert store.finish_reason == "item_limit"
+
+
+def test_bail_on_product_pages_names_the_product_json_404s():
+    probed = False
+
+    async def page(request):
+        # The check's request answers at once, the pages read after it never do
+        # before bail
+        nonlocal probed
+        if probed:
+            await asyncio.sleep(2)
+        probed = True
+        return (200, "<html></html>", {"Content-Type": "text/html"})
+
+    items, result, _ = scrape(headless_store(8, page=page), bail=0.5)
+    assert items == []
+    store = result.stores[0]
+    assert store.finish_reason == "bail"
+    assert any(
+        e.startswith("8 listed product .json URLs answered 404 or 410") and "--bail" in e
+        for e in store.errors
+    )

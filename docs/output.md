@@ -7,15 +7,19 @@ Each run writes its items to a new timestamped file in the output directory (`./
 ```
 output/
   data/
-    auto_spider_2024-01-15T10-30-00+00-00.jsonl
+    allbirds-com_2024-01-15T10-30-00+00-00.jsonl
   status/
-    auto_spider_2024-01-15T10-30-00+00-00_status.json
+    allbirds-com_2024-01-15T10-30-00+00-00_status.json
   images/
     full/
       <image files>
 ```
 
-File names start with the run's platform (`auto_spider_…` by default, whatever platforms it detected, or `shopify_spider_…` for a `--platform shopify` run) and a UTC timestamp. An `auto` run's items keep the platform of the adapter that read them in their `platform` field, so one file can hold several platforms' items. When another run started in the same second already took that name, in this output directory or in the log directory, the name gets `-2` (then `-3`, and so on) after the timestamp. The name is reserved in the log directory, which the runs of one user share, so two runs that share an output directory but not a log directory (another user, or another `XDG_STATE_HOME`) can still pick the same name if they start together. `data/` holds the items, `status/` holds a [status file](troubleshooting.md#the-status-file) for each run, and `images/` holds the downloads from `--images`; it is only created with `--images`, so with images off a file of that name doesn't stop a run. `--peek` writes none of these. Each store's row in the status file says which adapter read it (`platform`), how it was chosen (`detection`) and how long platform detection took (`detection_seconds`, `null` when the platform was given or detection didn't end on its own, as when `--bail` cut it short); the other keys are listed under [The status file](troubleshooting.md#the-status-file).
+File names start with the store's host and end with the run's UTC start time. The host is lowercased, loses a leading `www.`, is written as punycode if it isn't ASCII, and has its dots turned into hyphens, so the extension holds the name's only dot: `allbirds.com` gives `allbirds-com_…` and `allbirds.co.uk` gives `allbirds-co-uk_…`. An explicit port is appended (`127.0.0.1:8080` gives `127-0-0-1-8080_…`). A run over several stores is named after the first store's host and a count of the other hosts (`allbirds-com+4_…` for five stores), and `--name` (or `output.name` in the [config file](cli.md#configuration)) replaces the host part with a name of your own, which keeps its dots (`--name weekly.v2` gives `weekly.v2_…`). The name doesn't carry the platform, and an `auto` run's items keep the platform of the adapter that read them in their `platform` field, so one file can hold several platforms' items.
+
+When another run started in the same second already took that name, in this output directory or in the log directory, the name gets `-2` (then `-3`, and so on) after the timestamp. The name is reserved in the log directory, which the runs of one user share, so two runs that share an output directory but not a log directory (another user, or another `XDG_STATE_HOME`) can still pick the same name if they start together. `data/` holds the items, `status/` holds a [status file](troubleshooting.md#the-status-file) for each run, and `images/` holds the downloads from `--images`; it is only created with `--images`, so with images off a file of that name doesn't stop a run. `--peek` writes none of these. Each store's row in the status file says which adapter read it (`platform`), how it was chosen (`detection`) and how long platform detection took (`detection_seconds`, `null` when the platform was given or detection didn't end on its own, as when `--bail` cut it short); the other keys are listed under [The status file](troubleshooting.md#the-status-file).
+
+Names sort by host, not by time; sort on the timestamp in the name, or read the status files, to order runs. A scheduled or multi-store run should set `--name` for a stable glob such as `weekly_*.jsonl`, since a multi-store run's default name changes with its URL list. Set `--name` too when a run's files must hold one platform or shape (`--platform shopify --name shopify-weekly`, then glob `shopify-weekly_*.jsonl`): the `platform` field tells items apart once they are read, not which files to glob.
 
 At the end of a run, the summary prints the exact paths of the data file (when one was written), the status file and the log file, as `Data: ...`, `Status: ...` and `Log: ...`. `--quiet` leaves them out of a successful run; the status file's `data_file` and `log_file` hold the same paths.
 
@@ -41,6 +45,8 @@ Each line holds the full product or collection JSON from Shopify's API, plus fou
 ```
 
 With `--collections`, collection items have a `collection` object in place of `product`, with the same four added fields.
+
+- **From product pages:** a [headless store](troubleshooting.md#headless-shopify-stores) whose listed product .json URLs answer 404 while its product pages answer is read from the pages' schema.org data instead, in the generic shape with `"platform": "shopify"` and `"source": "product_page"` (see [Generic items](#generic-items)). Those items have no `product` key.
 
 ## WooCommerce items
 
@@ -344,7 +350,7 @@ Supported formats are JPEG, PNG, GIF, WebP, AVIF, HEIC/HEIF, JPEG XL, JPEG 2000,
 
 ## Unified schema
 
-The unified schema has one row per variant and a plain value in every cell (no embedded JSON), so you can sort and filter it in a spreadsheet or load it as a table. CSV and Excel (XLSX) always use it; JSONL, JSON and XML use it with `--schema unified`. The product's columns repeat on each of its variant rows, and a product without variants still gets one row. Every platform shares the same columns, so one file can hold Shopify, WooCommerce, Magento, BigCommerce, generic, Squarespace, PrestaShop and Wix items. Squarespace, PrestaShop, Wix and Magento items read from product pages fill the Generic column; the Squarespace column is for `format_json` items, the PrestaShop column for `category_listing` items, and the Wix column for `catalog_api` items. A column a platform lacks is blank on its rows (empty in CSV and XML, `null` in JSON).
+The unified schema has one row per variant and a plain value in every cell (no embedded JSON), so you can sort and filter it in a spreadsheet or load it as a table. CSV and Excel (XLSX) always use it; JSONL, JSON and XML use it with `--schema unified`. The product's columns repeat on each of its variant rows, and a product without variants still gets one row. Every platform shares the same columns, so one file can hold Shopify, WooCommerce, Magento, BigCommerce, generic, Squarespace, PrestaShop and Wix items. Squarespace, PrestaShop, Wix, Magento and Shopify items read from product pages fill the Generic column; the Squarespace column is for `format_json` items, the PrestaShop column for `category_listing` items, and the Wix column for `catalog_api` items. A column a platform lacks is blank on its rows (empty in CSV and XML, `null` in JSON).
 
 | Column | Shopify | WooCommerce | Magento | BigCommerce | Generic | Squarespace (`format_json`) | PrestaShop (`category_listing`) | Wix (`catalog_api`) |
 |---|---|---|---|---|---|---|---|---|
@@ -380,19 +386,20 @@ The unified schema has one row per variant and a plain value in every cell (no e
 | `grams`, `requires_shipping`, `taxable`, `variant_position` | the variant's | | | | | |  | |
 | `variant_image_url` | the variant's | | the variant product's `image.url` | the variant's `defaultImage.urlOriginal` | the variant's first `image` | the variant's `mainImage.assetUrl` |  | |
 | `url` | the scraped JSON document | | | | | |  | |
-| `source` | | `store_api`, or `product_page` for the partial items read from product pages | | | `product_page` on Squarespace items read from product pages (by default, or in an `--ignore-robots` run, for products its collections didn't give) and on PrestaShop and Wix items read from product pages | `format_json` | `category_listing` | `catalog_api` |
+| `source` | | `store_api`, or `product_page` for the partial items read from product pages | | | `product_page` on Squarespace items read from product pages (by default, or in an `--ignore-robots` run, for products its collections didn't give) and on PrestaShop, Wix and Shopify items read from product pages | `format_json` | `category_listing` | `catalog_api` |
 | `image_paths` | with `--images`: the downloaded files | with `--images`: the downloaded files | with `--images`: the downloaded files | with `--images`: the downloaded files | with `--images`: the downloaded files | with `--images`: the downloaded files | with `--images`: the downloaded files | with `--images`: the downloaded files |
 
 - **Prices** are decimal amounts, with WooCommerce's minor units converted. JSON-LD prices written with a currency symbol or separators are read: of a dot and a comma, the last is the decimal point (`1.234,56`, `1,299.00`), and a lone comma is decimal (`19,99`) unless three digits follow it (`1,299`). A price that can't be read is left blank. `min_price` and `max_price` are the product's price range on each of its rows. In JSON, prices are strings.
 - **Mixed currencies:** a generic product whose own offers and its variants' offers have amounts in more than one currency (compared ignoring case, so `usd` and `USD` are one) has blank `min_price` and `max_price`, since no one range spans them; a currency named with no amount doesn't count. Each row's `price` and `currency` still describe its own offers, or the product's when it has no price, so a row can have a `currency` while its `min_price` and `max_price` are blank. A row whose own offers mix currencies has a blank `price`, `compare_at_price` and `currency`. WooCommerce items read from product pages are blanked the same way (see [Items from product pages](#items-from-product-pages)).
 - **WooCommerce variation rows** have the variation's own `sku`, `price`, `compare_at_price` and `available`, and its own `on_sale` and `is_purchasable` (including `false`). If the variation listing failed, they're the product's (see `stop_note`).
 - **Magento variant rows** have the variant's own `sku`, `price`, `compare_at_price` and `available`. A product without `variants` gets one row with its own.
+- **Shopify items read from product pages** (a headless store's) get the generic rows below, with `platform` `shopify` and `source` `product_page`.
 - **BigCommerce variant rows** have the variant's own `sku`, `price`, `compare_at_price`, `available` and `is_purchasable`; a variant without its own price has the product's. A product without variant edges gets one row with its own `sku`, price and stock.
 - **Generic variant rows:** a `ProductGroup` gets a row per `hasVariant` Product, with the variant's own `sku`, `price`, `currency` and `available`; a variant without a price keeps the product's price and currency. Entries with neither `offers` nor a `sku`, which some stores use to link the product's other colours, get no row. A Product with a list of offers gets a row per offer, with each offer's `sku`, `price`, `currency` (else the product's) and `available`. A single `Offer` or an `AggregateOffer` gives one row.
 - **Squarespace variant rows:** a `format_json` item gets a row per `structuredContent.variants` entry, with the variant's own `sku`, `price`, `compare_at_price` (the regular price while it is on sale), `available` and image. A product with no variants, such as a digital product, gets one row, priced from `structuredContent` when it has a `priceMoney` there (`variant_count` 1, no `variant_id` or `sku`), else unpriced (`variant_count` 0). Squarespace items read from product pages get the generic rows above, with `platform` `squarespace` and `source` `product_page`.
 - **PrestaShop variant rows:** a `category_listing` item gets a row per `main_variants` entry, with the variant's `id_product_attribute` and `name` and the product's `sku` and price, since the listing gives variants no price, SKU or stock of their own; `available` is blank. A product without `main_variants` gets one row. PrestaShop items read from product pages get the generic rows above, with `platform` `prestashop` and `source` `product_page`.
 - **Wix variant rows:** a `catalog_api` item gets a row per `productItems` entry, with its option values decoded through the product's `options`, and the entry's own `sku`, `price`, `compare_at_price` and `available`; an entry without a price has the product's. A product without `productItems` gets one row with its own `sku`, price and stock. Wix items read from product pages get the generic rows above, with `platform` `wix` and `source` `product_page`.
-- **`gtin` and `mpn`** come from BigCommerce's own fields and from schema.org data. Shopify's `products.json` has no barcodes, WooCommerce's Store API, Squarespace's `?format=json`, PrestaShop's category listings and Wix's catalog API have no GTINs or MPNs, and Magento's storefront GraphQL has them only as custom attributes each store defines and names, which aren't read, so they're blank on those rows (WooCommerce, Squarespace, PrestaShop and Wix items read from product pages have their JSON-LD's).
+- **`gtin` and `mpn`** come from BigCommerce's own fields and from schema.org data. Shopify's `products.json` has no barcodes, WooCommerce's Store API, Squarespace's `?format=json`, PrestaShop's category listings and Wix's catalog API have no GTINs or MPNs, and Magento's storefront GraphQL has them only as custom attributes each store defines and names, which aren't read, so they're blank on those rows (WooCommerce, Squarespace, PrestaShop, Wix and Shopify items read from product pages have their JSON-LD's).
 - **Left out:** WooCommerce's `type` (`simple`, `variable`, ...) and descriptive attributes are only in the native schema. So are Magento's `__typename` and option `value_index` codes, BigCommerce's `availabilityV2`, `salePrice` and option `entityId`s, Wix's `ribbon`, `isVisible` and variant `weight`, and JSON-LD properties without a column (`color`, `weight`, ...). Without `--images`, the `image_paths` column is left out; with it, the column lists the downloaded files, relative to the images directory.
 - **JSON-LD text:** pages often escape their JSON-LD text, sometimes twice (`&amp;amp;`), so `title`, `vendor`, `categories`, `description` and the variant titles are unescaped until they stop changing; names are put on one line.
 - **Values:** booleans are `true`/`false` in JSON, CSV and unified XML. In CSV and XML, an empty cell means no value.
@@ -455,14 +462,17 @@ cat output/data/*.jsonl | jq 'select(.source == "catalog_api") | {name, variant:
 cat output/data/*.jsonl | jq -r '[.platform, .title, .variant_title, .price] | @tsv'
 ```
 
-**With DuckDB**, which reads JSONL and CSV directly. Each run writes a new timestamped file, so a glob over `output/data/` queries every run at once, such as each variant's price over time. Point a query at files of one shape: a JSONL query that reads `product` fails if the glob also matches WooCommerce, Magento, BigCommerce, generic, Squarespace, PrestaShop, Wix or unified files, or `auto` files that hold another platform's items.
+**With DuckDB**, which reads JSONL and CSV directly. Each run writes a new timestamped file, so a glob over `output/data/` queries every run at once, such as each variant's price over time. Point a query at one store's or one named job's files, of one shape: a JSONL query that reads `product` fails if the glob also matches WooCommerce, Magento, BigCommerce, generic, Squarespace, PrestaShop, Wix or unified files, or files whose `auto` run detected another platform. A one-store glob such as `allbirds-com_*.jsonl` misses that store's items from multi-store runs (`allbirds-com+N_…`), so a recurring multi-store job should set `--name`.
 
 ```bash
-# Native JSONL from --platform shopify runs
+# Native JSONL from one Shopify store's runs
 duckdb -c "select regexp_extract(filename, '\d{4}-\d\d-\d\dT[\d-]+', 0) as run, v.id, v.price
            from (select filename, unnest(product.variants) as v
-                 from read_json('output/data/shopify_spider_*.jsonl', filename=true))
+                 from read_json('output/data/allbirds-com_*.jsonl', filename=true))
            order by v.id, run"
+
+# Native JSONL from a named job: spy scrape --platform shopify --name shopify-weekly ...
+duckdb -c "select count(distinct product.id) as products from read_json('output/data/shopify-weekly_*.jsonl')"
 
 # Unified CSV from any platform
 duckdb -c "select platform, store, count(*) as variants, min(price), max(price)
@@ -475,10 +485,10 @@ duckdb -c "select platform, store, count(*) as variants, min(price), max(price)
 ```python
 import json
 
-with open("output/data/auto_spider_2024-01-15T10-30-00+00-00.jsonl", encoding="utf-8") as f:
+with open("output/data/allbirds-com_2024-01-15T10-30-00+00-00.jsonl", encoding="utf-8") as f:
     for line in f:
         item = json.loads(line)
-        if item["platform"] == "shopify":
+        if "product" in item:  # Shopify, except a headless store's product pages
             print(item["product"]["title"])
         # print(item["name"])  # WooCommerce, Magento, BigCommerce, PrestaShop, Wix, generic or Squarespace product pages
 ```
@@ -490,7 +500,7 @@ import glob
 import pandas as pd
 
 # Native JSONL: one item per row
-df = pd.read_json("output/data/auto_spider_2024-01-15T10-30-00+00-00.jsonl", lines=True)
+df = pd.read_json("output/data/allbirds-com_2024-01-15T10-30-00+00-00.jsonl", lines=True)
 products = pd.json_normalize(df.loc[df["platform"] == "shopify", "product"])  # Shopify
 
 # Unified CSV: a row per variant, every run in one frame
@@ -504,8 +514,8 @@ df.groupby(["platform", "store"])["price"].agg(["count", "min", "max"])
 ```python
 import polars as pl
 
-df = pl.read_ndjson("output/data/auto_spider_2024-01-15T10-30-00+00-00.jsonl")  # native
-rows = pl.read_csv("output/data/auto_spider_2024-01-15T10-30-00+00-00.csv")  # unified
+df = pl.read_ndjson("output/data/allbirds-com_2024-01-15T10-30-00+00-00.jsonl")  # native
+rows = pl.read_csv("output/data/allbirds-com_2024-01-15T10-30-00+00-00.csv")  # unified
 ```
 
 To filter or reshape items while they're scraped, rather than after, write a script against the [library](library.md).
