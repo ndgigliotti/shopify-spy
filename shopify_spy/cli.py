@@ -1182,7 +1182,7 @@ def _name_host(url: str) -> str:
         host = host.encode("idna").decode("ascii")
     except UnicodeError:
         pass  # A label too long for the codec; the substitution below still makes it safe
-    host = _UNSAFE_NAME_CHARS.sub("-", host.lower()).strip("-") or "store"
+    host = _UNSAFE_NAME_CHARS.sub("-", host).strip("-") or "store"
     return host if port is None else f"{host}-{port}"
 
 
