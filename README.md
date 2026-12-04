@@ -124,7 +124,7 @@ By default (`--platform auto`) each store's platform is detected before it is sc
 
 | Platform | Mechanism | Notes |
 |---|---|---|
-| Shopify | `/products.json` bulk endpoint, then collection pages past 25,000 products, then the store's `myshopify.com` domain if its own 404s, sitemap fallback; collections from `/collections.json` | Products and collections |
+| Shopify | `/products.json` bulk endpoint, then collection pages past 25,000 products, then the store's `myshopify.com` domain if its own 404s, sitemap fallback, then product pages' structured data when the product .json URLs 404; collections from `/collections.json` | Products and collections |
 | WooCommerce | `/wp-json/wc/store/v1/products`, then each page's variations (`?type=variation`); product pages' structured data as a fallback | No authentication required |
 | Magento | storefront GraphQL `products` query at `/graphql`, catalog-visible products plus search-only ones when the search listing counts more; product pages' structured data as a fallback | No authentication required; default store view; `stock_status` only with the inventory GraphQL module |
 | BigCommerce | Storefront GraphQL `site.products` at `/graphql`, with the public API token from the homepage | Stencil storefronts whose theme exposes the token, and headless ones whose page names its `mybigcommerce.com` endpoint; default currency |

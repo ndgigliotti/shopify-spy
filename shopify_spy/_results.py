@@ -87,8 +87,9 @@ class StoreResult:
     close, or an error (``finish_reason`` says which), when part of its catalog
     couldn't be read, or when its status is a failure. ``stop_note`` says why part
     of the catalog couldn't be read, on a complete store too (a known gap such as
-    listed product pages that answered 404). Shopify and PrestaShop stores and
-    Squarespace collection pages don't set it, so a partial store can have none.
+    listed product pages that answered 404). PrestaShop stores, Shopify stores not
+    read from their product pages and Squarespace collection pages don't set it, so a
+    partial store can have none.
     """
 
     input_url: str  # as given
@@ -107,8 +108,9 @@ class StoreResult:
     # bulk products a Shopify store's 404ing /products.json was read from, e.g.
     # "acme.myshopify.com" for a headless store, or "product pages" for a PrestaShop
     # store read from its product pages rather than its category listings, a Wix
-    # store whose catalog API gave none, or a Magento store whose storefront GraphQL
-    # query couldn't be used
+    # store whose catalog API gave none, a Magento store whose storefront GraphQL
+    # query couldn't be used, or a headless Shopify store whose product .json URLs
+    # answered 404
     products_from: str | None = None
     # robots.txt disallowed the GraphQL query URL but not /graphql itself, as rules
     # against query strings (``Disallow: /*?``) do
@@ -203,7 +205,7 @@ class StoreResult:
         """The hint naming where products came from, when not the usual source."""
         if self.products_from is None:
             return None
-        if self.platform == "shopify":
+        if self.platform == "shopify" and self.products_from != "product pages":
             return (
                 f"products came from {self.products_from}; "
                 "the store's own /products.json was not found"
@@ -219,6 +221,9 @@ class StoreResult:
 _PRODUCT_PAGES_HINTS = {
     "prestashop": "products came from product pages, not the category listings",
     "magento": "products came from product pages, not the storefront GraphQL API",
+    "shopify": (
+        "products came from product pages; the store's product .json URLs answered 404 or 410"
+    ),
 }
 
 

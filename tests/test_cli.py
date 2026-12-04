@@ -1905,6 +1905,14 @@ def test_summary_hints_list_a_stop_note_of_a_store_with_items():
     assert summary_hints([_partial_store("a.com")], Config()) == [f"a.com: {STOP_NOTE}"]
 
 
+def test_summary_prints_the_stop_note_of_a_shopify_store_read_from_product_pages(monkeypatch):
+    store = dataclasses.replace(
+        _partial_store("a.com"), platform="shopify", products_from="product pages"
+    )
+    assert summary_hints([store], Config()) == [f"a.com: {STOP_NOTE}"]
+    assert f"  a.com: {STOP_NOTE}" in _printed_summary(monkeypatch, [store]).splitlines()
+
+
 def test_summary_hints_list_a_stop_note_of_a_complete_store():
     note = "7 of 40 listed product pages gave no item: 7 answered 404"
     store = dataclasses.replace(

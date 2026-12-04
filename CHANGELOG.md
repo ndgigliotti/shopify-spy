@@ -124,6 +124,18 @@
   doesn't fall back. A store read from its product pages, Magento or
   PrestaShop, that stopped short has its `stop_note` as its hint
   ([#173](https://github.com/ndgigliotti/shopify-spy/issues/173)).
+- A headless Shopify store whose own `/products.json` and listed product `.json`
+  URLs answer 404, with no `myshopify.com` domain to read, is read from its
+  product pages as `generic` reads them (`platform="shopify"`,
+  `source="product_page"`, `StoreResult.products_from` `product pages`), rather
+  than ending with no items after one `.json` request per product and a hint to
+  raise bail. While nothing has been read, the page of a product whose `.json`
+  answered 404 or 410 is requested after 5, 50 and 500 such answers and once
+  after the listing ends; the switch happens only when that page answers, so a
+  store with some products gone reads them as before. When `/sitemap.xml` can't
+  be read and no bulk list gave a product, the product sitemaps robots.txt names
+  are read instead
+  ([#182](https://github.com/ndgigliotti/shopify-spy/issues/182)).
 - A Magento store without the inventory GraphQL module, which rejects
   `stock_status`, is read without it rather than failing, and its items have no
   `stock_status`

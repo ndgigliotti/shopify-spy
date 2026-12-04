@@ -1398,8 +1398,8 @@ def _store_hints(stores: list[StoreResult]) -> list[str]:
     """``StoreResult.hint`` of each store that failed, produced nothing or has a stop
     note (a partial generic store's), with its host.
 
-    A Shopify store's products_from hint is left out once it has items, since the
-    summary already shows where they came from, even when the store then failed.
+    A Shopify store's myshopify.com host hint is left out once it has items, since
+    the summary already shows where they came from, even when the store then failed.
     """
     return [
         f"{escape(_host(s.input_url))}: {escape(s.hint)}"
@@ -1409,7 +1409,11 @@ def _store_hints(stores: list[StoreResult]) -> list[str]:
             s.items == 0
             or (
                 (s.failed or s.stop_note is not None)
-                and (s.products_from is None or s.platform != "shopify")
+                and (
+                    s.products_from is None
+                    or s.platform != "shopify"
+                    or s.products_from == "product pages"
+                )
             )
         )
     ]

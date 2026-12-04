@@ -1835,6 +1835,20 @@ def test_item_platform_names_a_magento_product_page():
     assert _builder(MAGENTO_SIMPLE) is _magento
 
 
+def test_csv_shopify_product_page_item_is_a_generic_row(tmp_path):
+    from shopify_spy._flatten import _builder, _generic, item_platform
+
+    page_item = GENERIC_PRODUCT | {"platform": "shopify", "source": "product_page"}
+    assert item_platform(page_item) == "shopify"
+    assert _builder(page_item) is _generic
+    path = tmp_path / "out.csv"
+    write_items([GENERIC_PRODUCT, page_item], path)
+    generic_row, page_row = read_csv(path)
+    assert (page_row["platform"], page_row["source"]) == ("shopify", "product_page")
+    unchanged = set(COLUMNS) - {"platform", "source", "image_paths"}
+    assert {c: page_row[c] for c in unchanged} == {c: generic_row[c] for c in unchanged}
+
+
 def test_item_platform_names_prestashop():
     from shopify_spy._flatten import item_platform
 
