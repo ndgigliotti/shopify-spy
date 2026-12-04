@@ -218,7 +218,9 @@ class StoreResult:
 _PRODUCT_PAGES_HINTS = {
     "prestashop": "products came from product pages, not the category listings",
     "magento": "products came from product pages, not the storefront GraphQL API",
-    "shopify": "products came from product pages; the store's product .json URLs answered 404",
+    "shopify": (
+        "products came from product pages; the store's product .json URLs answered 404 or 410"
+    ),
 }
 
 

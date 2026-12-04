@@ -737,7 +737,9 @@ def test_headless_store_products_come_from_its_product_pages(tmp_path, stores):
         "status": "ok",
         "complete": True,
         "products_from": "product pages",
-        "hint": "products came from product pages; the store's product .json URLs answered 404",
+        "hint": (
+            "products came from product pages; the store's product .json URLs answered 404 or 410"
+        ),
     }
     [output] = (tmp_path / "out").rglob("*.jsonl")
     items = [json.loads(line) for line in output.read_text().splitlines()]

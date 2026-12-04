@@ -58,7 +58,7 @@ Read the hint first: it is specific to the store and usually names the fix.
   the product pages stopped short or left a gap, as for a PrestaShop store read
   this way, the hint is the `stop_note` saying what was left unread.
 - **Shopify `products_from` is `product pages`:** a headless store whose
-  `/products.json` and listed product `.json` URLs answered 404 while a
+  `/products.json` and listed product `.json` URLs answered 404 or 410 while a
   product's page answered, so the product pages were read instead, one request
   per product, as `generic` reads them. The items are `GenericProductItem`s
   with `platform` `shopify`; sample a big catalog with `--limit`. A gap left by

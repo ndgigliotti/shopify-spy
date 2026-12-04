@@ -98,7 +98,7 @@ def test_magento_products_from_hint_names_the_graphql_api():
 def test_shopify_product_pages_hint_names_the_product_json_404s():
     result = _result(StoreStatus.ok, False, products_from="product pages")
     assert result.hint == (
-        "products came from product pages; the store's product .json URLs answered 404"
+        "products came from product pages; the store's product .json URLs answered 404 or 410"
     )
 
 

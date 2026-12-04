@@ -1475,7 +1475,9 @@ def test_robots_sitemap_not_read_when_bulk_lists_products(ending):
 
 # --- Headless stores: product pages when the product .json URLs 404 (#182) ---
 
-HEADLESS_HINT = "products came from product pages; the store's product .json URLs answered 404"
+HEADLESS_HINT = (
+    "products came from product pages; the store's product .json URLs answered 404 or 410"
+)
 
 
 def page_node(name: str) -> dict:

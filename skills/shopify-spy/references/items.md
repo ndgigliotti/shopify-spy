@@ -22,8 +22,8 @@ collection items have `collection` in its place.
 - `.collection.title`, `.collection.handle`, `.collection.products_count`
 
 - `.source` is `product_page` on a headless store's items read from product
-  pages, because its product `.json` URLs answered 404: the generic shape with
-  `"platform": "shopify"`, and no `.product`.
+  pages, because its product `.json` URLs answered 404 or 410: the generic shape
+  with `"platform": "shopify"`, and no `.product`.
 
 ```bash
 jq 'select(.product) | {title: .product.title, prices: [.product.variants[].price]}'
