@@ -231,21 +231,26 @@ class StoreSitemap:
         """Every product entry: those already listed, then the rest of the sitemap,
         then, with ``robots`` and /sitemap.xml unreadable, the product sitemaps
         robots.txt names."""
-        if self._listed is None:
-            async for loc in _product_locs(self._walk):
-                yield loc
-        else:
-            for loc in self._listed:
-                yield loc
-            deferred, self._deferred = self._deferred or [], None
-            async for loc in _product_locs(self._walk, self._walk.walk_children(deferred)):
-                yield loc
+        async for loc in self._sitemap_locs():
+            yield loc
         if robots and not self._walk.root_ok:
             for url in await self._robots_sitemaps():
                 walk = sitemap.iter_locs(self._ctx.session, url, self._follow)
                 self._robots_walks.append(walk)
                 async for loc in _product_locs(walk):
                     yield loc
+
+    async def _sitemap_locs(self) -> AsyncIterator[str]:
+        """/sitemap.xml's product entries: those already listed, then the rest."""
+        if self._listed is None:
+            async for loc in _product_locs(self._walk):
+                yield loc
+            return
+        for loc in self._listed:
+            yield loc
+        deferred, self._deferred = self._deferred or [], None
+        async for loc in _product_locs(self._walk, self._walk.walk_children(deferred)):
+            yield loc
 
     async def _robots_sitemaps(self) -> list[str]:
         """The on-site sitemaps robots.txt names, only the product sitemaps if it
@@ -952,66 +957,90 @@ async def _fetch_documents(
     (``_HeadlessCheck``); once it answers, the rest of the entries are listed
     without fetching their documents, and returned as ``pages``.
     """
-    limiter = asyncio.Semaphore(FETCH_CONCURRENCY)
-    # Failed products no other entry read: by handle, or by URL for an entry without one
-    unread: set[str] = set()
-    check = _HeadlessCheck(ctx)
+    docs = _Documents(ctx, emit, seen)
     queued: list[str] = []
-    in_flight: set[asyncio.Task[None]] = set()
     pages: list[str] | None = None
+    async with asyncio.TaskGroup() as tg:
+        async for loc in locs:
+            handle = product_handle(loc)
+            if not docs.claim(handle):
+                continue
+            # Take the slot before creating the task, so a huge sitemap doesn't
+            # queue one task per entry
+            await docs.limiter.acquire()
+            if await docs.headless():
+                docs.limiter.release()
+                # The walk can't be restarted, so the rest is listed now
+                pages = [*queued, loc] + [rest async for rest in locs]
+                break
+            queued.append(loc)
+            docs.start(tg, loc, handle)
+    # A store listing fewer products than FETCH_CONCURRENCY queues them all before
+    # any answer is counted
+    if pages is None and await docs.check.confirmed():
+        pages = queued
+    failed = len(docs.unread)
+    if failed and pages is None:
+        logger.warning("%d listed products couldn't be read", failed)
+    return Fetched(failed, docs.check.gone, pages)
 
-    async def fetch(loc: str, key: str, handle: str | None) -> None:
+
+class _Documents:
+    """The document fetches of one ``_fetch_documents`` call."""
+
+    def __init__(self, ctx: StoreContext, emit: Emit, seen: Seen) -> None:
+        self.ctx = ctx
+        self.emit = emit
+        self.seen = seen
+        self.limiter = asyncio.Semaphore(FETCH_CONCURRENCY)
+        # Failed products no other entry read: by handle, or by URL for an entry without one
+        self.unread: set[str] = set()
+        self.check = _HeadlessCheck(ctx)
+        self.in_flight: set[asyncio.Task[None]] = set()
+
+    def claim(self, handle: str | None) -> bool:
+        """Whether to fetch an entry with ``handle``: not if the product was seen."""
+        if handle is None:
+            return True
+        if handle in self.seen.handles:
+            return False
+        # Claimed before the fetch, so a sitemap that lists the product again under
+        # each locale (/en-ca/products/<handle>) doesn't fetch it again
+        self.seen.handles.add(handle)
+        return True
+
+    def start(self, tg: asyncio.TaskGroup, loc: str, handle: str | None) -> None:
+        task = tg.create_task(self._fetch(loc, handle or loc, handle))
+        self.in_flight.add(task)
+        task.add_done_callback(self.in_flight.discard)
+
+    async def headless(self) -> bool:
+        """Whether a headless check came due and confirmed. The fetches in flight
+        are waited for first: one that reads a product ends it."""
+        if not self.check.due():
+            return False
+        if self.in_flight:
+            await asyncio.wait(set(self.in_flight))
+        return await self.check.confirmed()
+
+    async def _fetch(self, loc: str, key: str, handle: str | None) -> None:
         # The slot is held until the item is handed off, so a paused consumer
         # stops the fetching too
         try:
-            outcome = await _fetch_document(ctx, emit, loc + ".json", seen)
+            outcome = await _fetch_document(self.ctx, self.emit, loc + ".json", self.seen)
         except RequestFailed as exc:
             logger.info("Request failed: %s", exc)
             outcome = Fetch.FAILED
         finally:
-            limiter.release()
-        check.note(loc, outcome)
+            self.limiter.release()
+        self.check.note(loc, outcome)
         if outcome is Fetch.FAILED:
-            unread.add(key)
+            self.unread.add(key)
             if handle is not None:
                 # Released, so a later entry for the product (another locale's) is tried
-                seen.handles.discard(handle)
+                self.seen.handles.discard(handle)
         elif outcome is Fetch.READ:
-            unread.discard(key)
-
-    async with asyncio.TaskGroup() as tg:
-        async for loc in locs:
-            handle = product_handle(loc)
-            if handle is not None:
-                if handle in seen.handles:
-                    continue
-                # Claimed before the fetch, so a sitemap that lists the product again
-                # under each locale (/en-ca/products/<handle>) doesn't fetch it again
-                seen.handles.add(handle)
-            # Take the slot before creating the task, so a huge sitemap doesn't
-            # queue one task per entry
-            await limiter.acquire()
-            if check.due():
-                # The fetches in flight decide too: one that reads a product ends it
-                if in_flight:
-                    await asyncio.wait(set(in_flight))
-                if await check.confirmed():
-                    limiter.release()
-                    # The walk can't be restarted, so the rest is listed now
-                    pages = [*queued, loc] + [rest async for rest in locs]
-                    break
-            queued.append(loc)
-            task = tg.create_task(fetch(loc, handle or loc, handle))
-            in_flight.add(task)
-            task.add_done_callback(in_flight.discard)
-    # A store listing fewer products than FETCH_CONCURRENCY queues them all before
-    # any answer is counted
-    if pages is None and await check.confirmed():
-        pages = queued
-    failed = len(unread)
-    if failed and pages is None:
-        logger.warning("%d listed products couldn't be read", failed)
-    return Fetched(failed, check.gone, pages)
+            self.unread.discard(key)
 
 
 class _HeadlessCheck:
