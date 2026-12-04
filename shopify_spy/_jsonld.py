@@ -120,15 +120,28 @@ def _identity(url: Any) -> str:
     return _HTTP_SCHEME.sub("//", _strip_fragment(url))
 
 
+def _sold(node: dict[str, Any]) -> bool:
+    """Whether a node has ``offers`` or a ``sku``, as a product on sale does."""
+    return bool(node.get("offers")) or bool(text(node.get("sku")))
+
+
 def _unmatched(products: list[dict[str, Any]], *, fallback: bool) -> dict[str, Any] | None:
     """The product for a page none of whose nodes names it.
 
     Without ``fallback``, several unmatched nodes mean a listing (a category or
-    home page), unless exactly one is a group: a group beside its variants."""
-    if fallback or len(products) == 1:
+    home page), unless exactly one is a group (a group beside its variants) or
+    exactly one has ``offers`` or a ``sku``. With it, the first of those wins,
+    else the first."""
+    if len(products) <= 1:
         return products[0] if products else None
-    found = [p for p in products if _is_group(p)]
-    return found[0] if len(found) == 1 else None
+    if not fallback:
+        groups = [p for p in products if _is_group(p)]
+        if len(groups) == 1:
+            return groups[0]
+    sold = [p for p in products if _sold(p)]
+    if fallback:
+        return sold[0] if sold else products[0]
+    return sold[0] if len(sold) == 1 else None
 
 
 def parse_product_page(
@@ -147,9 +160,14 @@ def parse_product_page(
 
     With several products on the page (related products, say), the one whose
     ``url`` or ``@id`` is the page wins (or, failing that, the only one that is the
-    page but for the query string), else the first. ``groups`` also matches ``ProductGroup`` nodes.
-    With ``fallback=False``, "else the first" applies only to a page with one
-    candidate, or with exactly one ProductGroup among them.
+    page but for the query string), else the first with ``offers`` or a ``sku``,
+    else the first. ``groups`` also matches ``ProductGroup`` nodes. With
+    ``fallback=False``, "else the first" applies only to a page with one candidate,
+    with exactly one ProductGroup among them, or with exactly one that has
+    ``offers`` or a ``sku``.
+
+    A Product without ``offers`` or a ``sku`` named like its brand is a review
+    widget's rating block for the whole shop, not a product, and is skipped.
     """
     products: list[dict[str, Any]] = []
     scripts: list[Any] = []
@@ -183,6 +201,7 @@ def _pick(
 ) -> dict[str, Any] | None:
     """The page's product among ``products``, found in ``data``, resolved."""
     graph = _Graph(data, url)
+    products = [p for p in products if not graph.rating_block(p)]
     products, variants = graph.split_variants(products)
     found = graph.page_product(products) or _unmatched(products, fallback=fallback)
     if found is None:
@@ -241,6 +260,26 @@ class _Graph:
             return urllib.parse.urljoin(self.url, ref.strip())
         except ValueError:
             return ref
+
+    def brand_names(self, node: dict[str, Any]) -> set[str]:
+        """The casefolded names of a node's brands: strings, nodes with a ``name``,
+        or ``@id`` references to such nodes."""
+        names = set()
+        for brand in listify(node.get("brand")):
+            if _is_reference(brand):
+                brand = self.nodes.get(self.key(brand["@id"]))
+            value = brand.get("name") if isinstance(brand, dict) else brand
+            if found := name(value):
+                names.add(found.casefold())
+        return names
+
+    def rating_block(self, node: dict[str, Any]) -> bool:
+        """Whether a node is a review widget's shop-wide rating block, written as a
+        Product named like its brand, with no ``offers`` and no ``sku``."""
+        if _is_group(node) or _sold(node):
+            return False
+        found = name(node.get("name"))
+        return found is not None and found.casefold() in self.brand_names(node)
 
     def split_variants(
         self, products: list[dict[str, Any]]
