@@ -1420,27 +1420,30 @@ class _Pages:
         elif not self.emitted:
             note = self._dropped_shapes() if self.closed else None
         elif self.link_walk:
-            if self.listing.skipped:
-                why = (
-                    "the sitemaps read gave none; sitemaps on another host not read: "
-                    + ", ".join(self.listing.skipped)
-                )
-            elif self.listing.roots:
-                why = "the sitemap's pages gave none"
-            else:
-                why = "no usable sitemap"
-            note = (
-                f"products were found only by following links from the homepage ({why}), "
-                "so the catalog may be incomplete"
-            )
-            if self.links_dry:
-                note += f"; stopped following links after {DRY_PAGES} pages without a new product"
+            note = self._link_walk_note()
         self.ctx.note("pages", note)
         if not self.products_only:
             # Without an item, the store's error names the outcomes; after a refusal,
             # its note says why the store is partial, and these pages are mostly its
             failed = self.emitted and self.refusal is None
             self.ctx.note("failed", failed_pages_note(self.counts) if failed else None)
+
+    def _link_walk_note(self) -> str:
+        if self.listing.skipped:
+            why = "the sitemaps read gave none; sitemaps on another host not read: " + ", ".join(
+                self.listing.skipped
+            )
+        elif self.listing.roots:
+            why = "the sitemap's pages gave none"
+        else:
+            why = "no usable sitemap"
+        note = (
+            f"products were found only by following links from the homepage ({why}), "
+            "so the catalog may be incomplete"
+        )
+        if self.links_dry:
+            note += f"; stopped following links after {DRY_PAGES} pages without a new product"
+        return note
 
     async def probe_others(self) -> None:
         """Run the hint probe unless it already ran during the pages, is off, or the
