@@ -335,12 +335,16 @@ class _Detection:
     async def homepage(self) -> str | None:
         """Step 2, then step 3 when the markers don't settle it."""
         url = f"{self.ctx.url}/"
+        self.identity_before = copy.copy(self.session.identity)
+        if self.session.proxy is not None:
+            self.proxy_before = self.session.proxy.snapshot()
         alongside = self.pending is not None
         response, why, found = await self.fetch_marked(url)
         if (platform := await self.products_verdict(found)) is not None:
             return platform
         if alongside and self.retry_deferred(response):
-            response, why, found = await self.fetch_marked(url)
+            # The retry the first request ended without: it switched for it already
+            response, why, found = await self.fetch_marked(url, attempt=1)
         if why is not None:
             return await self.no_homepage(why)
         if response is None:  # robots.txt disallows it
@@ -371,9 +375,11 @@ class _Detection:
             self.note("the homepage had no platform markers", inconclusive=False)
         return await self.read_markers(found)
 
-    async def fetch_marked(self, url: str) -> tuple[Response | None, str | None, list[str]]:
+    async def fetch_marked(
+        self, url: str, attempt: int = 0
+    ) -> tuple[Response | None, str | None, list[str]]:
         """``fetch_homepage`` and the platforms the response's markers name."""
-        response, why = await self.fetch_homepage(url)
+        response, why = await self.fetch_homepage(url, attempt)
         return response, why, _page_markers(response) if why is None else []
 
     def retry_deferred(self, response: Response | None) -> bool:
@@ -428,16 +434,14 @@ class _Detection:
             assert budget is not None
             raise _CapExpired(budget) from None
 
-    async def fetch_homepage(self, url: str) -> tuple[Response | None, str | None]:
+    async def fetch_homepage(
+        self, url: str, attempt: int = 0
+    ) -> tuple[Response | None, str | None]:
         """The homepage's response, or why there is none when it failed or ran past
         its time cap: with --bail, half the store's remaining bail time, since a slow
         homepage leaves the JSON endpoints time to answer. A response /products.json
-        was redirected to is reused rather than fetched again."""
-        # Taken here, not when detection starts: a switch the /products.json probe made
-        # stays, as a pinned run's page 1 keeps it
-        self.identity_before = copy.copy(self.session.identity)
-        if self.session.proxy is not None:
-            self.proxy_before = self.session.proxy.snapshot()
+        was redirected to is reused rather than fetched again. ``attempt``: retries
+        already spent, see ``StoreSession.get``."""
         known = None
         if self.landed is not None:
             known = {canonicalize_url(self.landed.url): self.landed}
@@ -448,7 +452,7 @@ class _Detection:
         try:
             kind = DETECT_HOMEPAGE if self.pending is None else DETECT_HOMEPAGE_ALONGSIDE
             response = await self.get_within(
-                0.5, url, kind=kind, stats=self.homepage_stats, known=known
+                0.5, url, kind=kind, stats=self.homepage_stats, known=known, attempt=attempt
             )
         except _CapExpired as exc:
             response, why = None, f"no answer from {url} within {exc.budget:.1f}s"

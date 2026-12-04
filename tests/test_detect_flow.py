@@ -907,6 +907,25 @@ def test_rate_limited_homepage_alongside_is_requested_again_without_a_verdict():
     assert fetcher.count(HOME) == 2
 
 
+def test_rate_limited_homepage_alongside_retries_once_on_the_switched_profile():
+    # The first request switches the profile as its retry would have, and the retry
+    # sent once the probe settles nothing is that retry: one more send, not a new
+    # request with its own retries on the profile just rate limited
+    async def home(request):
+        if request.identity.impersonate == DEFAULT_IMPERSONATE:
+            return 429, "", {"Retry-After": "0"}
+        return WOO_HOME
+
+    routes = woo_store(home=home, **{bulk_url(1): slow((404, ""), 0.5)})
+    _, result, fetcher = auto(routes, bail=0.6, retries=1)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status, s.items) == ("woocommerce", "detected", "ok", 2)
+    profiles = [r.identity.impersonate for r in fetcher.requests if r.url == HOME]
+    assert len(profiles) == 2
+    assert profiles[0] == DEFAULT_IMPERSONATE != profiles[1]
+    assert s.identity_changes == 1
+
+
 @pytest.mark.parametrize(
     ("retry_after", "retries"), [("120", 2), ("0", 0)], ids=["retry-after too long", "no retries"]
 )

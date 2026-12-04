@@ -110,7 +110,8 @@ class RequestKind:
     # The statuses that may switch the profile, narrowing the retry policy's (None
     # keeps all of them); a 403 left out is final, as with rotate=False
     rotate_on: frozenset[int] | None = None
-    # False ends the request on a 429 or 503 it would retry; its pause of the host stays
+    # False ends the request on a 429 or 503 it would retry, after the switch and the
+    # pause of the host that retry would have had, so the caller can send it later
     retry_rate_limits: bool = True
 
     def may_rotate_on(self, status: int) -> bool:
@@ -648,6 +649,7 @@ class StoreSession:
         stats: StoreStats | None = None,
         headers: Mapping[str, str] | None = None,
         known: Mapping[str, Response] | None = None,
+        attempt: int = 0,
     ) -> Response | None:
         """Fetch a URL; return None if it was skipped (duplicate or robots.txt).
 
@@ -659,6 +661,8 @@ class StoreSession:
         ``headers`` go with every hop and override the profile's; dedupe ignores them.
         ``known`` maps canonical URLs to responses already fetched: a hop to one of
         them, the first included, returns that response instead of being sent.
+        ``attempt``: retries the first hop already spent, as a request a
+        ``retry_rate_limits=False`` kind ended did.
         """
         if kind.dedupe and self._is_duplicate(url):
             return None
@@ -669,7 +673,10 @@ class StoreSession:
             if (reused := (known or {}).get(key)) is not None:
                 logger.debug("Reusing the response already fetched from %s", url)
                 return reused
-            response = await self._fetch_with_retries(url, kind, stats, headers=headers)
+            response = await self._fetch_with_retries(
+                url, kind, stats, headers=headers, attempt=attempt
+            )
+            attempt = 0
             if response is None:
                 return None
             target = _followed_redirect(url, response) if follow_redirects else None
@@ -1169,8 +1176,6 @@ class StoreSession:
         # Whatever the transport rotates on, a 403 to a kind that can't rotate on it is
         # final, and no retry gets past a challenge page
         refused = challenge or (status == 403 and not kind.may_rotate_on(403))
-        if status in RATE_LIMIT_STATUSES and not kind.retry_rate_limits:
-            return False
         return not refused and self.retry.should_retry_status(status, attempt)
 
     def _after_response(
@@ -1220,6 +1225,9 @@ class StoreSession:
             self._swap_with_proxy(url, kind, identity, profile_too)
         elif swap:
             self._swap_identity(url, kind)
+        if rate_limited and not challenge and not kind.retry_rate_limits:
+            slot.pause(self._retry_delay(attempt, retry_after, True)[0], kind.image)
+            return response
         return _Retry(retry_after, rate_limited, str(response.status))
 
     def _after_error(
@@ -1262,8 +1270,10 @@ class StoreSession:
         method: str = "GET",
         body: bytes | None = None,
         headers: Mapping[str, str] | None = None,
+        attempt: int = 0,
     ) -> Response | None:
-        """Send the request with retries; its diagnosis counts go to ``stats``."""
+        """Send the request with retries, ``attempt`` of them already spent; its
+        diagnosis counts go to ``stats``."""
         if not await self._cleared(url, kind, stats):
             return None
         slot = self.registry.slot(url, kind.slot)
@@ -1271,7 +1281,6 @@ class StoreSession:
         # --bail, for a wait without Retry-After) cut its wait short
         limited = False
         try:
-            attempt = 0
             while True:
                 if self.registry.shutdown.is_set():
                     raise ShutdownRequested
