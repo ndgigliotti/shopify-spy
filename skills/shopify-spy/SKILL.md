@@ -82,7 +82,9 @@ know it, or when a store's hint or `detection: failed` says to.
   stops after 100 pages without a new product (after one more try from the
   homepage's and product pages' links), and at once at a bot-check page or 10
   pages in a row with the same non-answer, and ends `partial`, with `stop_note`
-  saying why and what it left unread. When only unlikely pages (blog, news,
+  saying why and what it left unread. Listed pages that answered an error
+  status or didn't respond also make it `partial`, with `stop_note` counting
+  them (`8 listed pages failed: 3 answered 502, ...; 5 answered 404`). When only unlikely pages (blog, news,
   careers, or shapes that gave no product) were left, it ends `ok` with a
   `stop_note` naming them.
 - On any platform but Shopify (unless read from product pages) and PrestaShop,
