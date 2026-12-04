@@ -77,8 +77,9 @@ know it, or when a store's hint or `detection: failed` says to.
   request per product, so a big catalog takes hours. Sample with `--limit N`
   (`max_items_per_store=N`) unless the user wants everything. `generic` reads
   the pages its sitemaps list, and follows same-site links when they give
-  nothing; it stops after 100 pages without a new product and ends `partial`,
-  with `stop_note` saying what it left unread.
+  nothing; it stops after 100 pages without a new product, and at once at a
+  bot-check page or 10 pages in a row with the same non-answer, and ends
+  `partial`, with `stop_note` saying why and what it left unread.
 - On any platform but Shopify and PrestaShop, `stop_note` (also in the status
   file) says why part of a catalog couldn't be read: a page that stopped the
   pager, WooCommerce variations without prices, product pages that answered 404.
