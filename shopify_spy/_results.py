@@ -360,23 +360,8 @@ def diagnose(
         return StoreStatus.partial if truncated else StoreStatus.ok
     # Stopped by the caller, maybe mid-retry: a 429 or 5xx then isn't the store's last word
     stopped = finish_reason in ("closed", "shutdown")
-    if stats.successes == 0:
-        # 407 comes from the proxy, so nothing reached the store
-        if stats.by_status[407] > 0:
-            return StoreStatus.no_response
-        if stats.robots_disallowed > 0:
-            return StoreStatus.robots_blocked
-        if stats.by_status[403] > 0:
-            return StoreStatus.forbidden
-        if stats.rate_limits > 0 and not stopped:
-            return StoreStatus.rate_limited
-        # A bot-check page refuses whatever its status (a PerimeterX 307, say)
-        if stats.challenged > 0:
-            return StoreStatus.forbidden
-        if stats.by_status[404] > 0:
-            return StoreStatus.not_found
-        if any(code >= 500 for code in stats.by_status) and not stopped:
-            return StoreStatus.unavailable
+    if stats.successes == 0 and (blocked := _blocking_cause(stats, stopped)) is not None:
+        return blocked
     if finish_reason == "bail":
         # Retries and host pauses after a 429 use up --bail, even with some 2xx
         return StoreStatus.rate_limited if stats.rate_limits > 0 else StoreStatus.timed_out
@@ -386,6 +371,28 @@ def diagnose(
     if stats.responses == 0:
         return StoreStatus.tls_error if stats.tls_errors > 0 else StoreStatus.no_response
     return StoreStatus.empty
+
+
+def _blocking_cause(stats: StoreStats, stopped: bool) -> StoreStatus | None:
+    """The status for what kept a store without a 2xx from answering, in diagnose()'s
+    order; None if nothing did. ``stopped``: the caller stopped the store."""
+    # 407 comes from the proxy, so nothing reached the store
+    if stats.by_status[407] > 0:
+        return StoreStatus.no_response
+    if stats.robots_disallowed > 0:
+        return StoreStatus.robots_blocked
+    if stats.by_status[403] > 0:
+        return StoreStatus.forbidden
+    if stats.rate_limits > 0 and not stopped:
+        return StoreStatus.rate_limited
+    # A bot-check page refuses whatever its status (a PerimeterX 307, say)
+    if stats.challenged > 0:
+        return StoreStatus.forbidden
+    if stats.by_status[404] > 0:
+        return StoreStatus.not_found
+    if any(code >= 500 for code in stats.by_status) and not stopped:
+        return StoreStatus.unavailable
+    return None
 
 
 def run_finish_reason(stores: list[StoreResult]) -> str:

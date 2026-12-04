@@ -120,6 +120,16 @@ def _index(host, paths):
     ).encode()
 
 
+# The scenarios whose one sitemap, /sitemap.xml, lists these pages
+_SITEMAP_XML = {
+    "sitemap_xml": ["/products/hat", "/products/cap"],
+    "client_rendered": [f"/products/item-{i}" for i in range(CLIENT_RENDERED_PAGES)],
+    "page_503": ["/products/hat", "/products/cap", "/products/scarf"],
+    "robots_blocks_products": [f"/products/p{i}" for i in range(5)],
+    "bot_check": [f"/products/p{i}" for i in range(BOT_CHECK_PAGES)],
+}
+
+
 def _sitemaps(scenario, host):
     """The scenario's sitemap documents by request path (query included)."""
     if scenario == "robots_sitemap":
@@ -131,8 +141,8 @@ def _sitemaps(scenario, host):
             ),
             "/page-sitemap.xml": _urlset(host, ["/about"]),
         }
-    if scenario == "sitemap_xml":
-        return {"/sitemap.xml": _urlset(host, ["/products/hat", "/products/cap"])}
+    if (paths := _SITEMAP_XML.get(scenario)) is not None:
+        return {"/sitemap.xml": _urlset(host, paths)}
     if scenario == "xmlsitemap_php":
         # BigCommerce's children are the same script with a type and page query
         return {
@@ -148,24 +158,12 @@ def _sitemaps(scenario, host):
             ),
             "/xmlsitemap.php?type=categories&page=1": _urlset(host, ["/shop-all"]),
         }
-    if scenario == "client_rendered":
-        pages = [f"/products/item-{i}" for i in range(CLIENT_RENDERED_PAGES)]
-        return {"/sitemap.xml": _urlset(host, pages)}
-    if scenario == "page_503":
-        return {
-            "/sitemap.xml": _urlset(host, ["/products/hat", "/products/cap", "/products/scarf"])
-        }
     if scenario == "mostly_categories":
         # sweatybetty.com's order: category pages that answer 404 or carry no
         # Product, then the products, of a shape with no better prior than theirs
         sales = [f"/sale/cat{k}" for k in range(SALE_PAGES)]
         products = [f"/shop/tops/run-tee{chr(97 + k)}.html" for k in range(SHOP_PRODUCTS)]
         return {"/sitemap.xml": _urlset(host, sales + products)}
-    if scenario == "robots_blocks_products":
-        return {"/sitemap.xml": _urlset(host, [f"/products/p{i}" for i in range(5)])}
-    if scenario == "bot_check":
-        pages = [f"/products/p{i}" for i in range(BOT_CHECK_PAGES)]
-        return {"/sitemap.xml": _urlset(host, pages)}
     return {}  # no_sitemap, no_sitemap_two_deep, endless_space
 
 
