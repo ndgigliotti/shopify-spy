@@ -555,12 +555,19 @@ _SCRAPE_DOC = """
             ``StoreResult.products_from`` is "product pages". Generic stores (any
             other platform) are read from the product pages listed in their
             sitemaps: each page with schema.org Product JSON-LD (or microdata)
-            becomes an item, at one request per page. Pages are read best URL
-            shape first, a shape is dropped after 12 pages without a Product, and
-            same-site links are followed from listed pages without a Product and,
-            when the sitemaps give nothing, from the homepage (``nofollow`` and
-            robots.txt obeyed). Once a store has an item, it stops after 100 pages
-            without a new product. It is a best-effort fallback for platforms
+            becomes an item, at one request per page, once per product (its
+            ``productGroupID``, SKU, GTIN or MPN, else its URL), so a product
+            listed under several locale, variant or parent pages gives one item.
+            Pages are read best URL shape first, a shape is dropped after 12 pages
+            without a Product, and same-site links are followed from listed pages
+            without a Product and, when the sitemaps give nothing, from the
+            homepage (``nofollow`` and robots.txt obeyed). A sitemap on another
+            host that robots.txt or the store's sitemap index names is read only
+            when no sitemap on the store's own site serves. Once a store has an
+            item, it stops after 100 pages without a new product; when listed
+            pages that may be products are left then, the homepage's links and
+            the links its product pages gave, of a URL shape that gave a product,
+            are read first, once. It is a best-effort fallback for platforms
             without an adapter, so ``max_items_per_store`` and the throttle matter.
             Squarespace's robots.txt disallows ``?format=json``, so with
             ``respect_robots_txt`` (the default) "squarespace" reads the product
@@ -770,8 +777,10 @@ _SCRAPE_DOC = """
     left product fields missing, listed product pages that gave no item, or a
     generic store that stopped after 100 pages without a new product while listed
     pages were unread or whose products all came from following the homepage's
-    links. Gone (404 or 410), redirected or robots.txt-disallowed product pages and
-    GraphQL field errors leave the store complete with the note; the others make it
+    links. Gone (404 or 410), redirected or robots.txt-disallowed product pages,
+    GraphQL field errors and a generic store whose unread listed pages are all
+    unlikely products (``N listed pages left unread as unlikely products:
+    /blog/{{slug}}``) leave the store complete with the note; the others make it
     partial. A BigCommerce page that answers 2xx with a body that isn't JSON is sent
     once more before the store stops (not with ``retries=0``), and a WooCommerce
     variation listing that ran out of its share of ``bail`` before the first item is
