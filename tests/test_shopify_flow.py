@@ -1453,6 +1453,23 @@ def test_robots_sitemap_not_read_when_sitemap_xml_answers():
     assert fetcher.count(PRODUCTS_SITEMAP) == 0
 
 
+def test_robots_sitemap_naming_sitemap_xml_on_another_host_is_not_read_again():
+    # robots.txt names the missing /sitemap.xml on the site's www host, which a
+    # walk would find gone (or deduped), making an empty store look partial
+    www_sitemap = SITEMAP.replace("://", "://www.", 1)
+    routes = {
+        bulk_url(1): (404, ""),
+        SITEMAP: (404, ""),
+        ROBOTS: (200, f"User-agent: *\nSitemap: {www_sitemap}\n"),
+    }
+    items, result, fetcher = scrape(routes)
+    assert items == []
+    assert fetcher.count(www_sitemap) == 0
+    _, unnamed, _ = scrape({**routes, ROBOTS: (200, "User-agent: *\n")})
+    store, expected = result.stores[0], unnamed.stores[0]
+    assert (store.status, store.complete) == (expected.status, expected.complete)
+
+
 @pytest.mark.parametrize("ending", ["empty_page", "error_page"])
 def test_robots_sitemap_not_read_when_bulk_lists_products(ending):
     # Bulk paging checks its end against /sitemap.xml alone: a 404 there ends it at

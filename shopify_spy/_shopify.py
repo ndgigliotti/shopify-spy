@@ -259,8 +259,11 @@ class StoreSitemap:
         from shopify_spy import _generic as generic
 
         ctx = self._ctx
+        # Every URL is on the site, which counts www and the bare domain alike, so
+        # /sitemap.xml on either host is the one already tried
+        own = urllib.parse.urlsplit(self._walk.sitemap_url).path
         robots_sitemaps = await generic._Listing(ctx)._robots_sitemaps()
-        listed = [url for url in robots_sitemaps if url != self._walk.sitemap_url]
+        listed = [url for url in robots_sitemaps if urllib.parse.urlsplit(url).path != own]
         if listed:
             logger.info("%s: /sitemap.xml unread; reading robots.txt's %s", ctx.url, listed)
         return generic._prefer_products(listed)
