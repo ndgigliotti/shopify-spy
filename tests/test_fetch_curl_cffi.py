@@ -184,8 +184,15 @@ STATIC = {
 }
 
 
+class _Server(http.server.ThreadingHTTPServer):
+    # socketserver's backlog of 5 refuses or drops the extra connections a test
+    # opens at once, and the backlog has to be set before listen() (Windows doesn't
+    # grow it on a second call)
+    request_queue_size = 64
+
+
 def _serve(handler, *, tls: SimpleNamespace | None = None, **attrs):
-    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    httpd = _Server(("127.0.0.1", 0), handler)
     httpd.daemon_threads = True
     for name, value in attrs.items():
         setattr(httpd, name, value)
@@ -422,10 +429,6 @@ async def test_sixteen_requests_are_in_flight_at_once():
             self.wfile.write(b"ok")
 
     httpd = _serve(BarrierHandler)
-    # The server is already listening with socketserver's backlog of 5, so
-    # request_queue_size would come too late; macOS drops the extra SYNs and
-    # the client's retransmit backoff outlasts the deadline
-    httpd.socket.listen(64)
     url = f"http://127.0.0.1:{httpd.server_address[1]}/"
     try:
         start = time.monotonic()
