@@ -84,6 +84,11 @@
   rate limited there (429 or 503) is now retried only once `/products.json`
   settles nothing
   ([#192](https://github.com/ndgigliotti/shopify-spy/issues/192)).
+- Detection no longer fails a store with an error when the homepage requested
+  alongside a slow `/products.json` runs past its time cap before either request
+  got a response: the two requests' empty counts were taken for each other, and
+  the `/products.json` answer that followed raised `list.remove(x): x not in list`
+  ([#192](https://github.com/ndgigliotti/shopify-spy/issues/192)).
 - WooCommerce paging stops at the last page the Store API's `X-WP-TotalPages`
   header names, rather than spending a request on an empty page past it
   ([#180](https://github.com/ndgigliotti/shopify-spy/issues/180)).

@@ -885,6 +885,16 @@ def test_rate_limited_homepage_alongside_leaves_the_host_to_the_probe():
     assert s.identity_changes == 1
 
 
+def test_homepage_alongside_cut_short_before_the_probe_answers_still_reads_shopify():
+    # Both requests' stats are still empty when the homepage's cap ends it, so they
+    # compare equal: removing the homepage's by equality took the probe's out of the
+    # in-flight list, and the probe's own removal then raised (#192 under load)
+    routes = {bulk_url(1): slow(products(2), 0.5), bulk_url(2): products(0), HOME: hang()}
+    _, result, _ = auto(routes, bail=0.6)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status, s.items) == ("shopify", "detected", "ok", 2)
+
+
 def test_rate_limited_homepage_alongside_is_requested_again_without_a_verdict():
     # The probe settles nothing, so the homepage refused alongside it gets its retry
     routes = woo_store(

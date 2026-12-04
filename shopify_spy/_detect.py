@@ -204,6 +204,12 @@ class _Detection:
         # The 2xx page /products.json ended on, past any redirect
         self.landed: Response | None = None
 
+    def done_with(self, stats: StoreStats) -> None:
+        """Take a request's stats out of ``in_flight``."""
+        # By identity: StoreStats compare by value, so the probe's and the homepage's,
+        # both still empty, are equal and list.remove would take the wrong one (#192)
+        self.in_flight = [s for s in self.in_flight if s is not stats]
+
     def note(self, fact: str, *, inconclusive: bool = True) -> None:
         self.facts.append(fact)
         self.inconclusive = self.inconclusive or inconclusive
@@ -309,7 +315,7 @@ class _Detection:
         else:
             if (outcome := _outcome(response)) is not None:
                 self.note_products(f"/products.json {outcome}")
-        self.in_flight.remove(self.products_stats)
+        self.done_with(self.products_stats)
         if self.waiting_on == "/products.json and the homepage":
             self.waiting_on = "the homepage"
         self.answered = not _refused(response)
@@ -469,7 +475,7 @@ class _Detection:
                 self.homepage_stats.responses += 1
                 self.homepage_stats.by_status[response.status] += 1
         # Not in a finally: a cancellation leaves it in, for detect() to join
-        self.in_flight.remove(self.homepage_stats)
+        self.done_with(self.homepage_stats)
         return response, why
 
     async def refused_homepage(self, why: str) -> str | None:
