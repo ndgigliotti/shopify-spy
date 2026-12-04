@@ -1329,13 +1329,15 @@ class _Pages:
 
     def _identity(self, node: dict[str, Any]) -> str | None:
         """The node's identifier (``_identity_key``), unless it's retired: once it
-        has named ``IDENTITY_NAMES`` different products, it's a theme's filler."""
+        has named ``IDENTITY_NAMES`` different products, it's a theme's filler.
+        A node without a name has none: a filler value on nameless nodes would
+        never retire, and would make every product one."""
         ident = _identity_key(node)
-        if ident is None or ident in self._retired:
+        found = jsonld.name(node.get("name"))
+        if ident is None or ident in self._retired or found is None:
             return None
         names = self._ident_names.setdefault(ident, set())
-        if (found := jsonld.name(node.get("name"))) is not None:
-            names.add(found.casefold())
+        names.add(found.casefold())
         if len(names) < IDENTITY_NAMES:
             return ident
         logger.info(

@@ -1565,6 +1565,17 @@ def test_a_filler_sku_on_many_products_is_retired(caplog):
     assert f"Identifier sku:FILLER names {generic.IDENTITY_NAMES} different products" in caplog.text
 
 
+def test_a_shared_sku_on_nameless_products_does_not_dedupe():
+    paths = [f"/products/item-{k}" for k in range(3)]
+    routes = {
+        SITEMAP: urlset(*(f"{STORE}{p}" for p in paths)),
+        **{f"{STORE}{p}": product_page(slug_node(p, name=None, sku="FILLER")) for p in paths},
+    }
+    items, result, _ = scrape_ld(routes)
+    assert len(items) == 3
+    assert result.stores[0].status == "ok"
+
+
 @pytest.mark.parametrize(
     "codes",
     [{"sku": "0"}, {"sku": "N/A"}, {"sku": " "}, {"sku": None, "mpn": "Acme", "brand": "acme"}],

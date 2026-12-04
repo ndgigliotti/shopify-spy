@@ -10,8 +10,9 @@
   (`/shop/x.html` and `/us/shop/x.html`), per-colour pages that each carry the
   whole group, and parent pages that repeat a variant's SKU no longer give an item
   each. Placeholder values (blank, `n/a`, zeros, the brand's name) don't identify a
-  product, and one that ten differently named products carry is taken for a
-  theme's filler value and no longer used. Pages without one keep the URL key,
+  product, one that ten differently named products carry is taken for a
+  theme's filler value and no longer used, and a Product without a name isn't
+  known by its identifier. Pages without one keep the URL key,
   now compared with the path's case ignored, and a link differing from a page
   already queued only by case isn't requested
   ([Generic items](docs/output.md#generic-items), [#166](https://github.com/ndgigliotti/shopify-spy/issues/166)).
