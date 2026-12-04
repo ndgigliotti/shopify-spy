@@ -4,9 +4,9 @@ URLs are grouped by shape (first path segment, segment count, what the last segm
 looks like, and its extension). Each shape starts from a prior and learns from the
 pages it gave in this run, so a sitemap that lists hundreds of category pages before
 its products, or a homepage whose links mix both, has its product shape read first.
-Two-segment paths of a multi-word slug and a number (Shopware's
-``/{product-name}/{number}``) share one shape whatever the slug, as each product has
-its own first segment there.
+Paths ending in a multi-word slug and a number (Shopware's ``/{product-name}/{number}``
+and ``/{category}/.../{product-name}/{number}``) share one shape per segment count
+whatever the first segment, as each product or top category has its own there.
 """
 
 from __future__ import annotations
@@ -24,11 +24,14 @@ from ._utils import canonicalize_url
 PRODUCT_SEGMENTS = frozenset(
     {"product", "products", "p", "item", "items", "dp", "produkt", "produit", "producto"}
 )
-# Zyte's URL-classifier deny list, plus a few more
+# Zyte's URL-classifier deny list, plus a few more, and German content and legal
+# sections seen on Shopware stores (#204)
 UNLIKELY_SEGMENTS = frozenset(
     {"account", "cart", "checkout", "login", "register", "wishlist", "blog", "news", "about",
      "contact", "help", "faq", "terms", "privacy", "policies", "pages", "search", "tag",
-     "tags", "career", "careers", "jobs", "events", "calendar", "community", "content"}
+     "tags", "career", "careers", "jobs", "events", "calendar", "community", "content",
+     "legal", "informationen", "produktratgeber", "ratgeber", "karriere", "kontakt", "hilfe",
+     "impressum", "datenschutz", "agb"}
 )  # fmt: skip
 # Segments a listed shape keeps as they are: never a locale, never pooled
 KNOWN_SEGMENTS = PRODUCT_SEGMENTS | UNLIKELY_SEGMENTS
@@ -53,13 +56,16 @@ _LOCALE = re.compile(r"^[a-z]{2}(?:[-_][a-z]{2})?$", re.I)
 # An extension starts with a letter, so a dotted number (Shopware's 1081.44) has none
 _EXT = re.compile(r"\.([A-Za-z][A-Za-z0-9]{0,4})$")
 _NUM = re.compile(r"^\d+(?:\.\d+)*$")
+# A product number, not a page of a category (/shoes/womens-boots/2)
+_ID_NUM = re.compile(r"^\d{3,}(?:\.\d+)*$")
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 _HEX = re.compile(r"^[0-9a-f]{8,}$", re.I)
 _ID_TOKEN = re.compile(r"^(?:\d{3,}|[A-Za-z]{1,5}\d{3,}[A-Za-z0-9]*)$")
 _TOKEN_SPLIT = re.compile(r"[-_]")
 _SLUG = re.compile(r"^[\w.-]+$")
 _PAGE_SUFFIX = re.compile(r"/page/\d+/?$")
-# The first segment of the shape every /{multi-word-slug}/{num} path shares
+# The first segment of the shape every /.../{multi-word-slug}/{num} path of one
+# segment count shares
 WILDCARD_FIRST = "{slug}"
 
 
@@ -120,10 +126,11 @@ def shape(url: str) -> Shape:
     first = segments[0].lower() if len(segments) >= 2 else ""
     last_class = _last_class(last)
     if (
-        len(segments) == 2
+        len(segments) >= 2
         and last_class == "num"
         and first not in KNOWN_SEGMENTS
-        and len(_TOKEN_SPLIT.split(segments[0])) >= 2
+        and len(_TOKEN_SPLIT.split(segments[-2])) >= 2
+        and (len(segments) == 2 or _ID_NUM.match(last))
     ):
         first = WILDCARD_FIRST
     return Shape(first, len(segments), last_class, ext)

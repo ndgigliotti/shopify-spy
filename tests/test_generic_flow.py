@@ -1424,6 +1424,45 @@ def test_a_dropped_wildcard_shape_of_found_links_only_leaves_the_store_ok(monkey
     assert "listed pages left unread as unlikely products: /blog/{slug}" in s.stop_note
 
 
+# --- Shopware's /{category}/.../{product-name}/{number} (#204) ---
+
+
+def deep_store(*blanks, products=()):
+    """A sitemap listing ``blanks`` (pages without a Product) and then ``products``."""
+    return wild_store(*blanks, *(loc for _, loc in products), products=products)
+
+
+def test_deep_shopware_products_listed_after_categories_are_read_first():
+    landing = [
+        f"{STORE}{path}"
+        for k in range(20)
+        for path in (f"/Markenwelten/SHOP-x{k}", f"/Aktionen/a{k}", f"/Dept-{k}/Sub-{k}")
+    ]
+    goods = [(k, f"{STORE}/Dept-{k}/Sub-{k}/Blue-Widget-{k}/{100000 + k}") for k in range(20)]
+    goods += [(100 + k, f"{STORE}/Kampagnen/c{k}/Red-Widget-{k}/{200000 + k}") for k in range(5)]
+    items, result, fetcher = scrape_ld(deep_store(*landing, products=goods))
+    [s] = result.stores
+    assert len(items) == 25
+    assert s.status == "ok"
+    product_urls = {loc for _, loc in goods}
+    pages = [u for u in requested(fetcher) if u != SITEMAP and not u.endswith(".txt")]
+    assert product_urls & set(pages[:5])
+
+
+def test_a_deep_top_category_without_products_is_dropped_alone(monkeypatch, caplog):
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+    parts = [f"{STORE}/Service/Ersatzteile/Blue-Part-{k}/{300000 + k}" for k in range(20)]
+    goods = [(k, f"{STORE}/Haushalt/Kueche/Jura-Filter-{k}/{200000 + k}") for k in range(5)]
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape_ld(deep_store(*parts, products=goods))
+    [s] = result.stores
+    assert len(items) == 5
+    assert (s.status, s.complete) == ("ok", True)
+    assert count(fetcher, "/Service/") == DEAD_AFTER
+    assert "Dropping URL shape /service/*/*/{num}" in caplog.text
+    assert "Dropping URL shape /{slug}/*/*/{num}" not in caplog.text
+
+
 def test_drought_before_the_listing_ends_says_at_least():
     blanks = [f"{STORE}/u{k}/page{j}" for j in range(4) for k in range(1500)]
     routes = {
