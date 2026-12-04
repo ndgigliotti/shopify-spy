@@ -53,13 +53,19 @@ nothing, and warnings and failed stores still print. `--format xlsx` needs the
 
 ```
 <output>/                  ./output unless --output says otherwise
-  data/<platform>_spider_<UTC timestamp>.jsonl   the items (or .csv, .json, .xml, .xlsx)
-  status/<same name>_status.json                 how each store did
-  images/full/<sha1>.<ext>                        only with --images
+  data/<host>_<UTC timestamp>.jsonl   the items (or .csv, .json, .xml, .xlsx)
+  status/<same name>_status.json      how each store did
+  images/full/<sha1>.<ext>             only with --images
 ```
 
 Each run writes new timestamped files; nothing is overwritten. The name starts
-with `auto_spider_` unless `--platform` names one. At the end of a run the CLI
+with the store's host, dots as hyphens (`allbirds-com_…`), or the first host and
+a count of the others for several stores (`allbirds-com+4_…`), or `--name NAME`
+(`output.name` in the config file). Scheduled or multi-store runs should set
+`--name` for a stable glob such as `weekly_*.jsonl`. Names sort by host, not
+time, and don't carry the platform, so a run that needs files of one platform or
+shape sets `--name` (`--platform shopify --name shopify-weekly`); the `platform`
+field tells items apart only once they are read. At the end of a run the CLI
 prints the exact paths as `Data: ...`, `Status: ...` and `Log: ...` lines;
 use those rather than globbing. `--peek` writes none of these.
 
@@ -69,7 +75,7 @@ The status file is JSON, written for every run except `--peek`, with one entry
 per URL:
 
 ```bash
-status=output/status/auto_spider_2024-01-15T10-30-00+00-00_status.json
+status=output/status/allbirds-com_2024-01-15T10-30-00+00-00_status.json
 
 # Every store's outcome
 jq '.urls[] | {url, items, code, platform, detection, hint}' "$status"
