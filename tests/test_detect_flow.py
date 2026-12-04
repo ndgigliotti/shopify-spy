@@ -819,7 +819,10 @@ def test_slow_products_json_404_leaves_the_homepage_time():
     _, result, fetcher = auto(routes, bail=0.6)
     [s] = result.stores
     assert (s.platform, s.detection, s.status, s.items) == ("woocommerce", "detected", "ok", 2)
-    assert 0.2 <= s.detection_seconds < 0.3
+    # A third of the bail time left once the probe is sent: the bail clock starts a
+    # loop step before detection does, so a slow step (a GC pause, a busy CI runner)
+    # comes out of the third and the homepage can start a little before 0.2s
+    assert 0.6 / 3 - 0.01 <= s.detection_seconds < 0.3
     assert fetcher.count(HOME) == 1
 
 
