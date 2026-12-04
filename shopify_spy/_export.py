@@ -471,7 +471,9 @@ def write_status(
     its category listings or a Wix store whose catalog API gave none (None
     otherwise), and
     ``identity_changes`` how often the store switched browser profile after a refusal.
-    ``hint`` is ``StoreResult.hint`` (None when there is none). ``platform`` is the
+    ``hint`` is ``StoreResult.hint`` (None when there is none), and ``stop_note`` is
+    ``StoreResult.stop_note``: why part of the catalog couldn't be read, None when
+    nothing is known missing or for an invalid URL. ``platform`` is the
     adapter that ran (``"auto"`` when detection reached no verdict) and ``detection``
     is ``StoreResult.detection``: "detected", "not_detected" (read as generic),
     "failed", or None when the platform was given; both are None for an invalid URL.
@@ -500,6 +502,7 @@ def write_status(
             "proxy_line": s.proxy_line,
             "proxy_changes": s.proxy_changes,
             "hint": s.hint,
+            "stop_note": s.stop_note,
             "complete": s.complete,
             "finish_reason": s.finish_reason,
             "suggested_platform": s.suggested_platform,
@@ -522,6 +525,7 @@ def write_status(
             "proxy_line": None,
             "proxy_changes": 0,
             "hint": None,
+            "stop_note": None,
             "complete": False,
             "finish_reason": None,
             "suggested_platform": None,

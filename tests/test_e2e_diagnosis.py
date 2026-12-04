@@ -686,6 +686,7 @@ def test_headless_store_products_come_from_its_myshopify_domain(tmp_path, stores
                 "products came from acme.myshopify.com; "
                 "the store's own /products.json was not found"
             ),
+            "stop_note": None,
             "complete": True,
             "finish_reason": "finished",
             "suggested_platform": None,

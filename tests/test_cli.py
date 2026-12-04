@@ -1010,6 +1010,7 @@ def test_status_file_lists_skipped_urls(cli, tmp_path):
         "proxy_line": None,
         "proxy_changes": 0,
         "hint": None,
+        "stop_note": None,
         "complete": False,
         "finish_reason": None,
         "suggested_platform": None,
@@ -1263,6 +1264,7 @@ def test_multi_url_store_that_failed(cli):
         "proxy_line": None,
         "proxy_changes": 0,
         "hint": None,
+        "stop_note": None,
         "complete": False,
         "finish_reason": "error",
         "suggested_platform": None,
@@ -1309,6 +1311,7 @@ def test_store_that_failed_after_scraping_items(cli):
         "proxy_line": None,
         "proxy_changes": 0,
         "hint": None,
+        "stop_note": None,
         "complete": False,
         "finish_reason": "error",
         "suggested_platform": None,
@@ -1399,6 +1402,7 @@ def test_diagnose_items(cli):
         "proxy_line": None,
         "proxy_changes": 0,
         "hint": None,
+        "stop_note": None,
         "complete": True,
         "finish_reason": "finished",
         "suggested_platform": None,
@@ -1901,6 +1905,14 @@ def test_summary_hints_list_a_stop_note_of_a_store_with_items():
     assert summary_hints([_partial_store("a.com")], Config()) == [f"a.com: {STOP_NOTE}"]
 
 
+def test_summary_hints_list_a_stop_note_of_a_complete_store():
+    note = "7 of 40 listed product pages gave no item: 7 answered 404"
+    store = dataclasses.replace(
+        _partial_store("a.com"), status=StoreStatus.ok, complete=True, stop_note=note
+    )
+    assert summary_hints([store], Config()) == [f"a.com: {note}"]
+
+
 def test_mixed_run_prints_failed_store_hint(cli):
     routes = merge(shop("ok.com", 2), {"https://woo.com/wp-json/": {"namespaces": ["wc/store/v1"]}})
     run = cli(routes, "https://ok.com", "https://woo.com")
@@ -2078,6 +2090,7 @@ def test_status_file_written_on_success(cli):
             "proxy_line": None,
             "proxy_changes": 0,
             "hint": None,
+            "stop_note": None,
             "complete": True,
             "finish_reason": "finished",
             "suggested_platform": None,

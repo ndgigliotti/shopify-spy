@@ -32,7 +32,14 @@ from shopify_spy import _generic as generic
 from shopify_spy._fetch import Response
 from shopify_spy._magento import _dig, _first_error
 from shopify_spy._policy import is_challenge
-from shopify_spy._session import Emit, RequestFailed, RequestKind, StoreContext, StoreStats
+from shopify_spy._session import (
+    Emit,
+    FieldErrors,
+    RequestFailed,
+    RequestKind,
+    StoreContext,
+    StoreStats,
+)
 from shopify_spy._utils import dicts, origin
 
 __all__ = ["WixError", "image_urls", "is_product_url", "looks_like_wix", "run"]
@@ -353,6 +360,7 @@ class _Pager:
         self.page = 1
         self.refreshed = False  # the token was refreshed since the last good page
         self.seen: set[Any] = set()  # product ids emitted
+        self.field_errors = FieldErrors("catalog")
 
     @property
     def api(self) -> str:
@@ -372,7 +380,8 @@ class _Pager:
                 if failure.outcome == _UNEXPECTED:
                     raise WixError(str(failure)) from None
                 logger.warning("Wix stopped at %s: %s", self.where, failure)
-                return False
+                why = str(failure).removeprefix(f"{self.where}: ").removeprefix(f"{self.api}: ")
+                return self._stopped(why)
             if done is not None:
                 return done
 
@@ -392,6 +401,11 @@ class _Pager:
             return None
         products = self._read(response)
         return await self._take(products)
+
+    def _stopped(self, reason: str) -> bool:
+        """Note why the walk stopped after its first page; False, as it's partial."""
+        self.ctx.note("pager", f"stopped at {self.where}: {reason}")
+        return False
 
     def _body(self) -> bytes:
         variables = {"offset": self.offset, "limit": PAGE_SIZE}
@@ -444,6 +458,8 @@ class _Pager:
             # A field's resolver can fail (pageUrl has, on every product) while the
             # rest of each product comes back
             logger.warning("Wix GraphQL answered with errors for %s: %s", self.where, error)
+            if (missing := _field_error(data)) is not None:
+                self.field_errors.add(self.ctx, self.where, missing)
         return products
 
     async def _take(self, products: dict[str, Any]) -> bool | None:
@@ -451,6 +467,8 @@ class _Pager:
         total = products.get("totalCount")
         if not batch:
             if self.page == 1:
+                # No product comes from the catalog, so its field errors cost none
+                self.ctx.note("fields", None)
                 return await _fallback(
                     self.ctx,
                     self.emit,
@@ -462,13 +480,13 @@ class _Pager:
                 logger.warning(
                     "Wix: an empty page at %s before totalCount %d; stopping", self.where, total
                 )
-                return False
+                return self._stopped(f"an empty page before totalCount {total}")
             return True
         fresh = [p for p in batch if p.get("id") not in self.seen]
         if not fresh:
             # A server ignoring the offset would otherwise repeat this page forever
             logger.warning("Wix: page repeated earlier products; stopping at %s", self.where)
-            return False
+            return self._stopped("the page repeated earlier products")
         logger.info("Wix: %d products from %s", len(batch), self.where)
         self.refreshed = False
         for product in fresh:
@@ -482,6 +500,20 @@ class _Pager:
         if not isinstance(total, int) or self.offset >= total:
             return True
         return None
+
+
+def _field_error(data: Any) -> str | None:
+    """The message of the first GraphQL error that leaves a product field missing;
+    None when every error is on ``pageUrl``, which ``_html_url`` recovers."""
+    errors = data.get("errors") if isinstance(data, dict) else None
+    for error in dicts(errors):
+        path = error.get("path")
+        names = [p for p in path if isinstance(p, str)] if isinstance(path, list) else []
+        if names and names[-1] == "pageUrl":
+            continue
+        message = error.get("message")
+        return message if isinstance(message, str) and message else str(error)
+    return None
 
 
 def _item(product: dict[str, Any], site: str, images: bool) -> dict[str, Any]:

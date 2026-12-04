@@ -30,7 +30,14 @@ from typing import Any
 
 from shopify_spy._fetch import Response
 from shopify_spy._magento import _dig, _first_error, probe_others
-from shopify_spy._session import Emit, RequestFailed, RequestKind, StoreContext
+from shopify_spy._session import (
+    Emit,
+    FieldErrors,
+    RequestFailed,
+    RequestKind,
+    StoreContext,
+    plural,
+)
 from shopify_spy._utils import dicts, normalize_url, origin
 
 __all__ = ["get_api_url", "run", "image_list", "nodes"]
@@ -43,6 +50,7 @@ PAGE_SIZE = 50  # BigCommerce's maximum for ``first``
 # /graphql then fails ``empty``. Not deduped, so a 401 can fetch it again
 HOMEPAGE = RequestKind("homepage", dedupe=False, success=False)
 EXPIRED = "only expired tokens"
+NOT_JSON = "not JSON"
 
 # Three base64url parts; the first two are JSON objects, so they start with "eyJ"
 _JWT = re.compile(r"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
@@ -300,7 +308,9 @@ class _Pager:
         # The page size was halved on this page after a 2xx, which counted as a success
         self.resized = False
         self.refreshed = False  # the token was refreshed since the last good page
-        self.missed_variants = False  # a product kept only part of its variants
+        self.resent = False  # the page was sent again after a 2xx that wasn't JSON
+        self.missed_variants = 0  # products that kept only part of their variants
+        self.field_errors = FieldErrors("catalog")
 
     @property
     def where(self) -> str:
@@ -316,9 +326,9 @@ class _Pager:
                 if self.page == 1:
                     raise  # else diagnose() calls it empty after the homepage's 200
                 logger.warning("BigCommerce GraphQL request failed for %s: %s", self.where, exc)
-                return False
+                return self._stopped(f"request failed: {exc}")
             if response is None:  # robots.txt
-                return False
+                return self._stopped("blocked by robots.txt")
             done = await self._answer(response)
             if done is not None:
                 return done and not self.missed_variants
@@ -333,6 +343,12 @@ class _Pager:
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
+
+    def _stopped(self, reason: str) -> bool:
+        """Note why the walk stopped after its first page; False, as it's partial."""
+        if self.page > 1:
+            self.ctx.note("pager", f"stopped at {self.where}: {reason}")
+        return False
 
     async def _answer(self, response: Response) -> bool | None:
         """Whether the store got to the end, or None to send the next request."""
@@ -358,6 +374,13 @@ class _Pager:
             self.resized = self.resized or response.ok
             logger.info("BigCommerce query too complex (%s); retrying with %d", problem, self.first)
             return None
+        if problem == NOT_JSON:
+            problem = _not_json(response)
+            # A truncated body is usually transient: send the same cursor once more
+            if not self.resent and self.ctx.session.retry.retries > 0:
+                self.resent = True
+                logger.info("BigCommerce %s answered %s; sending it again", self.where, problem)
+                return None
         return self._failed(f"{self.api}: {problem}")
 
     async def _unauthorized(self, response: Response) -> bool | None:
@@ -384,19 +407,20 @@ class _Pager:
     async def _http_failure(self, response: Response) -> bool:
         """Leave an HTTP failure to diagnose(), unless a 2xx was already counted."""
         logger.info("BigCommerce GraphQL returned %d for %s", response.status, self.where)
-        if self.page == 1 and self.resized:
-            # The complexity error's 2xx means diagnose() would call this empty
-            raise BigCommerceError(f"{self.api}: HTTP {response.status} after a page-size retry")
+        if self.page == 1 and (self.resized or self.resent):
+            # The earlier 2xx means diagnose() would call this empty
+            after = "a page-size retry" if self.resized else "resending a body that wasn't JSON"
+            raise BigCommerceError(f"{self.api}: HTTP {response.status} after {after}")
         if self.page == 1 and response.status == 404:
             await probe_others(self.ctx)
-        return False
+        return self._stopped(f"HTTP {response.status}")
 
     def _failed(self, message: str) -> bool:
         """Fail the store on the first page; after it, stop with what it has."""
         if self.page == 1:
             raise BigCommerceError(message)
         logger.warning("BigCommerce stopped at %s: %s", self.where, message)
-        return False
+        return self._stopped(message.removeprefix(f"{self.api}: "))
 
     async def _take(self, products: dict[str, Any], problem: str | None) -> bool | None:
         found = nodes(products)
@@ -406,8 +430,9 @@ class _Pager:
             logger.warning(
                 "BigCommerce GraphQL answered with errors for %s: %s", self.where, problem
             )
+            self.field_errors.add(self.ctx, self.where, problem)
         logger.info("BigCommerce: %d products from %s", len(found), self.where)
-        self.refreshed = self.resized = False
+        self.refreshed = self.resized = self.resent = False
         for node in found:
             if _dig(node, "variants", "pageInfo", "hasNextPage") is True:
                 await self._more_variants(node)
@@ -418,7 +443,7 @@ class _Pager:
         if not isinstance(cursor, str) or not cursor or cursor in self.cursors:
             # A server repeating a cursor would otherwise page forever
             logger.warning("BigCommerce: no new endCursor at %s; stopping", self.where)
-            return False
+            return self._stopped("no new endCursor")
         self.cursors.add(cursor)
         self.cursor = cursor
         self.page += 1
@@ -434,7 +459,7 @@ class _Pager:
         edges = connection.get("edges")
         product = node.get("entityId")
         if not isinstance(edges, list) or not isinstance(product, int):
-            self.missed_variants = True
+            self._missed_variants()
             logger.warning(
                 "BigCommerce product %s: more variants, but no edges or entityId to page them",
                 product,
@@ -485,13 +510,25 @@ class _Pager:
             more_info = more.get("pageInfo")
             info = connection["pageInfo"] = more_info if isinstance(more_info, dict) else {}
         if stopped is not None:
-            self.missed_variants = True
+            self._missed_variants()
             logger.warning(
                 "BigCommerce product %s: only the first %d variants (%s)",
                 product,
                 len(edges),
                 stopped,
             )
+
+    def _missed_variants(self) -> None:
+        self.missed_variants += 1
+        products = plural(self.missed_variants, "product")
+        their = "its" if self.missed_variants == 1 else "their"
+        self.ctx.note("variants", f"{products} kept only part of {their} variants")
+
+
+def _not_json(response: Response) -> str:
+    """A 2xx body that isn't JSON, with what tells a truncated body from an HTML page."""
+    content_type = response.headers.get("content-type") or "no content type"
+    return f"{NOT_JSON} (HTTP {response.status}, {len(response.body)} bytes, {content_type})"
 
 
 def _rejected(api: str, response: Response) -> str:
@@ -523,7 +560,7 @@ def _read(response: Response) -> tuple[dict[str, Any] | None, str | None]:
         graphql_error = response.status == 400 or response.status >= 500
         return None, error if graphql_error else None
     if data is None:
-        return None, "not JSON"
+        return None, NOT_JSON
     products = _dig(data, "data", "site", "products")
     if isinstance(products, dict) and isinstance(products.get("edges"), list):
         return products, error

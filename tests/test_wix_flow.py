@@ -293,6 +293,8 @@ def test_same_instance_after_page_one_is_partial(caplog):
     assert len(items) == 100
     assert result.stores[0].status == "partial"
     assert "gave the same token" in caplog.text
+    note = result.stores[0].stop_note
+    assert note.startswith(f"stopped at {API} offset 100: token rejected (HTTP 401)")
 
 
 def test_rejected_token_on_page_one_is_refreshed():
@@ -550,6 +552,40 @@ def test_graphql_errors_beside_products_keep_the_products(caplog):
     assert len(items) == 2
     assert result.stores[0].status == "ok"
     assert "Internal server error" in caplog.text
+    # An error without a path may have nulled any field
+    assert result.stores[0].stop_note == (
+        "1 catalog page answered with GraphQL errors, so some product fields are missing "
+        f"(first on {API} offset 0: Internal server error)"
+    )
+
+
+def test_graphql_errors_on_a_field_other_than_page_url_are_noted():
+    answer = {
+        "errors": [
+            {"message": "pageUrl failed", "path": ["catalog", "products", "list", 0, "pageUrl"]},
+            {"message": "media failed", "path": ["catalog", "products", "list", 1, "media"]},
+        ],
+        **page(2),
+    }
+    items, result, _, _ = scrape_wix({0: answer})
+    assert len(items) == 2
+    [s] = result.stores
+    assert (s.status, s.complete) == ("ok", True)
+    assert s.stop_note == (
+        "1 catalog page answered with GraphQL errors, so some product fields are missing "
+        f"(first on {API} offset 0: media failed)"
+    )
+
+
+def test_graphql_errors_on_page_url_alone_are_not_noted(caplog):
+    path = ["catalog", "products", "list", 0, "pageUrl"]
+    answer = {"errors": [{"message": "pageUrl failed", "path": path}], **page(2)}
+    with caplog.at_level(logging.WARNING, logger="shopify_spy"):
+        items, result, _, _ = scrape_wix({0: answer})
+    assert len(items) == 2
+    [s] = result.stores
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
+    assert "pageUrl failed" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -561,6 +597,14 @@ def test_failure_after_page_one_is_partial(later):
     _, result, _, catalog = scrape_wix({0: page(100, 0, 150), 100: later}, retries=0)
     assert catalog.offsets == [0, 100]
     assert result.stores[0].status == "partial"
+    assert result.stores[0].stop_note.startswith(f"stopped at {API} offset 100: ")
+
+
+def test_request_failure_after_page_one_is_noted():
+    pages = {0: page(100, 0, 150), 100: FetchConnectionError("reset")}
+    _, result, _, _ = scrape_wix(pages, retries=0)
+    note = result.stores[0].stop_note
+    assert note.startswith(f"stopped at {API} offset 100: request failed: ")
 
 
 @pytest.mark.parametrize("later", [(418, ""), (400, {})], ids=["418", "400-without-errors"])
@@ -578,12 +622,18 @@ def test_repeated_page_stops():
     assert catalog.offsets == [0, 100]
     assert len(items) == 100
     assert result.stores[0].status == "partial"
+    assert result.stores[0].stop_note == (
+        f"stopped at {API} offset 100: the page repeated earlier products"
+    )
 
 
 def test_empty_page_before_total_stops():
     items, result, _, _ = scrape_wix({0: page(100, 0, 150), 100: wix_page([], 150)})
     assert len(items) == 100
     assert result.stores[0].status == "partial"
+    assert result.stores[0].stop_note == (
+        f"stopped at {API} offset 100: an empty page before totalCount 150"
+    )
 
 
 @pytest.mark.parametrize(
@@ -616,6 +666,15 @@ def test_empty_first_page_reads_the_product_pages(answer, caplog):
     assert {i["source"] for i in items} == {"product_page"}
     assert result.stores[0].status == "ok"
     assert "the catalog API listed no products" in caplog.text
+
+
+def test_empty_first_page_with_field_errors_reads_the_product_pages_without_a_note():
+    error = {"message": "media failed", "path": ["catalog", "products", "list", 0, "media"]}
+    answer = {"errors": [error], **wix_page([], 0)}
+    items, result, _, _ = scrape_wix({0: answer}, routes=pages())
+    assert len(items) == 3
+    [s] = result.stores
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)
 
 
 def test_empty_first_page_then_a_page_without_a_product_is_an_error():

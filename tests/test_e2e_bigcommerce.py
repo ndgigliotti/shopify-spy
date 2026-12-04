@@ -14,7 +14,7 @@ import threading
 import pytest
 
 from tests.flow_support import bc_token
-from tests.test_e2e_diagnosis import _run
+from tests.test_e2e_diagnosis import _run, _run_entries
 
 pytestmark = pytest.mark.e2e
 
@@ -90,7 +90,12 @@ TEE = {
     },
 }
 CATALOG = [_simple(i) for i in range(6)] + [TEE]
-SERVER_PAGE = {"two_pages": 5, "token_expires": 5}  # most products the server pages at once
+SERVER_PAGE = {
+    "two_pages": 5,
+    "token_expires": 5,
+    "truncated_once": 5,
+    "truncated_always": 5,
+}  # most products the server pages at once
 MAX_COMPLEXITY_FIRST = 3
 
 
@@ -169,7 +174,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if s == "token_expires":
             # The first token expires after page 1; set before answering, so page 2 sees it
             self.state["token"] = NEXT_TOKEN
-        self._json(200, {"data": {"site": {"products": {"pageInfo": info, "edges": edges}}}})
+        answer = json.dumps({"data": {"site": {"products": {"pageInfo": info, "edges": edges}}}})
+        if offset and s.startswith("truncated"):
+            self.state["truncated"] += 1
+            if s == "truncated_always" or self.state["truncated"] == 1:
+                # A body cut short in transit: a 200 that isn't JSON
+                return self._send(200, answer[: len(answer) // 2].encode())
+        self._send(200, answer.encode())
 
 
 @pytest.fixture
@@ -179,7 +190,7 @@ def stores():
     servers = []
 
     def start(scenario):
-        state = {"token": TOKEN, "homepages": 0, "unauthorized": 0}
+        state = {"token": TOKEN, "homepages": 0, "unauthorized": 0, "truncated": 0}
         handler = type(f"B_{scenario}", (_Handler,), {"scenario": scenario, "state": state})
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
@@ -220,6 +231,18 @@ def test_bigcommerce_diagnosis(tmp_path, stores):
         assert got == sorted(p["entityId"] for p in CATALOG), scenario
     expired = stores.state["token_expires"]
     assert (expired["unauthorized"], expired["homepages"]) == (1, 2)
+
+
+def test_bigcommerce_truncated_page_is_sent_again(tmp_path, stores):
+    urls = {scenario: stores(scenario) for scenario in ("truncated_once", "truncated_always")}
+    entries = _run_entries(tmp_path, list(urls.values()), "--platform", "bigcommerce")
+    once, always = (entries[urls[s]] for s in ("truncated_once", "truncated_always"))
+    assert (once["code"], once["items"], once["stop_note"]) == ("ok", len(CATALOG), None)
+    assert stores.state["truncated_once"]["truncated"] == 2
+    assert (always["code"], always["items"]) == ("partial", 5)
+    assert always["stop_note"].startswith(f"stopped at {urls['truncated_always']}/graphql page 2: ")
+    assert "not JSON (HTTP 200, " in always["stop_note"]
+    assert stores.state["truncated_always"]["truncated"] == 2
 
 
 def test_bigcommerce_variant_rows_in_csv(tmp_path, stores):

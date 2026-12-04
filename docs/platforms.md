@@ -24,7 +24,7 @@ Every adapter obeys robots.txt by default, matched against the `shopify-spy` tok
 
 ## Completeness
 
-A store that produced items ends `ok`, or `partial` when part of its catalog was missed: a page of results or a listed product that failed, a list cut short, or a product a platform's API reported it couldn't return. The items read are kept either way, and `StoreResult.complete` is `False` for a partial store. A page that answers 404 or 410, or redirects to another path, is a product that no longer exists and doesn't count against the store. A store that produced nothing ends with the status that explains why (see [Store statuses](troubleshooting.md#store-statuses)).
+A store that produced items ends `ok`, or `partial` when part of its catalog was missed: a page of results or a listed product that failed, a list cut short, or a product a platform's API reported it couldn't return. The items read are kept either way, and `StoreResult.complete` is `False` for a partial store. A page that answers 404 or 410, or redirects to another path, is a product that no longer exists and doesn't count against the store. `StoreResult.stop_note` (and the status file's `stop_note`) says what was missed, and also names gaps that don't make a store partial, such as those gone product pages. A store that produced nothing ends with the status that explains why (see [Store statuses](troubleshooting.md#store-statuses)).
 
 ## Auto
 
@@ -57,7 +57,7 @@ WooCommerce stores are read from the public Store API (`/wp-json/wc/store/v1/pro
 
 - **Fallback:** when the Store API is unavailable, the products come from the product pages' schema.org data, one request per product (see [Items from product pages](output.md#items-from-product-pages)). Those items have no categories or tags, and variations only when the page lists them.
 - **What you get:** prices in the store's currency, with WooCommerce's minor units converted; each variation's own SKU, price and stock; ratings and review counts.
-- **Partial:** in the fallback, a listed product page that fails or has no Product for it makes the store partial. The shop page Yoast lists in its product sitemap doesn't count.
+- **Partial:** a Store API page after the first that fails or repeats earlier products, or variations left without their own prices, SKU and stock because the variation listing failed or was refused, make the store partial. In the fallback, a listed product page that fails or has no Product for it does too. The shop page Yoast lists in its product sitemap doesn't count.
 
 ## Magento
 

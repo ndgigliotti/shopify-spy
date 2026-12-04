@@ -741,6 +741,17 @@ def test_product_urls_without_a_category_read_the_product_pages():
     assert listing_requests(fetcher) == []
 
 
+def test_a_gone_product_page_in_the_fallback_is_noted_in_place_of_the_source_hint():
+    routes = with_product_pages(store({}, extra=[PRODUCT_1, PRODUCT_2]), PRODUCT_1)
+    routes[PRODUCT_2] = (404, "")
+    items, result, _ = scrape_ps(routes)
+    [s] = result.stores
+    assert len(items) == 1
+    assert (s.status, s.complete, s.products_from) == ("ok", True, "product pages")
+    assert s.stop_note == "1 of 2 listed product pages gave no item: 1 answered 404"
+    assert s.hint == s.stop_note
+
+
 def test_an_empty_sitemap_falls_back_to_the_homepage_links_as_partial():
     routes = with_product_pages(store({}, home=homepage(links=[PRODUCT_1])), PRODUCT_1)
     items, result, _ = scrape_ps(routes)

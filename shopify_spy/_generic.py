@@ -393,6 +393,7 @@ class _Counts:
     skipped: int = 0  # robots.txt-disallowed, or a redirect to a page already fetched
     robots: int = 0  # the robots.txt-disallowed among ``skipped``
     failed: int = 0  # no response after retries
+    moved: int = 0  # product pages without a Product that redirected to another path
     statuses: Counter[int] = field(default_factory=Counter)
 
     def add(self, outcome: str | int, checked: bool, n: int = 1) -> None:
@@ -404,21 +405,45 @@ class _Counts:
                 self.statuses = +self.statuses
         elif outcome == "failed":
             self.failed += n
+        elif outcome == "moved":
+            self.moved += n
         elif outcome in ("no_product", "missed"):
             self.no_product += n
         elif outcome in ("robots", "skipped"):
             self.skipped += n
             self.robots += n * (outcome == "robots")
 
-    def outcomes(self) -> list[str]:
+    def outcomes(self, *, duplicates: bool = True) -> list[str]:
+        """The outcomes as phrases; without ``duplicates``, leaving out the pages that
+        redirected to a page already fetched, which lost nothing."""
         outcomes = [f"{n} answered {status}" for status, n in sorted(self.statuses.items())]
         if self.failed:
             outcomes.append(f"{self.failed} failed to respond")
         if self.robots:
             outcomes.append(f"{self.robots} disallowed by robots.txt")
-        if self.skipped > self.robots:
+        if duplicates and self.skipped > self.robots:
             outcomes.append(f"{self.skipped - self.robots} redirected to a page already fetched")
+        if self.moved:
+            outcomes.append(f"{self.moved} redirected elsewhere")
         return outcomes
+
+    @property
+    def gaps(self) -> int:
+        """Listed product pages that gave no item and weren't a duplicate redirect."""
+        return (
+            sum(self.statuses.values()) + self.failed + self.robots + self.moved + self.no_product
+        )
+
+
+def listed_pages_note(counts: _Counts, items: int) -> str | None:
+    """The note for listed product pages that gave no item, out of those that gave an
+    item or a gap; None without a gap."""
+    if not (gaps := counts.gaps):
+        return None
+    outcomes = counts.outcomes(duplicates=False)
+    if counts.no_product:
+        outcomes.append(f"{counts.no_product} without Product data")
+    return f"{gaps} of {gaps + items} listed product pages gave no item: {', '.join(outcomes)}"
 
 
 def _fails(outcome: str | int) -> bool:
@@ -497,6 +522,7 @@ class _Pages:
         self.following = not products_only  # links are still queued
         self.links_dry = False  # link following ended by a drought among found pages
         self.fetched = 0  # pages that cost a request
+        self.listed_items = 0  # listed pages that gave an item
         self.dry_fetched = 0  # of those, before the first item
         self.since_new = 0  # of those, since the last new item
         self.found_pages = 0  # link-found pages fetched without a Product
@@ -767,8 +793,11 @@ class _Pages:
             if node is not None:
                 return node
             logger.info("No schema.org Product on %s", response.url)
-            missed = self.products_only and not moved_away(entry.url, response)
-            outcome = "missed" if missed else "no_product"
+            if not self.products_only:
+                outcome = "no_product"
+            else:
+                # A product page that moved away is a product the store retired
+                outcome = "moved" if moved_away(entry.url, response) else "missed"
             self.linked_ok += not entry.listed and entry is not self._home
             # Only a page that answered counts toward its shape: a run of 429s or
             # 503s says nothing about whether the shape holds products
@@ -787,6 +816,8 @@ class _Pages:
         (self.counts if entry.listed else self.found_counts).add(outcome, checked)
         if entry.listed and _fails(outcome):
             self.failed = True
+        if entry.listed and self.products_only:
+            self._update_note()  # gone pages mostly come after the first item
         if counted:
             if self.emitted:
                 self.since_new += 1
@@ -885,6 +916,10 @@ class _Pages:
         # reached by a link only a new product
         if not (entry.listed or new):
             return
+        if entry.listed:
+            self.listed_items += 1
+            if self.products_only and self.counts.gaps:
+                self._update_note()
         if entry.from_sitemap and not self.sitemap_items:
             self.sitemap_items = True
             self._update_note()
@@ -926,12 +961,14 @@ class _Pages:
         await self._emit(item)
 
     def _update_note(self) -> None:
-        """Keep ``ctx.stop_note`` current: the runner may end the store (bail, an
-        item limit) before ``run()`` returns."""
-        if not self.frontier.ranked:
-            return
+        """Keep the ``"pages"`` note current: the runner may end the store (bail, an
+        item limit) before ``run()`` returns. Under ``products_only`` it names the
+        listed product pages that gave no item."""
         note: str | None = None
-        if self.drought:
+        if self.products_only:
+            # Without an item, the store's error or no_item_reason names the outcomes
+            note = listed_pages_note(self.counts, self.listed_items) if self.emitted else None
+        elif self.drought:
             note = self._drought_note
         elif not self.emitted:
             note = self._dropped_shapes() if self.closed else None
@@ -943,7 +980,7 @@ class _Pages:
             )
             if self.links_dry:
                 note += f"; stopped following links after {DRY_PAGES} pages without a new product"
-        self.ctx.stop_note = note
+        self.ctx.note("pages", note)
 
     async def probe_others(self) -> None:
         """Run the hint probe unless it already ran during the pages, or is off."""

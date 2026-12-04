@@ -757,10 +757,22 @@ _SCRAPE_DOC = """
     store stopped by ``bail`` can also end ``error`` with a reason when its adapter
     recorded one (generic pages, Squarespace collection pages, or PrestaShop
     sitemaps, category listings or product pages, read without a product). An empty
-    store is not a failure. A generic store ends partial when it stopped after 100
-    pages without a new product while listed pages were unread, or when all its
-    products came from following the homepage's links; ``StoreResult.stop_note``
-    says which, and the ``hint`` carries it. A store's ``hint`` and ``products_from``
+    store is not a failure. When part of a store's catalog couldn't be read,
+    ``StoreResult.stop_note`` says why (not for a Shopify or PrestaShop store or a
+    Squarespace collection page, so a partial store can have none), and the ``hint``
+    carries it when no other hint applies: a pager or listing that stopped after its
+    first page (``stopped at <url> page 2: ...``), WooCommerce variations left
+    without their prices, SKU and stock, BigCommerce products that kept only part of
+    their variants, Magento products that failed to resolve, GraphQL errors that
+    left product fields missing, listed product pages that gave no item, or a
+    generic store that stopped after 100 pages without a new product while listed
+    pages were unread or whose products all came from following the homepage's
+    links. Gone (404 or 410), redirected or robots.txt-disallowed product pages and
+    GraphQL field errors leave the store complete with the note; the others make it
+    partial. A BigCommerce page that answers 2xx with a body that isn't JSON is sent
+    once more before the store stops (not with ``retries=0``), and a WooCommerce
+    variation listing that ran out of its share of ``bail`` before the first item is
+    asked for again once an item is out. A store's ``hint`` and ``products_from``
     also name the ``myshopify.com`` domain a headless store's products came from, or
     say that a PrestaShop store's came from its product pages (``products_from`` is
     then "product pages", as it is for a Wix store read from its product pages;

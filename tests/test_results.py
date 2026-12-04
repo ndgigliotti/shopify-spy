@@ -106,6 +106,12 @@ def test_stop_note_replaces_the_product_pages_hint(platform):
     assert result.hint == note
 
 
+def test_stop_note_of_a_complete_store_is_its_hint():
+    note = "1 of 40 variations kept only their ID and attributes (no price, SKU or stock): x"
+    result = dataclasses.replace(_result(StoreStatus.ok, False), stop_note=note)
+    assert result.hint == note
+
+
 def _auto_result(status, items=0, detection="not_detected", **kwargs):
     return StoreResult(
         input_url="a.com",
