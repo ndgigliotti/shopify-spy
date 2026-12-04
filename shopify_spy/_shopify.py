@@ -31,7 +31,7 @@ from shopify_spy._session import (
     StoreContext,
 )
 from shopify_spy._utils import find_all_values, hostname, next_page_url, normalize_url, origin
-from shopify_spy._woocommerce import GONE, _site, moved_away
+from shopify_spy._woocommerce import GONE, moved_away
 
 logger = logging.getLogger("shopify_spy")
 
@@ -259,18 +259,8 @@ class StoreSitemap:
         from shopify_spy import _generic as generic
 
         ctx = self._ctx
-        rules = await ctx.session.registry.robots(ctx.url, ctx.session)
-        robots_url = f"{ctx.url}/robots.txt"
-        site = _site(hostname(ctx.url))
-        listed: list[str] = []
-        for value in rules.sitemaps:
-            try:
-                url = urllib.parse.urljoin(robots_url, value)
-            except ValueError:
-                continue
-            on_site = _site(hostname(url)) == site
-            if on_site and url not in listed and url != self._walk.sitemap_url:
-                listed.append(url)
+        robots_sitemaps = await generic._Listing(ctx)._robots_sitemaps()
+        listed = [url for url in robots_sitemaps if url != self._walk.sitemap_url]
         if listed:
             logger.info("%s: /sitemap.xml unread; reading robots.txt's %s", ctx.url, listed)
         return generic._prefer_products(listed)
