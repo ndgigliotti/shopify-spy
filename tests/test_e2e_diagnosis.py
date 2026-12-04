@@ -735,7 +735,9 @@ def test_headless_store_products_come_from_its_product_pages(tmp_path, stores):
     """A store whose /products.json and product .json URLs 404 while its product
     pages answer is read from the pages' schema.org data (#182)."""
     url = stores("headless_product_pages")
-    _, status = _run_verbose(tmp_path, [url], *SHOPIFY)
+    # Without --no-throttle the slot's delays across /products.json, the sitemap, the
+    # product .json URLs and the pages can outlast the short e2e --bail
+    _, status = _run_verbose(tmp_path, [url], *SHOPIFY, "--no-throttle")
     [store] = status["urls"]
     assert {k: store[k] for k in ("items", "status", "complete", "products_from", "hint")} == {
         "items": 3,
