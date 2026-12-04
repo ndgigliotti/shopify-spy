@@ -28,7 +28,7 @@ from shopify_spy._session import (
     StoreContext,
 )
 from shopify_spy._utils import find_all_values, hostname, next_page_url, normalize_url, origin
-from shopify_spy._woocommerce import GONE
+from shopify_spy._woocommerce import GONE, _site
 
 logger = logging.getLogger("shopify_spy")
 
@@ -172,13 +172,19 @@ class StoreSitemap:
     their entries are localized, so they never name a handle to compare. They are
     read only if the entries are fetched. Other nested child sitemaps, such as a
     headless storefront's /sitemap/products/1.xml, are listed.
+
+    ``handles()``, ``missing()`` and ``root_ok`` are about /sitemap.xml alone. Only
+    ``locs(robots=True)`` goes on to the sitemaps robots.txt names when /sitemap.xml
+    couldn't be read, as a headless storefront's may not exist.
     """
 
     def __init__(self, ctx: StoreContext) -> None:
+        self._ctx = ctx
         self._walk = _sitemap_walk(ctx, self._follow)
         self._listed: list[str] | None = None
         # Child sitemaps passed over while listing; None when not listing
         self._deferred: list[str] | None = None
+        self._robots_walks: list[sitemap.SitemapWalk] = []
 
     def _follow(self, child: str) -> bool:
         if not _follow_child(child):
@@ -202,26 +208,69 @@ class StoreSitemap:
         handles = await self.handles()
         return None if handles is None else handles - seen.handles
 
-    async def locs(self) -> AsyncIterator[str]:
-        """Every product entry: those already listed, then the rest of the sitemap."""
+    async def locs(self, *, robots: bool = False) -> AsyncIterator[str]:
+        """Every product entry: those already listed, then the rest of the sitemap,
+        then, with ``robots`` and /sitemap.xml unreadable, the product sitemaps
+        robots.txt names."""
         if self._listed is None:
             async for loc in _product_locs(self._walk):
                 yield loc
-            return
-        for loc in self._listed:
-            yield loc
-        deferred, self._deferred = self._deferred or [], None
-        async for loc in _product_locs(self._walk, self._walk.walk_children(deferred)):
-            yield loc
+        else:
+            for loc in self._listed:
+                yield loc
+            deferred, self._deferred = self._deferred or [], None
+            async for loc in _product_locs(self._walk, self._walk.walk_children(deferred)):
+                yield loc
+        if robots and not self._walk.root_ok:
+            for url in await self._robots_sitemaps():
+                walk = sitemap.iter_locs(self._ctx.session, url, self._follow)
+                self._robots_walks.append(walk)
+                async for loc in _product_locs(walk):
+                    yield loc
+
+    async def _robots_sitemaps(self) -> list[str]:
+        """The on-site sitemaps robots.txt names, only the product sitemaps if it
+        names any (``generic._prefer_products``), /sitemap.xml left out."""
+        # _generic imports this module's names (through _woocommerce)
+        from shopify_spy import _generic as generic
+
+        ctx = self._ctx
+        rules = await ctx.session.registry.robots(ctx.url, ctx.session)
+        robots_url = f"{ctx.url}/robots.txt"
+        site = _site(hostname(ctx.url))
+        listed: list[str] = []
+        for value in rules.sitemaps:
+            try:
+                url = urllib.parse.urljoin(robots_url, value)
+            except ValueError:
+                continue
+            on_site = _site(hostname(url)) == site
+            if on_site and url not in listed and url != self._walk.sitemap_url:
+                listed.append(url)
+        if listed:
+            logger.info("%s: /sitemap.xml unread; reading robots.txt's %s", ctx.url, listed)
+        return generic._prefer_products(listed)
 
     @property
     def root_ok(self) -> bool:
+        """Whether /sitemap.xml was read."""
         return self._walk.root_ok
 
     @property
+    def listed_ok(self) -> bool:
+        """Whether /sitemap.xml or a sitemap robots.txt names was read."""
+        return self.root_ok or any(w.root_ok for w in self._robots_walks)
+
+    @property
+    def roots(self) -> list[str]:
+        """The top-level sitemaps read."""
+        return [w.sitemap_url for w in (self._walk, *self._robots_walks) if w.root_ok]
+
+    @property
     def unread(self) -> bool:
-        """Whether a child sitemap couldn't be read."""
-        return bool(self._walk.unread)
+        """Whether a child sitemap, or a sitemap robots.txt names, couldn't be read."""
+        robots_unread = any(w.unread or not w.root_ok for w in self._robots_walks)
+        return bool(self._walk.unread) or robots_unread
 
 
 async def run(ctx: StoreContext, emit: Emit) -> bool:
@@ -405,7 +454,10 @@ async def _past_bulk(
         # products), so don't read the whole sitemap up front; it's streamed below
         collections = await _collections(ctx, listing_emit, seen, paged.origin, None, kind=kind)
     none_read = not seen.handles  # before the sitemap's products are added
-    failed = await _fetch_documents(ctx, emit, store_sitemap.locs(), seen)
+    # Only with nothing from any bulk list: one that read products ended its paging
+    # on /sitemap.xml alone, and keeps that
+    locs = store_sitemap.locs(robots=none_read)
+    failed = await _fetch_documents(ctx, emit, locs, seen)
     _raise_if_none_read(ctx, failed)
     covered = (none_read or store_sitemap.root_ok) and not store_sitemap.unread
     return covered and not failed, collections

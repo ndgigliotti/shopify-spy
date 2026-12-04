@@ -1411,3 +1411,62 @@ async def test_paused_consumer_bounds_sitemap_fetches():
         fetched = sum(r.url.endswith(".json") and "/products/" in r.url for r in fetcher.requests)
     # The queue, the delivery slot, the consumed item and one window of fetches
     assert fetched <= QUEUE_SIZE + 2 + _shopify.FETCH_CONCURRENCY
+
+
+# --- Sitemaps robots.txt names ---
+
+ROBOTS = f"{STORE}/robots.txt"
+PRODUCTS_SITEMAP = f"{STORE}/products-sitemap.xml"
+PAGES_SITEMAP = f"{STORE}/pages-sitemap.xml"
+ROBOTS_SITEMAPS = (200, f"User-agent: *\nSitemap: {PRODUCTS_SITEMAP}\nSitemap: {PAGES_SITEMAP}\n")
+
+
+def test_robots_sitemap_lists_the_products_when_sitemap_xml_is_missing():
+    routes = {
+        bulk_url(1): (404, ""),
+        SITEMAP: (404, ""),
+        ROBOTS: ROBOTS_SITEMAPS,
+        PRODUCTS_SITEMAP: urlset(f"{STORE}/products/a", f"{STORE}/products/b"),
+        PAGES_SITEMAP: urlset(f"{STORE}/pages/about"),
+        f"{STORE}/products/a.json": {"product": {"id": 1, "handle": "a"}},
+        f"{STORE}/products/b.json": {"product": {"id": 2, "handle": "b"}},
+    }
+    items, result, fetcher = scrape(routes)
+    assert sorted(i["product"]["handle"] for i in items) == ["a", "b"]
+    assert fetcher.count(PAGES_SITEMAP) == 0
+    store = result.stores[0]
+    assert (store.status, store.complete) == ("ok", True)
+    assert store.products_from is None
+
+
+def test_robots_sitemap_not_read_when_sitemap_xml_answers():
+    routes = {
+        bulk_url(1): (404, ""),
+        SITEMAP: urlset(f"{STORE}/products/a"),
+        ROBOTS: ROBOTS_SITEMAPS,
+        PRODUCTS_SITEMAP: urlset(f"{STORE}/products/b"),
+        f"{STORE}/products/a.json": {"product": {"id": 1, "handle": "a"}},
+    }
+    items, _, fetcher = scrape(routes)
+    assert [i["product"]["handle"] for i in items] == ["a"]
+    assert fetcher.count(PRODUCTS_SITEMAP) == 0
+
+
+@pytest.mark.parametrize("ending", ["empty_page", "error_page"])
+def test_robots_sitemap_not_read_when_bulk_lists_products(ending):
+    # Bulk paging checks its end against /sitemap.xml alone: a 404 there ends it at
+    # the empty page, and a bulk list that read products never reads robots.txt's
+    routes = {
+        bulk_url(1): products(250),
+        bulk_url(2): products(0) if ending == "empty_page" else (503, ""),
+        SITEMAP: (404, ""),
+        ROBOTS: ROBOTS_SITEMAPS,
+        PRODUCTS_SITEMAP: product_sitemap(260),
+    }
+    items, result, fetcher = scrape(routes, retries=0)
+    assert len(items) == 250
+    assert fetcher.count(PRODUCTS_SITEMAP) == 0
+    assert product_documents(fetcher) == []
+    store = result.stores[0]
+    expected = ("ok", True) if ending == "empty_page" else ("partial", False)
+    assert (store.status, store.complete) == expected
