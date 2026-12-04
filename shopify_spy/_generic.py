@@ -1288,8 +1288,8 @@ class _Pages:
         if page_shape.first == WILDCARD_FIRST:
             self._record_wild(url, page_shape, stats, product)
         elif not stats.products and stats.fetched >= DEAD_AFTER:
-            self._likely_dropped |= prior(page_shape) == PRODUCT_PRIOR
-            self._drop_shape(page_shape, stats.fetched, self.frontier.close(page_shape))
+            likely = prior(page_shape) == PRODUCT_PRIOR
+            self._drop_shape(page_shape, stats.fetched, self.frontier.close(page_shape), likely)
 
     def _record_wild(self, url: str, page_shape: Shape, stats: ShapeStats, product: bool) -> None:
         """Count a wildcard page under its real first segment, and drop that segment
@@ -1304,18 +1304,19 @@ class _Pages:
             self._wild_dead[page_shape] += 1
         if not own.closed and not own.products and own.fetched >= DEAD_AFTER:
             own.closed = True
-            # Judged on the wildcard shape, as the segment's own shape has no prior
-            self._likely_dropped |= prior(page_shape) == PRODUCT_PRIOR
             dropped = self.frontier.close_first(page_shape, first)
-            self._drop_shape(page_shape._replace(first=first), own.fetched, dropped)
+            # Judged on the wildcard shape, as the segment's own shape has no prior
+            likely = prior(page_shape) == PRODUCT_PRIOR
+            self._drop_shape(page_shape._replace(first=first), own.fetched, dropped, likely)
         if not stats.products and self._wild_dead[page_shape] >= DEAD_AFTER:
             before = self.frontier.dropped_listed
-            self._likely_dropped |= prior(page_shape) == PRODUCT_PRIOR
             dropped = self.frontier.close(page_shape)
             self._wild_dropped += self.frontier.dropped_listed - before
-            self._drop_shape(page_shape, stats.fetched, dropped)
+            self._drop_shape(page_shape, stats.fetched, dropped, prior(page_shape) == PRODUCT_PRIOR)
 
-    def _drop_shape(self, page_shape: Shape, fetched: int, dropped: int) -> None:
+    def _drop_shape(self, page_shape: Shape, fetched: int, dropped: int, likely: bool) -> None:
+        """Close a shape's pattern; ``likely`` if it was read as likely products."""
+        self._likely_dropped |= likely
         pattern = page_shape.pattern()
         logger.info(
             "Dropping URL shape %s after %d pages without a Product (%d queued URLs)",
