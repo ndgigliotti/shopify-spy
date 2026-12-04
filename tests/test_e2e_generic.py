@@ -477,10 +477,11 @@ def test_a_bot_check_page_stops_the_store(tmp_path, stores):
     url, hits = stores("bot_check")
     result, status, rows = _scrape(tmp_path, [url])
     (entry,) = status["urls"]
-    assert (entry["code"], entry["items"], entry["complete"]) == ("partial", 3, False), (
-        result.stderr
-    )
-    assert len(rows) == 3
+    assert (entry["code"], entry["complete"]) == ("partial", False), result.stderr
+    # Unthrottled, a product page still in flight when the bot-check page comes back
+    # is cancelled with the rest
+    assert 1 <= entry["items"] <= 3
+    assert len(rows) == entry["items"]
     blocked = [h for h in hits if h.startswith("/products/p") and int(h[11:]) >= 3]
     assert 1 <= len(blocked) <= FETCH_CONCURRENCY
     assert "stopped at a PerimeterX bot-check page on " in entry["stop_note"]
