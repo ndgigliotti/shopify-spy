@@ -18,7 +18,11 @@ CHANGELOG lists, for example:
 
     --allow-diff 'status: urls\\[\\d+\\]\\.(hint|identity_changes|products_from) added'
 
---help and --version differences are reported but never fail the run.
+--help and --version differences are reported but never fail the run. File name
+stems (whatever precedes the timestamp) and the output directory are normalized in
+paths, output and the status file's data_file, so a renamed stem, such as 0.8.0's
+switch from a platform-based name to the store's host, shows no DIFF and data files
+are still compared by path; the unit tests check how files are named.
 """
 
 import argparse
@@ -296,13 +300,20 @@ def check_expected(name, result):
 # --- Normalization ---------------------------------------------------------------------
 
 TS = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\+00-00")
+# Whatever names a run's files before the timestamp (0.8.0 renamed it), so data files
+# still pair up by path and their items are compared
+STEM = re.compile(r"[^/\s\"']+_<TS>")
+
+
+def norm_name(text):
+    return STEM.sub("<STEM>_<TS>", TS.sub("<TS>", text))
 
 
 def norm_text(text, out_dir):
     text = text.replace(str(out_dir), "<OUT>")
     for kind, base in STORES.items():
         text = text.replace(base, f"<{kind}>").replace(base.split("//")[1], f"<{kind}>")
-    text = TS.sub("<TS>", text)
+    text = norm_name(text)
     text = re.sub(r"/home/\S+?/logs/\S+\.log", "<LOG>", text)
     text = re.sub(r"\d+(\.\d+)?s\b", "<N>s", text)
     # Progress: only the last count matters (0.2.x drew one line per item off a TTY)
@@ -361,12 +372,15 @@ def snapshot(out_dir):
     for p in sorted(out_dir.rglob("*")):
         if not p.is_file():
             continue
-        rel = TS.sub("<TS>", str(p.relative_to(out_dir)))
+        rel = norm_name(str(p.relative_to(out_dir)))
         if "/full/" in rel:
             rel = re.sub(r"full/[0-9a-f]{40}", "full/<SHA1>", rel)
         files.append(rel)
         if rel.endswith("_status.json"):
             status = json.loads(p.read_text())
+            # Absolute, and the old and new runs write to different directories
+            if isinstance(status.get("data_file"), str):
+                status["data_file"] = norm_name(status["data_file"].replace(str(out_dir), "<OUT>"))
         elif p.suffix in (".jsonl", ".json", ".csv", ".xml"):
             data[rel] = read_data(p)
     return sorted(set(files)), data, status
