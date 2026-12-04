@@ -775,7 +775,8 @@ _SCRAPE_DOC = """
     asked for again once an item is out. A store's ``hint`` and ``products_from``
     also name the ``myshopify.com`` domain a headless store's products came from, or
     say that a PrestaShop store's came from its product pages (``products_from`` is
-    then "product pages", as it is for a Wix store read from its product pages;
+    then "product pages", as it is for a Wix or Magento store read from its product
+    pages, and for a headless Shopify store whose product .json URLs answered 404;
     a store read from its product pages with a ``stop_note`` gets that as its
     ``hint`` instead), and
     a challenged store's ``hint`` and ``challenge`` the kind of Cloudflare challenge
