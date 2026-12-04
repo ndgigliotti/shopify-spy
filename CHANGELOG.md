@@ -47,6 +47,20 @@
   with a note naming them ("N listed pages left unread as unlikely products:
   /blog/{slug}"), rather than `partial` ([#189](https://github.com/ndgigliotti/shopify-spy/issues/189)).
 
+- Shopware product URLs under their category path
+  (`/{category}/.../{product-name}/{number}`, with a number of three or more
+  digits) share one URL shape per segment count, read as likely products, so a
+  sitemap that lists campaign, brand and category pages first reaches its products
+  early; a top category in it that gives 12 pages without a Product is dropped
+  alone. Pages under `informationen`, `produktratgeber`, `ratgeber`, `legal`,
+  `karriere`, `kontakt`, `hilfe`, `impressum`, `datenschutz` and `agb` are read as
+  unlikely products. A generic store without an item now counts its listed pages
+  without a Product by URL shape in its error ("without a Product by URL shape:
+  12 /{slug}/{num}, 8 /hockey/{slug}"), and, once a shape read as likely products
+  was dropped for giving none, says the store's product pages may not publish
+  Product data, so a higher `--bail` is unlikely to help
+  ([Generic stores](docs/troubleshooting.md#generic-stores), [#204](https://github.com/ndgigliotti/shopify-spy/issues/204)).
+
 ## 0.8.0
 
 ### Added
