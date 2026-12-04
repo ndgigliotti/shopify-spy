@@ -19,10 +19,10 @@ Read the hint first: it is specific to the store and usually names the fix.
 | `code` | What to do |
 |---|---|
 | `ok` | Nothing; items were scraped. |
-| `partial` | Items were kept, but part of the catalog couldn't be read. Use them, tell the user the catalog may be incomplete, and say why: `stop_note` (in the status file and `StoreResult`) names the page a pager stopped at or the details lost, such as WooCommerce variations without prices; a Shopify or PrestaShop store, or a Squarespace collection page, doesn't set it, so read the log there. A later run may get the rest. A generic store whose `stop_note` says it stopped after 100 pages without a new product won't give more with a larger `--limit` or `--bail`. |
+| `partial` | Items were kept, but part of the catalog couldn't be read. Use them, tell the user the catalog may be incomplete, and say why: `stop_note` (in the status file and `StoreResult`) names the page a pager stopped at or the details lost, such as WooCommerce variations without prices; a Shopify or PrestaShop store, or a Squarespace collection page, doesn't set it, so read the log there. A later run may get the rest. A generic store whose `stop_note` says it stopped after 100 pages without a new product won't give more with a larger `--limit` or `--bail`. One whose `stop_note` says it stopped at a bot-check page, or after 10 pages in a row gave the same answer, was refused: report that, and don't retry it in a loop. |
 | `empty` | The store answered but listed no products. Check the URL is the store itself, not a page on another site. |
 | `timed_out` | No item within `--bail` seconds (30 by default). For a slow or large store, retry with a larger `--bail` (`bail=` in the library), or name the platform to skip detection. |
-| `forbidden` | The store refused (403), also after one retry as another browser profile, or answered with a bot challenge. Report it; don't try to get around it. |
+| `forbidden` | The store refused (403), also after one retry as another browser profile, or answered with a bot-check page (a Cloudflare challenge or PerimeterX block page, under any status; `challenge` names it). Report it; don't try to get around it. |
 | `not_found` | 404s only. Check the URL, then the platform: a store read with the wrong platform usually ends here. Follow the hint or `suggested_platform`. |
 | `robots_blocked` | robots.txt disallows what the scrape needs. Stop and tell the user. `--ignore-robots` (`respect_robots_txt=False`) reads it anyway, but only the user can decide that; ask first. |
 | `rate_limited` | 429s. Retry later, once, not in a loop; with throttling on and, if it repeats, a higher `--min-delay`. Never lower the delay or turn throttling off. |
@@ -57,6 +57,12 @@ Read the hint first: it is specific to the store and usually names the fix.
   items are `GenericProductItem`s; sample a big catalog with `--limit`. When
   the product pages stopped short or left a gap, as for a PrestaShop store read
   this way, the hint is the `stop_note` saying what was left unread.
+- **Shopify `products_from` is `product pages`:** a headless store whose
+  `/products.json` and listed product `.json` URLs answered 404 or 410 while a
+  product's page answered, so the product pages were read instead, one request
+  per product, as `generic` reads them. The items are `GenericProductItem`s
+  with `platform` `shopify`; sample a big catalog with `--limit`. A gap left by
+  the pages makes the hint the `stop_note`, as for Magento.
 - **Magento `robots_blocked`:** many Magento stores disallow URLs with query
   strings, which covers the GraphQL query. The product pages are read instead;
   this status means they gave nothing either. The hint says so. Same rule: ask

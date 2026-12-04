@@ -10,11 +10,13 @@ import json
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 
 import pytest
 
 from shopify_spy._generic import DEAD_AFTER, FETCH_CONCURRENCY, MAX_LINK_PAGES, PROBE_PAGES
+from tests.flow_support import PERIMETERX_PAGE
 
 pytestmark = pytest.mark.e2e
 
@@ -23,6 +25,8 @@ OUT_OF_STOCK = "https://schema.org/OutOfStock"
 CLIENT_RENDERED_PAGES = 60
 SALE_PAGES = 300  # mostly_categories: category pages listed before the products
 SHOP_PRODUCTS = 10
+BOT_CHECK_PAGES = 40  # bot_check: listed pages, of which the first 3 answer
+BOT_CHECK_ANSWERED = 3
 
 
 def _offer(price, availability=IN_STOCK, **extra):
@@ -118,6 +122,16 @@ def _index(host, paths):
     ).encode()
 
 
+# The scenarios whose one sitemap, /sitemap.xml, lists these pages
+_SITEMAP_XML = {
+    "sitemap_xml": ["/products/hat", "/products/cap"],
+    "client_rendered": [f"/products/item-{i}" for i in range(CLIENT_RENDERED_PAGES)],
+    "page_503": ["/products/hat", "/products/cap", "/products/scarf"],
+    "robots_blocks_products": [f"/products/p{i}" for i in range(5)],
+    "bot_check": [f"/products/p{i}" for i in range(BOT_CHECK_PAGES)],
+}
+
+
 def _sitemaps(scenario, host):
     """The scenario's sitemap documents by request path (query included)."""
     if scenario == "robots_sitemap":
@@ -129,8 +143,8 @@ def _sitemaps(scenario, host):
             ),
             "/page-sitemap.xml": _urlset(host, ["/about"]),
         }
-    if scenario == "sitemap_xml":
-        return {"/sitemap.xml": _urlset(host, ["/products/hat", "/products/cap"])}
+    if (paths := _SITEMAP_XML.get(scenario)) is not None:
+        return {"/sitemap.xml": _urlset(host, paths)}
     if scenario == "xmlsitemap_php":
         # BigCommerce's children are the same script with a type and page query
         return {
@@ -146,21 +160,12 @@ def _sitemaps(scenario, host):
             ),
             "/xmlsitemap.php?type=categories&page=1": _urlset(host, ["/shop-all"]),
         }
-    if scenario == "client_rendered":
-        pages = [f"/products/item-{i}" for i in range(CLIENT_RENDERED_PAGES)]
-        return {"/sitemap.xml": _urlset(host, pages)}
-    if scenario == "page_503":
-        return {
-            "/sitemap.xml": _urlset(host, ["/products/hat", "/products/cap", "/products/scarf"])
-        }
     if scenario == "mostly_categories":
         # sweatybetty.com's order: category pages that answer 404 or carry no
         # Product, then the products, of a shape with no better prior than theirs
         sales = [f"/sale/cat{k}" for k in range(SALE_PAGES)]
         products = [f"/shop/tops/run-tee{chr(97 + k)}.html" for k in range(SHOP_PRODUCTS)]
         return {"/sitemap.xml": _urlset(host, sales + products)}
-    if scenario == "robots_blocks_products":
-        return {"/sitemap.xml": _urlset(host, [f"/products/p{i}" for i in range(5)])}
     return {}  # no_sitemap, no_sitemap_two_deep, endless_space
 
 
@@ -250,6 +255,8 @@ _SCENARIO_PAGES = {
 class _Handler(http.server.BaseHTTPRequestHandler):
     scenario = ""
     hits: list
+    sent: list  # bot_check: the answered pages sent
+    answered: threading.Event  # bot_check: set once they all are
 
     def log_message(self, *args):
         pass
@@ -281,11 +288,28 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if path == "/blog/hello":
             return self._send(200, _html())
         if path.startswith("/products/"):
-            slug = path.removeprefix("/products/")
-            if s == "page_503" and slug == "scarf":
-                return self._send(503)
-            return self._send(200, _page(s, slug, host))
+            return self._product(path.removeprefix("/products/"), host)
         return self._send(404)
+
+    def _product(self, slug, host):
+        s = self.scenario
+        if s == "page_503" and slug == "scarf":
+            return self._send(503)
+        if s != "bot_check":
+            return self._send(200, _page(s, slug, host))
+        if int(slug.removeprefix("p")) >= BOT_CHECK_ANSWERED:
+            # Held until the answered pages are out and read: the store cancels the
+            # fetches still waiting when the block page comes back, so under load
+            # an early one would leave nothing read
+            self.answered.wait(timeout=10)
+            time.sleep(0.5)
+            # PerimeterX's block page, as a 307 with no Location
+            return self._send(307, PERIMETERX_PAGE.encode())
+        self._send(200, _page(s, slug, host))
+        self.sent.append(slug)
+        if len(self.sent) >= BOT_CHECK_ANSWERED:
+            self.answered.set()
+        return None
 
     def _scenario_page(self, path, host):
         """A page of the link-following scenarios, or None for the shared routes."""
@@ -299,7 +323,8 @@ def stores():
     servers = []
 
     def start(scenario):
-        handler = type(f"J_{scenario}", (_Handler,), {"scenario": scenario, "hits": []})
+        attrs = {"scenario": scenario, "hits": [], "sent": [], "answered": threading.Event()}
+        handler = type(f"J_{scenario}", (_Handler,), attrs)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -465,3 +490,18 @@ def test_robots_blocks_the_product_path(tmp_path, stores):
     assert (entry["code"], entry["items"]) == ("error", 0), result.stderr
     assert rows == []
     assert not [h for h in hits if h.startswith("/products/")]
+
+
+def test_a_bot_check_page_stops_the_store(tmp_path, stores):
+    url, hits = stores("bot_check")
+    result, status, rows = _scrape(tmp_path, [url])
+    (entry,) = status["urls"]
+    assert (entry["code"], entry["complete"]) == ("partial", False), result.stderr
+    # Unthrottled, a product page still in flight when the bot-check page comes back
+    # is cancelled with the rest
+    assert 1 <= entry["items"] <= 3
+    assert len(rows) == entry["items"]
+    blocked = [h for h in hits if h.startswith("/products/p") and int(h[11:]) >= 3]
+    assert 1 <= len(blocked) <= FETCH_CONCURRENCY
+    assert "stopped at a PerimeterX bot-check page on " in entry["stop_note"]
+    assert entry["hint"] == entry["stop_note"]

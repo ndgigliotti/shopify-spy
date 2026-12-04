@@ -606,7 +606,9 @@ _SCRAPE_DOC = """
             bail-length limit (not counting the waits robots.txt Crawl-delay or
             Request-rate puts between its requests), in which the homepage is
             requested alongside a ``/products.json`` that hasn't answered after a
-            third of the remaining time, and gets half the time left; then
+            third of the remaining time, and gets half the time left (rate
+            limited there, it is retried only once ``/products.json`` settles
+            nothing); then
             scraping gets the full bail, so a slow store can take up to twice as
             long to give up.
             A Retry-After longer than 60s isn't waited out or retried: it pauses
@@ -700,7 +702,8 @@ _SCRAPE_DOC = """
             refusals are remembered for the run, so no store switches to an identity
             it refused. 401s and ``*.myshopify.com`` refusals never switch, and
             without ``proxies`` neither do challenge pages (Cloudflare's
-            ``cf-mitigated: challenge``), which aren't retried. Each switch is
+            ``cf-mitigated: challenge``, or PerimeterX's block page), which aren't
+            retried. Each switch is
             logged at INFO and counted in ``StoreResult.identity_changes``. With
             ``proxies``, a refusal moves the store to the next proxy (or
             ``{{session}}`` id), counted in ``StoreResult.proxy_changes``. A 429
@@ -775,14 +778,18 @@ _SCRAPE_DOC = """
     asked for again once an item is out. A store's ``hint`` and ``products_from``
     also name the ``myshopify.com`` domain a headless store's products came from, or
     say that a PrestaShop store's came from its product pages (``products_from`` is
-    then "product pages", as it is for a Wix store read from its product pages;
+    then "product pages", as it is for a Wix or Magento store read from its product
+    pages, and for a headless Shopify store whose product .json URLs answered 404 or 410;
     a store read from its product pages with a ``stop_note`` gets that as its
     ``hint`` instead), and
-    a challenged store's ``hint`` and ``challenge`` the kind of Cloudflare challenge
-    it answered with. Invalid URLs and options raise
-    ValueError at call time. Requests to non-public addresses (loopback, private
-    networks, cloud metadata) are refused with a warning unless the store's own URL
-    is on one.
+    a challenged store's ``hint`` and ``challenge`` the kind of bot-check page it
+    answered with (a Cloudflare challenge, or ``"perimeterx"`` for PerimeterX's
+    block page, under any status). A store read from its product pages stops at
+    the first bot-check page, or after 10 pages in a row answer the same non-2xx
+    status (not 404 or 410) with the same body, and its ``stop_note`` says so.
+    Invalid URLs and options raise ValueError at call time. Requests to non-public
+    addresses (loopback, private networks, cloud metadata) are refused with a
+    warning unless the store's own URL is on one.
 
     Items are each platform's native shape plus ``store``, ``platform``
     ("shopify", "woocommerce", "magento", "bigcommerce", "generic", "squarespace",

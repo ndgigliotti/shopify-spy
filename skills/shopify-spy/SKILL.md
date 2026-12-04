@@ -66,7 +66,8 @@ know it, or when a store's hint or `detection: failed` says to.
 - `shopify`, `woocommerce`, `magento` and `bigcommerce` read the platform's own
   API: many products per request, with variants and stock. When Magento's
   GraphQL query 404s, is disallowed by robots.txt or answers an error, it reads
-  product pages instead (`products_from` is `product pages`).
+  product pages instead (`products_from` is `product pages`), and so does a
+  headless Shopify store whose product .json URLs answer 404.
 - `prestashop` pages each category's listing as JSON, many products per
   request but without stock, and falls back to product pages when no listing
   answers JSON. A product is emitted once, with its default `category_name`.
@@ -77,11 +78,13 @@ know it, or when a store's hint or `detection: failed` says to.
   request per product, so a big catalog takes hours. Sample with `--limit N`
   (`max_items_per_store=N`) unless the user wants everything. `generic` reads
   the pages its sitemaps list, and follows same-site links when they give
-  nothing; it stops after 100 pages without a new product and ends `partial`,
-  with `stop_note` saying what it left unread.
-- On any platform but Shopify and PrestaShop, `stop_note` (also in the status
-  file) says why part of a catalog couldn't be read: a page that stopped the
-  pager, WooCommerce variations without prices, product pages that answered 404.
+  nothing; it stops after 100 pages without a new product, and at once at a
+  bot-check page or 10 pages in a row with the same non-answer, and ends
+  `partial`, with `stop_note` saying why and what it left unread.
+- On any platform but Shopify (unless read from product pages) and PrestaShop,
+  `stop_note` (also in the status file) says why part of a catalog couldn't be
+  read: a page that stopped the pager, WooCommerce variations without prices,
+  product pages that answered 404.
   It can be set on an `ok` store too; report it to the user with the items.
 - A store with no platform detected is read as `generic`.
 - `--no-products` applies to Shopify stores only. `--collections` reads

@@ -30,6 +30,36 @@ def test_proxy_407_is_no_response_not_empty():
     assert status.is_failure
 
 
+@pytest.mark.parametrize(
+    ("by_status", "rate_limits", "expected"),
+    [
+        # A bot-check page under a status that isn't a refusal still refuses
+        ({307: 2}, 0, StoreStatus.forbidden),
+        ({200: 1, 404: 1}, 0, StoreStatus.forbidden),
+        # A challenge on a 429 stays the rate limit it also is
+        ({429: 1}, 1, StoreStatus.rate_limited),
+    ],
+)
+def test_bot_check_page_without_a_success_is_forbidden(by_status, rate_limits, expected):
+    stats = StoreStats(
+        responses=sum(by_status.values()),
+        by_status=Counter(by_status),
+        challenged=1,
+        rate_limits=rate_limits,
+    )
+    status = diagnose(
+        items=0, errored=False, truncated=False, finish_reason="finished", stats=stats
+    )
+    assert status == expected
+
+
+def test_perimeterx_hint_names_the_page():
+    store = dataclasses.replace(
+        _result(StoreStatus.forbidden, False, {307: 1}), challenge="perimeterx"
+    )
+    assert store.hint.startswith("the store answered with a PerimeterX bot-check page")
+
+
 def _result(status, via_proxy, by_status=None, suggested=None, products_from=None):
     return StoreResult(
         input_url="a.com",
@@ -95,7 +125,14 @@ def test_magento_products_from_hint_names_the_graphql_api():
     assert result.hint == "products came from product pages, not the storefront GraphQL API"
 
 
-@pytest.mark.parametrize("platform", ["magento", "prestashop"])
+def test_shopify_product_pages_hint_names_the_product_json_404s():
+    result = _result(StoreStatus.ok, False, products_from="product pages")
+    assert result.hint == (
+        "products came from product pages; the store's product .json URLs answered 404 or 410"
+    )
+
+
+@pytest.mark.parametrize("platform", ["magento", "prestashop", "shopify"])
 def test_stop_note_replaces_the_product_pages_hint(platform):
     note = "stopped after 100 pages without a new product; 40 listed pages unread"
     result = dataclasses.replace(

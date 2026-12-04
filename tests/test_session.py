@@ -46,6 +46,7 @@ from shopify_spy._session import (
 from shopify_spy._session import STORE as STORE_KIND
 from shopify_spy._utils import canonicalize_url
 from shopify_spy._woocommerce import VARIATIONS
+from tests.flow_support import BOT_CHECK, PERIMETERX_PAGE
 from tests.test_address import NON_PUBLIC_URLS, PUBLIC_URLS
 
 STORE = "https://shop.test"
@@ -256,6 +257,15 @@ async def test_robots_5xx_with_rules_in_its_body_is_applied_not_recorded(caplog)
     assert await get(session, f"{STORE}/p") is None
     assert session.stats.robots_unreachable == set()
     assert unreachable_warnings(caplog) == []
+
+
+async def test_robots_bot_check_page_is_unreachable(caplog):
+    session, fetcher = make_session({f"{STORE}/robots.txt": BOT_CHECK, f"{STORE}/p": (200, "ok")})
+    assert (await get(session, f"{STORE}/p")).status == 200
+    assert fetcher.count(f"{STORE}/robots.txt") == 1
+    assert session.stats.robots_unreachable == {STORE}
+    [warning] = unreachable_warnings(caplog)
+    assert "bot-check page (307)" in warning
 
 
 async def test_robots_404_is_missing_not_unreachable(caplog):
@@ -921,6 +931,34 @@ async def test_challenge_page_is_final_and_keeps_the_profile(response):
     assert (await get(session, f"{STORE}/p")).status == response[0]
     assert profiles_sent(fetcher) == ["chrome"]
     assert session.registry.refused_identities(STORE) == set()
+
+
+async def test_bot_check_page_under_a_redirect_status_is_final_and_no_success():
+    session, fetcher = make_session(
+        {f"{STORE}/p": Seq([BOT_CHECK, (200, "ok")])},
+        robots=False,
+        identity=IdentityPool(profiles=PROFILES),
+    )
+    assert (await get(session, f"{STORE}/p")).status == 307
+    assert profiles_sent(fetcher) == ["chrome"]
+    stats = session.stats
+    assert (stats.successes, stats.challenged, stats.challenge) == (0, 1, "perimeterx")
+
+
+async def test_2xx_bot_check_page_is_no_normal_answer_for_a_profile_on_trial():
+    page = (200, PERIMETERX_PAGE)
+    session, fetcher = make_session(
+        {f"{STORE}/a": Seq([(403, ""), page]), f"{STORE}/b": (403, "")},
+        robots=False,
+        identity=IdentityPool(profiles=PROFILES),
+        retry=RetryPolicy(retries=1, backoff=False),
+    )
+    await get(session, f"{STORE}/a")
+    await get(session, f"{STORE}/b")
+    # The switched-to profile was never answered normally, so its refusal ends the test
+    assert session.identity.stopped
+    assert profiles_sent(fetcher) == ["chrome", "safari", "safari", "safari"]
+    assert session.stats.successes == 0
 
 
 async def test_401_is_final_and_keeps_the_profile():

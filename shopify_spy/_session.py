@@ -48,6 +48,7 @@ from shopify_spy._policy import (
     ROTATE_ON_STATUSES,
     HostSlot,
     IdentityPool,
+    RetryHold,
     RetryPolicy,
     RobotsRules,
     ThrottleSettings,
@@ -110,6 +111,12 @@ class RequestKind:
     # The statuses that may switch the profile, narrowing the retry policy's (None
     # keeps all of them); a 403 left out is final, as with rotate=False
     rotate_on: frozenset[int] | None = None
+    # False ends the request on a 429 or 503 it would retry, after the switch and the
+    # pause of the host that retry would have had, so the caller can send it later
+    retry_rate_limits: bool = True
+    # Leaves the host's turn to a rate-limit retry waiting to be sent, even one whose
+    # rate limit came while this request already waited for its turn
+    yields_to_retries: bool = False
 
     def may_rotate_on(self, status: int) -> bool:
         """Whether this kind may switch the browser profile on ``status``."""
@@ -145,6 +152,17 @@ DETECT_PRODUCTS = RequestKind(
     crawl_delay_excused=True,
 )
 DETECT_HOMEPAGE = RequestKind("detect", dedupe=False, success=False, crawl_delay_excused=True)
+# The homepage while /products.json is pending: neither a retry of a rate limit here
+# nor its first send may take the host's turn from the probe's retry, which settles
+# more (#192)
+DETECT_HOMEPAGE_ALONGSIDE = RequestKind(
+    "detect",
+    dedupe=False,
+    success=False,
+    crawl_delay_excused=True,
+    retry_rate_limits=False,
+    yields_to_retries=True,
+)
 # Optional endpoint checks, like PROBE, that never switch the profile before the
 # chosen adapter starts
 DETECT_PROBE = RequestKind(
@@ -381,9 +399,14 @@ async def _fetch_robots(
     # Scrapy parses any body it gets back, even an error page (which has no rules,
     # so everything is allowed)
     rules = RobotsRules(response.text)
-    # A server error or rate limit with no rules in its body means robots.txt wasn't
-    # read; one that carries rules (say, a CDN's stale copy) is applied as fetched
-    if (response.status >= 500 or response.status == 429) and not rules.has_groups:
+    # A server error, rate limit or bot-check page with no rules in its body means
+    # robots.txt wasn't read; one that carries rules (say, a CDN's stale copy) is
+    # applied as fetched
+    if rules.has_groups:
+        return rules, landed
+    if is_challenge(response):
+        return RobotsRules(None, unreachable=f"bot-check page ({response.status})"), landed
+    if response.status >= 500 or response.status == 429:
         return RobotsRules(response.text, unreachable=f"HTTP {response.status}"), landed
     return rules, landed
 
@@ -427,7 +450,8 @@ class StoreStats:
 
     requests: int = 0  # every request attempt, any kind
     responses: int = 0  # every hop
-    successes: int = 0  # 2xx responses
+    successes: int = 0  # 2xx responses, bot-check pages left out
+    challenged: int = 0  # bot-check pages (_policy.is_challenge), any status
     by_status: Counter[int] = field(default_factory=Counter)
     # Requests that ended on a 429, of any kind but images
     rate_limits: int = 0
@@ -448,6 +472,7 @@ class StoreStats:
         """Add ``other``'s diagnosis counts (not its requests or profile switches)."""
         self.responses += other.responses
         self.successes += other.successes
+        self.challenged += other.challenged
         self.by_status.update(other.by_status)
         self.robots_disallowed += other.robots_disallowed
         self.rate_limits += other.rate_limits
@@ -572,7 +597,7 @@ class StoreContext:
         response, stats = entry
         if count:
             self.session.stats.add(stats)
-            self.session.stats.successes += success and response.ok
+            self.session.stats.successes += success and response.ok and not is_challenge(response)
         return response
 
     async def probe_platform(
@@ -641,6 +666,7 @@ class StoreSession:
         stats: StoreStats | None = None,
         headers: Mapping[str, str] | None = None,
         known: Mapping[str, Response] | None = None,
+        attempt: int = 0,
     ) -> Response | None:
         """Fetch a URL; return None if it was skipped (duplicate or robots.txt).
 
@@ -652,6 +678,8 @@ class StoreSession:
         ``headers`` go with every hop and override the profile's; dedupe ignores them.
         ``known`` maps canonical URLs to responses already fetched: a hop to one of
         them, the first included, returns that response instead of being sent.
+        ``attempt``: retries the first hop already spent, as a request a
+        ``retry_rate_limits=False`` kind ended did.
         """
         if kind.dedupe and self._is_duplicate(url):
             return None
@@ -662,7 +690,10 @@ class StoreSession:
             if (reused := (known or {}).get(key)) is not None:
                 logger.debug("Reusing the response already fetched from %s", url)
                 return reused
-            response = await self._fetch_with_retries(url, kind, stats, headers=headers)
+            response = await self._fetch_with_retries(
+                url, kind, stats, headers=headers, attempt=attempt
+            )
+            attempt = 0
             if response is None:
                 return None
             target = _followed_redirect(url, response) if follow_redirects else None
@@ -835,11 +866,14 @@ class StoreSession:
         return delay, self._excuse_from_bail(delay) if excused else None
 
     @staticmethod
-    def _count_response(response: Response, kind: RequestKind, stats: StoreStats) -> None:
+    def _count_response(
+        response: Response, kind: RequestKind, stats: StoreStats, challenge: bool
+    ) -> None:
         if kind.counted:
             stats.responses += 1
             stats.by_status[response.status] += 1
-            stats.successes += response.ok and kind.success
+            stats.successes += response.ok and kind.success and not challenge
+            stats.challenged += challenge
 
     @staticmethod
     def _count_error(error: FetchError, kind: RequestKind, stats: StoreStats) -> None:
@@ -909,7 +943,10 @@ class StoreSession:
         # A page that names its kind tells more than one that doesn't
         if self.stats.challenge in (None, "unknown"):
             self.stats.challenge = found
-        self.stats.challenged_beyond_homepage |= kind is not DETECT_HOMEPAGE
+        self.stats.challenged_beyond_homepage |= kind not in (
+            DETECT_HOMEPAGE,
+            DETECT_HOMEPAGE_ALONGSIDE,
+        )
 
     def _note_identity(
         self,
@@ -924,7 +961,8 @@ class StoreSession:
         whether to swap the store's identity before the retry. ``proxy_took``: the
         proxy list answers this refusal (``_swap_with_proxy`` switches the profile
         along with it), so it puts no profile on trial or on the host's refused list."""
-        if status < 400 or status == 404:
+        # A bot-check page is never a normal answer, whatever its status
+        if not challenge and (status < 400 or status == 404):
             self.identity.answered(sent)
             return False
         if proxy_took or challenge or not kind.may_rotate_on(status):
@@ -1116,33 +1154,43 @@ class StoreSession:
         method: str,
         body: bytes | None,
         headers: Mapping[str, str] | None,
+        hold: RetryHold | None = None,
     ) -> _Sent:
-        """Send the request once, when the origin's slot allows."""
+        """Send the request once, when the origin's slot allows. ``hold``: this is
+        the retry of a rate limit, which the slot holds a turn for."""
         # A request no proxy is left for fails without waiting a turn of the slot,
         # which would hold back the slot's other users as a send does
         self._route(url, kind, stats)
-        async with self._store_slots, slot.semaphore:
-            sent_at = await slot.wait_turn(
-                kind.image,
-                excuse=self._excuse_crawl_delay if kind.crawl_delay_excused else None,
-            )
-            route = self._route(url, kind, stats)
-            self.stats.requests += 1
-            request = Request(
-                method=method,
-                url=url,
-                identity=self.identity.current,
-                timeout=self.request_timeout,
-                headers=headers or {},
-                body=body,
-                proxy=None if route is None else route.url,
-            )
-            outcome: Response | FetchError
-            try:
-                outcome = await self._send(request, route)
-            except FetchError as exc:
-                outcome = exc
-        return _Sent(request, route, sent_at, outcome)
+        while True:
+            if kind.yields_to_retries:
+                # Outside the semaphores, which the retry may need
+                await slot.retries_sent()
+            async with self._store_slots, slot.semaphore:
+                sent_at = await slot.wait_turn(
+                    kind.image,
+                    excuse=self._excuse_crawl_delay if kind.crawl_delay_excused else None,
+                    hold=hold,
+                    yields=kind.yields_to_retries,
+                )
+                if sent_at is None:
+                    continue
+                route = self._route(url, kind, stats)
+                self.stats.requests += 1
+                request = Request(
+                    method=method,
+                    url=url,
+                    identity=self.identity.current,
+                    timeout=self.request_timeout,
+                    headers=headers or {},
+                    body=body,
+                    proxy=None if route is None else route.url,
+                )
+                outcome: Response | FetchError
+                try:
+                    outcome = await self._send(request, route)
+                except FetchError as exc:
+                    outcome = exc
+                return _Sent(request, route, sent_at, outcome)
 
     def _will_retry(
         self,
@@ -1179,7 +1227,8 @@ class StoreSession:
             return None
         if route is None or response.status != 407:
             slot.adjust(response.latency, response.status, sent.at)
-        self._count_response(response, kind, stats)
+        challenge = is_challenge(response)
+        self._count_response(response, kind, stats, challenge)
         logger.debug(
             "%s %s -> %d in %.2fs (attempt %d, %s)",
             sent.request.method,
@@ -1191,7 +1240,6 @@ class StoreSession:
         )
         retry_after = parse_retry_after(response.headers.get("retry-after"))
         rate_limited = response.status in RATE_LIMIT_STATUSES
-        challenge = is_challenge(response)
         self._note_challenge(response, kind)
         proxy_step = self._note_proxy(kind, route, response.status, challenge)
         will_retry = self._will_retry(kind, response.status, attempt, challenge, proxy_step)
@@ -1208,6 +1256,9 @@ class StoreSession:
             self._swap_with_proxy(url, kind, identity, profile_too)
         elif swap:
             self._swap_identity(url, kind)
+        if rate_limited and not challenge and not kind.retry_rate_limits:
+            slot.pause(self._retry_delay(attempt, retry_after, True)[0], kind.image)
+            return response
         return _Retry(retry_after, rate_limited, str(response.status))
 
     def _after_error(
@@ -1250,21 +1301,25 @@ class StoreSession:
         method: str = "GET",
         body: bytes | None = None,
         headers: Mapping[str, str] | None = None,
+        attempt: int = 0,
     ) -> Response | None:
-        """Send the request with retries; its diagnosis counts go to ``stats``."""
+        """Send the request with retries, ``attempt`` of them already spent; its
+        diagnosis counts go to ``stats``."""
         if not await self._cleared(url, kind, stats):
             return None
         slot = self.registry.slot(url, kind.slot)
         # Whether a 429 is this request's last word: retries used up, or a shutdown (or
         # --bail, for a wait without Retry-After) cut its wait short
         limited = False
+        hold: RetryHold | None = None
         try:
-            attempt = 0
             while True:
                 if self.registry.shutdown.is_set():
                     raise ShutdownRequested
                 try:
-                    sent = await self._send_once(url, kind, stats, slot, method, body, headers)
+                    sent = await self._send_once(
+                        url, kind, stats, slot, method, body, headers, hold
+                    )
                     step = self._after_send(url, kind, stats, slot, sent, attempt)
                 except RequestFailed:
                     # The request ends on its own error, not a 429 an earlier attempt got
@@ -1283,10 +1338,14 @@ class StoreSession:
                 )
                 if step.rate_limited:
                     slot.pause(delay, kind.image)
+                # The previous one was released when this send left
+                hold = slot.hold_for_retry() if step.rate_limited else None
                 attempt += 1
                 logger.info(
                     "Retrying %s (attempt %d, %s) in %.1fs", url, attempt, step.reason, delay
                 )
                 await self._sleep_before_retry(delay, excused_until)
         finally:
+            if hold is not None:
+                hold.release()
             stats.rate_limits += limited and kind.rate_limits

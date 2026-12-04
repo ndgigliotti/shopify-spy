@@ -1,7 +1,9 @@
 """Shopify: bulk /products.json first, then collections past the 25,000 limit, then the sitemap.
 
 A store whose own /products.json is a 404 (a headless storefront) is tried on the
-*.myshopify.com domain its homepage names before the sitemap.
+*.myshopify.com domain its homepage names before the sitemap. When the sitemap's
+product .json URLs answer 404 while a product's page answers, the listed product
+pages' schema.org data is read instead, as ``generic`` reads it.
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ import enum
 import logging
 import re
 import urllib.parse
-from collections import deque
+from collections import Counter, deque
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
@@ -21,6 +23,7 @@ from shopify_spy._fetch import Response
 from shopify_spy._session import (
     FALLBACK,
     MYSHOPIFY,
+    PROBE,
     STORE,
     Emit,
     RequestFailed,
@@ -28,7 +31,7 @@ from shopify_spy._session import (
     StoreContext,
 )
 from shopify_spy._utils import find_all_values, hostname, next_page_url, normalize_url, origin
-from shopify_spy._woocommerce import GONE
+from shopify_spy._woocommerce import GONE, moved_away
 
 logger = logging.getLogger("shopify_spy")
 
@@ -45,6 +48,11 @@ FETCH_CONCURRENCY = 32
 # Empty bulk pages in a row that end the list while the sitemap still lists unread
 # products; some stores answer a couple of empty pages before the end (issue #181)
 EMPTY_RUN = 5
+# Product .json 404s or 410s, with nothing read, at which the page of the last such
+# product is requested: a headless storefront answers it, while on a theme store a
+# product's page and .json are gone together (issue #182). The check runs once more
+# after every listed .json was tried
+HEADLESS_CHECK_AFTER = (5, 50, 500)
 
 # Shopify child sitemaps that never list products; collections come from
 # /collections.json, since /collections/<handle>.json answers 429 (issue #64)
@@ -122,6 +130,28 @@ class Paging(enum.Enum):
     FAILED = enum.auto()  # anything else that stopped it partway
 
 
+class Fetch(enum.Enum):
+    """How fetching one listed product's document went."""
+
+    READ = enum.auto()  # emitted now, or its product was read before
+    FAILED = enum.auto()  # no response, an error status, or an answer without a product
+    GONE = enum.auto()  # a 404 or 410
+    # No answer that counts: not sent (robots.txt, a redirect target already
+    # fetched), or redirected to another page, which drops a product like a 404
+    SKIPPED = enum.auto()
+
+
+@dataclass
+class Fetched:
+    """What fetching the listed products' documents came to."""
+
+    failed: int  # listed products that failed
+    gone: int  # documents that answered 404 or 410
+    # Every listed product entry, in listing order, when the .json URLs 404ed while
+    # a product's page answered; their documents weren't all requested
+    pages: list[str] | None = None
+
+
 class ListedCollection(NamedTuple):
     collection: dict[str, Any]  # an entry of /collections.json
     handle: str
@@ -161,13 +191,19 @@ class StoreSitemap:
     their entries are localized, so they never name a handle to compare. They are
     read only if the entries are fetched. Other nested child sitemaps, such as a
     headless storefront's /sitemap/products/1.xml, are listed.
+
+    ``handles()``, ``missing()`` and ``root_ok`` are about /sitemap.xml alone. Only
+    ``locs(robots=True)`` goes on to the sitemaps robots.txt names when /sitemap.xml
+    couldn't be read, as a headless storefront's may not exist.
     """
 
     def __init__(self, ctx: StoreContext) -> None:
+        self._ctx = ctx
         self._walk = _sitemap_walk(ctx, self._follow)
         self._listed: list[str] | None = None
         # Child sitemaps passed over while listing; None when not listing
         self._deferred: list[str] | None = None
+        self._robots_walks: list[sitemap.SitemapWalk] = []
 
     def _follow(self, child: str) -> bool:
         if not _follow_child(child):
@@ -191,8 +227,21 @@ class StoreSitemap:
         handles = await self.handles()
         return None if handles is None else handles - seen.handles
 
-    async def locs(self) -> AsyncIterator[str]:
-        """Every product entry: those already listed, then the rest of the sitemap."""
+    async def locs(self, *, robots: bool = False) -> AsyncIterator[str]:
+        """Every product entry: those already listed, then the rest of the sitemap,
+        then, with ``robots`` and /sitemap.xml unreadable, the product sitemaps
+        robots.txt names."""
+        async for loc in self._sitemap_locs():
+            yield loc
+        if robots and not self._walk.root_ok:
+            for url in await self._robots_sitemaps():
+                walk = sitemap.iter_locs(self._ctx.session, url, self._follow)
+                self._robots_walks.append(walk)
+                async for loc in _product_locs(walk):
+                    yield loc
+
+    async def _sitemap_locs(self) -> AsyncIterator[str]:
+        """/sitemap.xml's product entries: those already listed, then the rest."""
         if self._listed is None:
             async for loc in _product_locs(self._walk):
                 yield loc
@@ -203,14 +252,42 @@ class StoreSitemap:
         async for loc in _product_locs(self._walk, self._walk.walk_children(deferred)):
             yield loc
 
+    async def _robots_sitemaps(self) -> list[str]:
+        """The on-site sitemaps robots.txt names, only the product sitemaps if it
+        names any (``generic._prefer_products``), /sitemap.xml left out."""
+        # _generic imports this module's names (through _woocommerce)
+        from shopify_spy import _generic as generic
+
+        ctx = self._ctx
+        # Every URL is on the site, which counts www and the bare domain alike, so
+        # /sitemap.xml on either host is the one already tried
+        own = urllib.parse.urlsplit(self._walk.sitemap_url).path
+        robots_sitemaps = await generic._Listing(ctx)._robots_sitemaps()
+        listed = [url for url in robots_sitemaps if urllib.parse.urlsplit(url).path != own]
+        if listed:
+            logger.info("%s: /sitemap.xml unread; reading robots.txt's %s", ctx.url, listed)
+        return generic._prefer_products(listed)
+
     @property
     def root_ok(self) -> bool:
+        """Whether /sitemap.xml was read."""
         return self._walk.root_ok
 
     @property
+    def listed_ok(self) -> bool:
+        """Whether /sitemap.xml or a sitemap robots.txt names was read."""
+        return self.root_ok or any(w.root_ok for w in self._robots_walks)
+
+    @property
+    def roots(self) -> list[str]:
+        """The top-level sitemaps read."""
+        return [w.sitemap_url for w in (self._walk, *self._robots_walks) if w.root_ok]
+
+    @property
     def unread(self) -> bool:
-        """Whether a child sitemap couldn't be read."""
-        return bool(self._walk.unread)
+        """Whether a child sitemap, or a sitemap robots.txt names, couldn't be read."""
+        robots_unread = any(w.unread or not w.root_ok for w in self._robots_walks)
+        return bool(self._walk.unread) or robots_unread
 
 
 async def run(ctx: StoreContext, emit: Emit) -> bool:
@@ -386,7 +463,8 @@ async def _past_bulk(
         # List the sitemap first, so collections know which products are missing
         listed = await store_sitemap.handles()
         collections = await _collections(ctx, listing_emit, seen, paged.origin, listed, kind=kind)
-        failed = await _fetch_documents(ctx, emit, store_sitemap.locs(), seen)
+        # Collections read products, so the headless check never switches here
+        failed = (await _fetch_documents(ctx, emit, store_sitemap.locs(), seen)).failed
         _raise_if_none_read(ctx, failed)
         return store_sitemap.root_ok and not store_sitemap.unread and not failed, collections
     if paged.outcome is Paging.CAPPED:
@@ -394,10 +472,77 @@ async def _past_bulk(
         # products), so don't read the whole sitemap up front; it's streamed below
         collections = await _collections(ctx, listing_emit, seen, paged.origin, None, kind=kind)
     none_read = not seen.handles  # before the sitemap's products are added
-    failed = await _fetch_documents(ctx, emit, store_sitemap.locs(), seen)
-    _raise_if_none_read(ctx, failed)
+    # Only with nothing from any bulk list: one that read products ended its paging
+    # on /sitemap.xml alone, and keeps that
+    locs = store_sitemap.locs(robots=none_read)
+    fetched = await _fetch_documents(ctx, emit, locs, seen)
+    if fetched.pages is not None:
+        reason = f"{fetched.gone} listed product .json URLs answered 404 or 410"
+        return await _product_pages(ctx, emit, fetched.pages, reason, store_sitemap), collections
+    _raise_if_none_read(ctx, fetched.failed)
     covered = (none_read or store_sitemap.root_ok) and not store_sitemap.unread
-    return covered and not failed, collections
+    return covered and not fetched.failed, collections
+
+
+def is_product_url(url: str) -> bool:
+    """Whether a listed URL is a product's page: its path has /products/."""
+    return "/products/" in urllib.parse.urlsplit(url).path
+
+
+async def _product_pages(
+    ctx: StoreContext, emit: Emit, urls: list[str], reason: str, store_sitemap: StoreSitemap
+) -> bool:
+    """Read the listed product pages' schema.org Product data as ``generic`` does,
+    since their .json URLs couldn't be read (``reason``); returns whether the
+    catalog was covered. With no item, raise ShopifyError naming both reasons."""
+    # _generic imports this module's names (through _woocommerce), _wix _generic's
+    from shopify_spy import _generic as generic
+    from shopify_spy._wix import _sitemap_outcome
+
+    logger.warning("Shopify %s: %s; reading product pages instead", ctx.url, reason)
+    ctx.no_item_reason = reason
+    # One page per product: a market's copy (/en-ca/products/x) is the same product
+    pages: dict[str, str] = {}
+    for url in urls:
+        pages.setdefault(product_handle(url) or url, url)
+    stats = ctx.session.stats
+    before = (stats.successes, Counter(stats.by_status), stats.robots_disallowed)
+    emitted = False
+
+    async def emit_page(item: dict[str, Any]) -> None:
+        nonlocal emitted
+        # Set before the first item is handed off, so it survives a StopStore
+        ctx.products_from = "product pages"
+        emitted = True
+        await emit(item)
+
+    # read_pages reads the URLs given and never walks the listing, so the listing
+    # carries what the Shopify walk found
+    listing = generic._Listing(ctx, keep=is_product_url)
+    listing.roots = store_sitemap.roots
+    listing.complete = store_sitemap.listed_ok and not store_sitemap.unread
+    try:
+        # hint=False: generic's wrong-platform probe would suggest Shopify itself
+        complete = await generic.read_pages(
+            ctx,
+            emit_page,
+            platform="shopify",
+            source="product_page",
+            keep=is_product_url,
+            product_shape="/products/<handle>",
+            listing=listing,
+            urls=list(pages.values()),
+            reason_prefix=reason,
+            hint=False,
+        )
+    except generic.GenericError as exc:
+        text = str(exc)
+        raise ShopifyError(
+            text if text.startswith(f"{reason}; ") else f"{reason}; {text}"
+        ) from None
+    if emitted:
+        return complete
+    raise ShopifyError(f"{reason}; no product pages read ({_sitemap_outcome(stats, *before)})")
 
 
 async def _page_products(
@@ -791,81 +936,185 @@ async def _product_locs(
 
 async def _fetch_documents(
     ctx: StoreContext, emit: Emit, locs: AsyncIterator[str], seen: Seen
-) -> int:
+) -> Fetched:
     """Fetch each entry's JSON document once per product: an entry whose handle was
     seen is skipped, and a document whose product ID was seen isn't emitted.
 
-    Returns how many listed products failed: no response, an error status other
+    Counts how many listed products failed: no response, an error status other
     than 404 or 410, or an answer without a product, unless another locale's entry
     with the same handle was read (a failed copy under a translated handle can't be
     matched to its product, so it still counts). A 404, a 410 or a redirect to
     another page means the product no longer exists.
+
+    While nothing is read, the 404s and 410s are checked against a product's page
+    (``_HeadlessCheck``); once it answers, the rest of the entries are listed
+    without fetching their documents, and returned as ``pages``.
     """
-    limiter = asyncio.Semaphore(FETCH_CONCURRENCY)
-    # Failed products no other entry read: by handle, or by URL for an entry without one
-    unread: set[str] = set()
-
-    async def fetch(url: str, key: str, handle: str | None) -> None:
-        # The slot is held until the item is handed off, so a paused consumer
-        # stops the fetching too
-        try:
-            read = await _fetch_document(ctx, emit, url, seen)
-        except RequestFailed as exc:
-            logger.info("Request failed: %s", exc)
-            read = False
-        finally:
-            limiter.release()
-        if read is False:
-            unread.add(key)
-            if handle is not None:
-                # Released, so a later entry for the product (another locale's) is tried
-                seen.handles.discard(handle)
-        elif read:
-            unread.discard(key)
-
+    docs = _Documents(ctx, emit, seen)
+    queued: list[str] = []
+    pages: list[str] | None = None
     async with asyncio.TaskGroup() as tg:
         async for loc in locs:
             handle = product_handle(loc)
-            if handle is not None:
-                if handle in seen.handles:
-                    continue
-                # Claimed before the fetch, so a sitemap that lists the product again
-                # under each locale (/en-ca/products/<handle>) doesn't fetch it again
-                seen.handles.add(handle)
+            if not docs.claim(handle):
+                continue
             # Take the slot before creating the task, so a huge sitemap doesn't
             # queue one task per entry
-            await limiter.acquire()
-            tg.create_task(fetch(loc + ".json", handle or loc, handle))
-    failed = len(unread)
-    if failed:
+            await docs.limiter.acquire()
+            if await docs.headless():
+                docs.limiter.release()
+                # The walk can't be restarted, so the rest is listed now
+                pages = [*queued, loc] + [rest async for rest in locs]
+                break
+            queued.append(loc)
+            docs.start(tg, loc, handle)
+    # A store listing fewer products than FETCH_CONCURRENCY queues them all before
+    # any answer is counted
+    if pages is None and await docs.check.confirmed():
+        pages = queued
+    failed = len(docs.unread)
+    if failed and pages is None:
         logger.warning("%d listed products couldn't be read", failed)
-    return failed
+    return Fetched(failed, docs.check.gone, pages)
 
 
-async def _fetch_document(ctx: StoreContext, emit: Emit, url: str, seen: Seen) -> bool | None:
-    """Fetch and emit one listed product's document unless its product ID was seen.
+class _Documents:
+    """The document fetches of one ``_fetch_documents`` call."""
 
-    Returns True if the product was read (now or before), False if it failed, and
-    None if the request wasn't sent (robots.txt, a redirect target already fetched)
-    or the product no longer exists.
+    def __init__(self, ctx: StoreContext, emit: Emit, seen: Seen) -> None:
+        self.ctx = ctx
+        self.emit = emit
+        self.seen = seen
+        self.limiter = asyncio.Semaphore(FETCH_CONCURRENCY)
+        # Failed products no other entry read: by handle, or by URL for an entry without one
+        self.unread: set[str] = set()
+        self.check = _HeadlessCheck(ctx)
+        self.in_flight: set[asyncio.Task[None]] = set()
+
+    def claim(self, handle: str | None) -> bool:
+        """Whether to fetch an entry with ``handle``: not if the product was seen."""
+        if handle is None:
+            return True
+        if handle in self.seen.handles:
+            return False
+        # Claimed before the fetch, so a sitemap that lists the product again under
+        # each locale (/en-ca/products/<handle>) doesn't fetch it again
+        self.seen.handles.add(handle)
+        return True
+
+    def start(self, tg: asyncio.TaskGroup, loc: str, handle: str | None) -> None:
+        task = tg.create_task(self._fetch(loc, handle or loc, handle))
+        self.in_flight.add(task)
+        task.add_done_callback(self.in_flight.discard)
+
+    async def headless(self) -> bool:
+        """Whether a headless check came due and confirmed. The fetches in flight
+        are waited for first: one that reads a product ends it."""
+        if not self.check.due():
+            return False
+        if self.in_flight:
+            await asyncio.wait(set(self.in_flight))
+        return await self.check.confirmed()
+
+    async def _fetch(self, loc: str, key: str, handle: str | None) -> None:
+        # The slot is held until the item is handed off, so a paused consumer
+        # stops the fetching too
+        try:
+            outcome = await _fetch_document(self.ctx, self.emit, loc + ".json", self.seen)
+        except RequestFailed as exc:
+            logger.info("Request failed: %s", exc)
+            outcome = Fetch.FAILED
+        finally:
+            self.limiter.release()
+        self.check.note(loc, outcome)
+        if outcome is Fetch.FAILED:
+            self.unread.add(key)
+            if handle is not None:
+                # Released, so a later entry for the product (another locale's) is tried
+                self.seen.handles.discard(handle)
+        elif outcome is Fetch.READ:
+            self.unread.discard(key)
+
+
+class _HeadlessCheck:
+    """Whether the listed products' .json URLs 404 because the storefront is
+    headless: their documents answer 404 or 410 and nothing was read, while a
+    product's page answers (issue #182).
+
+    Due once the 404s and 410s reach the next HEADLESS_CHECK_AFTER value, and once
+    more after the listing ends unless the last check saw the same count. Each
+    check requests the page of the last product whose .json was gone (PROBE: not
+    counted and not deduped, so the page is read again if the check confirms).
     """
+
+    def __init__(self, ctx: StoreContext) -> None:
+        self.ctx = ctx
+        self.read = 0
+        self.gone = 0
+        self.last_gone: str | None = None
+        self._next = 0  # index of the next HEADLESS_CHECK_AFTER value
+        self._checked_at: int | None = None  # ``gone`` at the last check
+
+    def note(self, loc: str, outcome: Fetch) -> None:
+        if outcome is Fetch.READ:
+            self.read += 1
+        elif outcome is Fetch.GONE:
+            self.gone += 1
+            self.last_gone = loc
+
+    def _nothing_read(self) -> bool:
+        return self.read == 0 and self.ctx.items == 0
+
+    def due(self) -> bool:
+        """Whether the 404s and 410s reached the next value with nothing read."""
+        after = HEADLESS_CHECK_AFTER
+        return self._next < len(after) and self.gone >= after[self._next] and self._nothing_read()
+
+    async def confirmed(self) -> bool:
+        """Whether nothing was read and the last gone product's page answers 2xx
+        without redirecting elsewhere (a password page, a collection)."""
+        while (
+            self._next < len(HEADLESS_CHECK_AFTER) and HEADLESS_CHECK_AFTER[self._next] <= self.gone
+        ):
+            self._next += 1
+        loc = self.last_gone
+        if loc is None or not self._nothing_read() or self.gone == self._checked_at:
+            return False
+        self._checked_at = self.gone
+        try:
+            response = await self.ctx.session.get(loc, kind=PROBE)
+        except RequestFailed as exc:
+            logger.info("Product page check failed for %s: %s", loc, exc)
+            return False
+        if response is None or not response.ok or moved_away(loc, response):
+            answer = "skipped" if response is None else f"{response.status} {response.url}"
+            logger.info("%d product .json URLs gone, and so is %s (%s)", self.gone, loc, answer)
+            return False
+        logger.info("%d product .json URLs gone, but %s answered", self.gone, loc)
+        return True
+
+
+async def _fetch_document(ctx: StoreContext, emit: Emit, url: str, seen: Seen) -> Fetch:
+    """Fetch and emit one listed product's document unless its product ID was seen."""
     response = await ctx.session.get(url)
     if response is None:
-        return None
+        return Fetch.SKIPPED
     data, missed = _listed_document(response, url)
     if data is None:
-        return False if missed else None
+        if missed:
+            return Fetch.FAILED
+        return Fetch.GONE if response.status in GONE else Fetch.SKIPPED
     product_id = str(data["product"]["id"])
     if product_id in seen.ids:
         logger.debug("Product %s was already read; skipping %s", product_id, url)
-        return True
+        return Fetch.READ
     seen.ids.add(product_id)
     data["url"] = response.url
     data["store"] = urllib.parse.urlsplit(response.url).netloc
     data["platform"] = "shopify"
     data["image_urls"] = image_urls(data, ctx.images)
     await emit(data)
-    return True
+    return Fetch.READ
 
 
 def _listed_document(response: Response, url: str) -> tuple[dict[str, Any] | None, bool]:
