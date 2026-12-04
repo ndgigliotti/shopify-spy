@@ -5,15 +5,19 @@ The listed pages go into one queue ranked by URL shape (``_frontier``), so a sit
 that lists many category pages before its products has its products read first. A
 page without a Product queues its links, and the homepage is queued for its links
 when the sitemaps give nothing (or there are none), so a store without a usable
-sitemap is read by following links; it is then never complete. A
+sitemap is read by following links; it is then never complete. A product is
+emitted once, keyed by its group ID, SKU, GTIN or MPN, else its URL. A
 store whose pages have no Product data (it renders products in the browser, say)
 raises GenericError after ``PROBE_PAGES`` pages, so it reports ``error`` with the
 reason rather than ``empty``; ``ctx.no_item_reason`` holds that reason for the
 runner in case ``--bail`` stops the store first. A store that stops giving new
-items ends after ``DRY_PAGES`` more pages, partial, with ``ctx.stop_note`` saying
-how many listed pages went unread. A store that refuses its pages ends at once: at
-a bot-check page (``_policy.is_challenge``), or after ``SAME_ANSWER_PAGES`` pages in
-a row answer the same non-2xx status with the same body.
+items gets one more chance once, from the homepage's links and those its product
+pages held back, then ends after ``DRY_PAGES`` more pages, partial, with
+``ctx.stop_note`` saying how many listed pages went unread; when only unlikely
+products (a blog, say) are left, it ends complete. A store that refuses its pages
+ends at once: at a bot-check page (``_policy.is_challenge``), or after
+``SAME_ANSWER_PAGES`` pages in a row answer the same non-2xx status with the same
+body.
 
 ``read_pages`` is the same flow for another platform's adapter: it can read only the
 pages a ``keep`` test accepts and label the items with that platform and a ``source``.
@@ -145,6 +149,7 @@ async def read_pages(
     urls: list[str] | None = None,
     reason_prefix: str | None = None,
     hint: bool = True,
+    homepage_read: bool = False,
 ) -> bool:
     """``run`` for any platform: items get ``platform`` and, when given, ``source``.
 
@@ -162,7 +167,8 @@ async def read_pages(
     returns ``listing.complete`` as an empty store. ``reason_prefix`` starts the
     reason the store has no item, both the raised one and ``ctx.no_item_reason``.
     Without ``hint``, a store without an item isn't probed for another platform
-    (the caller knows the platform).
+    (the caller knows the platform). ``homepage_read`` says the caller already read
+    the homepage, so a stalled run doesn't request it again for its links.
     """
     if keep is not None and product_shape is None:
         raise ValueError("read_pages needs product_shape with keep")
@@ -180,6 +186,7 @@ async def read_pages(
         products_only=keep is not None,
         reason_prefix=reason_prefix,
         hint=hint,
+        homepage_read=homepage_read,
     )
     await pages.run()
     if pages.emitted:
@@ -576,10 +583,13 @@ class _Pages:
 
     A page without a Product gives its same-site links, up to ``MAX_LINK_DEPTH``
     links from a listed page or the homepage, which is queued too once the listing
-    gives nothing (``_seed_due``). Link-found pages report in ``found_counts``,
-    apart from the listed pages' ``counts``, and never make the store incomplete:
-    the sitemap decides that, and a store read only through the homepage's links
-    is never complete (``link_walk``).
+    gives nothing (``_maybe_seed``). A product page holds its links back instead:
+    only when a drought would end the store with likely products still listed are
+    they queued, those of a shape that gave a product, with the homepage
+    (``_late_seed``), once. Link-found pages report in ``found_counts``, apart from
+    the listed pages' ``counts``, and never make the store incomplete: the sitemap
+    decides that, and a store read only through the homepage's links is never
+    complete (``link_walk``).
 
     Given ``urls``, it reads those instead of the listing's locs (a caller that
     already drained the listing); the listing then only names the sitemaps in
@@ -605,8 +615,10 @@ class _Pages:
         products_only: bool = False,
         reason_prefix: str | None = None,
         hint: bool = True,
+        homepage_read: bool = False,
     ) -> None:
         self.ctx = ctx
+        self.homepage_read = homepage_read
         self.hint = hint
         self.products_only = products_only
         self.reason_prefix = reason_prefix
@@ -651,6 +663,9 @@ class _Pages:
         self._wild_dropped = 0
         self.listing_done = False
         self.home_seeded = False
+        self.late_seeded = False  # the homepage and held links were queued at a drought
+        # Product pages' links held back for the late seed: URL to depth, from_sitemap
+        self._held: dict[str, tuple[int, bool]] = {}
         self.robots_before_walk: int | None = None  # the store's robots.txt skips then
         self._home: Entry | None = None  # the seeded homepage, once queued
         self._drought_note = ""
@@ -805,14 +820,94 @@ class _Pages:
         no_sitemap = self.listing_done and not self.listing.roots
         if not (no_sitemap or drained or self.dry_fetched >= HINT_AFTER):
             return False
+        return self._seed_home()
+
+    def _seed_home(self) -> bool:
+        """Queue the homepage for its links; True if it was queued."""
         self.home_seeded = True
         self.robots_before_walk = self.ctx.session.stats.robots_disallowed
         home = Entry(f"{self.ctx.url}/")
         if not self.frontier.push(home):
             return False  # listed, so read as a listed page
         self._home = home
-        self.ctx.no_item_reason = self._no_item_reason()
+        if not self.emitted:
+            self.ctx.no_item_reason = self._no_item_reason()
         return True
+
+    def _home_unread(self) -> bool:
+        """Whether the homepage would give links: the caller didn't read it, and
+        detection's copy waits or the session hasn't requested it (a listed page
+        that redirected there has)."""
+        home = f"{self.ctx.url}/"
+        if self.homepage_read:
+            return False
+        return self.ctx.has_prefetched(home) or not self.ctx.session.already_requested(home)
+
+    def _late_seed(self) -> bool:
+        """Once a drought would end the store partial, with listed pages that may be
+        products left: queue the homepage, if it wasn't, and the product pages'
+        held links of a shape that gave a product. True if either added a page,
+        which gives the store one more ``DRY_PAGES`` window; only once per store."""
+        if not self.following or self.late_seeded or not self._likely_pending():
+            return False
+        self.late_seeded = True
+        home = not self.home_seeded and self._home_unread() and self._seed_home()
+        released = self._release_held()
+        if not (home or released):
+            return False
+        logger.info(
+            "No new product on %d pages from %s; reading %s",
+            self.since_new,
+            self.ctx.url,
+            " and ".join(
+                (["the homepage"] if home else [])
+                + ([f"{released} links from product pages"] if released else [])
+            ),
+        )
+        self.since_new = 0
+        return True
+
+    def _hold_links(self, entry: Entry, response: Response) -> None:
+        """Hold back a product page's same-site links of a shape that isn't
+        root-level, for ``_late_seed``: they cost no request until then, so a store
+        read to its end without a drought never fetches them. Bounded like
+        ``_follow``, by ``LINKS_PER_PAGE``, ``MAX_LINK_DEPTH`` and nofollow, and
+        ``MAX_LINK_PAGES`` held in all."""
+        if (
+            self.products_only
+            or not self.following
+            or self.late_seeded
+            or entry.depth >= MAX_LINK_DEPTH
+            or len(self._held) >= MAX_LINK_PAGES
+            or not _is_html(response)
+        ):
+            return
+        added = 0
+        for url, paged in extract_links(response.text, response.url, response.headers):
+            if added >= LINKS_PER_PAGE or len(self._held) >= MAX_LINK_PAGES:
+                break
+            if paged or url in self._held or not self.listing.contains(url):
+                continue
+            if not shape(url).first or self._seen(url):
+                continue
+            self._held[url] = (entry.depth + 1, entry.from_sitemap)
+            added += 1
+
+    def _seen(self, url: str) -> bool:
+        try:
+            return canonicalize_url(url) in self.frontier.seen
+        except ValueError:
+            return True
+
+    def _release_held(self) -> int:
+        """Queue the held links whose shape has given a product; how many were new."""
+        added = 0
+        for url, (depth, from_sitemap) in self._held.items():
+            stats = self.frontier.stats.get(shape(url))
+            if stats is not None and stats.products > 0:
+                added += self.frontier.push(Entry(url, depth=depth, from_sitemap=from_sitemap))
+        self._held.clear()
+        return added
 
     def _listed_pending(self) -> bool:
         """Whether listed URLs are still to be read: the listing wasn't read to its
@@ -859,13 +954,15 @@ class _Pages:
             return False
         if self._dry():
             if self._listed_pending():
-                self._stop_dry()
-                return False
-            logger.info(
-                "Stopped following links after %d pages without a new product", self.since_new
-            )
-            self.links_dry = True
-            self._stop_following()
+                if not self._late_seed():
+                    self._stop_dry()
+                    return False
+            else:
+                logger.info(
+                    "Stopped following links after %d pages without a new product", self.since_new
+                )
+                self.links_dry = True
+                self._stop_following()
         await self._limiter.acquire()
         return True
 
@@ -947,7 +1044,8 @@ class _Pages:
         if self.ctx.session.already_requested(url):
             # A listed page redirected here, and its links were read then
             self._home = None
-            self.ctx.no_item_reason = self._no_item_reason()
+            if not self.emitted:
+                self.ctx.no_item_reason = self._no_item_reason()
             return None
         return await self._get(entry, FALLBACK)
 
@@ -1173,6 +1271,7 @@ class _Pages:
 
     async def _emit_page(self, entry: Entry, node: dict[str, Any], response: Response) -> None:
         self._record(entry.url, product=True)
+        self._hold_links(entry, response)
         entry.outcome = ("item", False)
         ident = self._identity(node)
         key = self._url_key(node, response)

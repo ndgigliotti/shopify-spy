@@ -585,6 +585,10 @@ class StoreContext:
         memory for the rest of the run."""
         self._prefetched.clear()
 
+    def has_prefetched(self, url: str) -> bool:
+        """Whether a response is prefetched for ``url``, without taking it."""
+        return url in self._prefetched
+
     def take_prefetched(self, url: str, *, count: bool, success: bool = False) -> Response | None:
         """Pop the response prefetched for ``url``, or None.
 

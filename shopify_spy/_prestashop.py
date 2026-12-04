@@ -811,6 +811,7 @@ class _Store:
                 reason_prefix=reason,
                 # A store whose homepage carries PrestaShop's markers is one
                 hint=not self.homepage.marked,
+                homepage_read=self.homepage_read,
             )
         except generic.GenericError as exc:
             raise PrestaShopError(str(exc)) from exc

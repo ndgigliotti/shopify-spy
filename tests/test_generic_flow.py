@@ -1242,7 +1242,7 @@ def test_dropped_shape_is_named_when_bail_ends_the_store():
 
 def test_drought_stops_a_store_that_gives_no_new_item(caplog):
     # Root-level pages are never dropped and may each be a product
-    others = [f"{STORE}/look-{n}" for n in range(1000, 1200)]
+    others = [f"{STORE}/look-{n}" for n in range(1000, 1400)]
     locs = [url(0), *others]
     routes = {
         SITEMAP: urlset(*locs),
@@ -1259,7 +1259,10 @@ def test_drought_stops_a_store_that_gives_no_new_item(caplog):
         assert f"stopped after {DRY_PAGES} pages without a new product" in text
         assert f"; {len(locs) - len(pages)} listed pages unread" in text
         assert "at least" not in text
-    assert len(pages) <= 1 + DRY_PAGES + FETCH_CONCURRENCY
+    # The homepage, read once at the first drought, gives one more window
+    assert fetcher.count(HOME) == 1
+    assert "reading the homepage" in caplog.text
+    assert len(pages) <= 1 + 2 * DRY_PAGES + 2 * FETCH_CONCURRENCY
 
 
 def test_a_drought_with_only_unlikely_pages_left_is_complete(caplog):
@@ -1291,18 +1294,22 @@ def test_a_drought_with_only_unlikely_pages_left_is_complete(caplog):
     assert len(pages) <= 1 + DRY_PAGES + FETCH_CONCURRENCY
 
 
-def test_a_drought_before_the_listing_ends_is_partial_even_with_unlikely_pages(monkeypatch):
-    monkeypatch.setattr(generic, "READ_AHEAD", 30)
-    monkeypatch.setattr(generic, "DRY_PAGES", 20)
-    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
-    # Many unlikely shapes, so dropping some never drains the listing
-    unlikely = [
+def unlikely_pages(per=5):
+    """Listed pages in many unlikely shapes, ``per`` of each, so that none is dropped."""
+    return [
         f"{STORE}/{segment}{'/a' * depth}/page{j}.{ext}"
         for segment in sorted(UNLIKELY_SEGMENTS)
         for depth in range(4)
         for ext in ("html", "htm")
-        for j in range(5)
+        for j in range(per)
     ]
+
+
+def test_a_drought_before_the_listing_ends_is_partial_even_with_unlikely_pages(monkeypatch):
+    monkeypatch.setattr(generic, "READ_AHEAD", 30)
+    monkeypatch.setattr(generic, "DRY_PAGES", 20)
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+    unlikely = unlikely_pages()
     routes = {
         SITEMAP: urlset(url(0), *unlikely),
         url(0): product_page(node(0)),
@@ -1364,8 +1371,9 @@ def sections(n, per):
 def test_a_dropped_wildcard_shape_leaves_its_listed_pages_likely(monkeypatch, caplog):
     monkeypatch.setattr(generic, "DRY_PAGES", 20)
     monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
-    blogs = [f"{STORE}/blog/post{k}" for k in range(30)]
-    routes = wild_store(url(0), *sections(DEAD_AFTER + 1, 3), *blogs, products=[(0, url(0))])
+    routes = wild_store(
+        url(0), *sections(DEAD_AFTER + 1, 3), *unlikely_pages(), products=[(0, url(0))]
+    )
     with caplog.at_level(logging.INFO, logger="shopify_spy"):
         items, result, _ = scrape_ld(routes)
     [s] = result.stores
@@ -1417,13 +1425,14 @@ def test_sparse_products_in_one_shape_are_no_drought():
 
 def test_a_repeated_product_is_not_new():
     # No identifier, so pages are keyed by URL
-    locs = [f"{url(0)}?color=c{i}" for i in range(150)]
+    locs = [f"{url(0)}?color=c{i}" for i in range(300)]
     routes = {SITEMAP: urlset(*locs), **{loc: product_page(node(0, sku=None)) for loc in locs}}
     _, result, fetcher = scrape_ld(routes)
     [s] = result.stores
     assert s.status == "partial"
     assert f"stopped after {DRY_PAGES} pages without a new product" in s.stop_note
-    assert len(pages_requested(fetcher)) <= 1 + DRY_PAGES + FETCH_CONCURRENCY
+    # One more window after the homepage is seeded at the first drought
+    assert len(pages_requested(fetcher)) <= 1 + 2 * DRY_PAGES + 2 * FETCH_CONCURRENCY
 
 
 # --- One item per product (#166) ---
@@ -2470,3 +2479,159 @@ def test_products_only_pages_after_an_item_have_no_drought(monkeypatch):
     items, _, _ = scrape_ld(routes)
     assert len(items) == 6
     assert made[0].failed is False
+
+
+# --- Links from product pages, and the homepage, after a stall (#167) ---
+
+
+def linked_product(node_, *hrefs, head=""):
+    """A product page that links ``hrefs``."""
+    _, body, headers = product_page(node_)
+    anchors = "".join(f'<a href="{h}">x</a>' for h in hrefs)
+    body = body.replace("<head>", f"<head>{head}").replace("<body>", f"<body>{anchors}")
+    return 200, body, headers
+
+
+def looks(n):
+    """Listed root-level pages without a Product: likely products, never dropped."""
+    return [f"{STORE}/look-{k}" for k in range(n)]
+
+
+@pytest.fixture
+def small_drought(monkeypatch):
+    monkeypatch.setattr(generic, "DRY_PAGES", 5)
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+
+
+def stalled_store(*hrefs, head="", before=(), home=None):
+    """A sitemap listing ``before``, one product page linking ``hrefs``, and 40
+    root-level pages without a Product; two unlisted products at url(1) and url(2)."""
+    routes = {
+        **pages_store([*before, url(0), *looks(40)]),
+        url(0): linked_product(node(0), *hrefs, head=head),
+        url(1): product_page(node(1)),
+        url(2): product_page(node(2)),
+        f"{STORE}/info/about-us": blank_page(),
+        f"{STORE}/gadget.html": product_page(slug_node("/gadget.html")),
+    }
+    if home is not None:
+        routes[HOME] = home
+    return routes
+
+
+def test_product_page_links_are_read_only_at_a_drought(small_drought, caplog):
+    routes = stalled_store("/products/p1", "/products/p2", "/info/about-us", home=blank_page())
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape_ld(routes)
+    log = requested(fetcher)
+    first_look = log.index(f"{STORE}/look-0")
+    assert sorted(i["sku"] for i in items) == ["SKU0", "SKU1", "SKU2"]
+    assert log.index(url(1)) > first_look + generic.DRY_PAGES - 1
+    assert fetcher.count(url(1)) == fetcher.count(url(2)) == fetcher.count(HOME) == 1
+    # Its shape gave no product, so it stays held
+    assert fetcher.count(f"{STORE}/info/about-us") == 0
+    assert "reading the homepage and 2 links from product pages" in caplog.text
+    [s] = result.stores
+    assert s.status == "partial"
+
+
+@pytest.mark.parametrize(
+    ("hrefs", "head"),
+    [
+        (["/gadget.html"], ""),
+        (["/products/p1"], '<meta name="robots" content="nofollow">'),
+    ],
+    ids=["root-level", "nofollow"],
+)
+def test_product_page_links_that_are_never_held(small_drought, hrefs, head):
+    routes = stalled_store(*hrefs, head=head, home=blank_page())
+    items, _, fetcher = scrape_ld(routes)
+    assert len(items) == 1
+    assert fetcher.count(f"{STORE}{hrefs[0]}") == 0
+
+
+def test_a_product_page_at_the_link_depth_limit_holds_no_link(pages_made):
+    routes = {
+        HOME: links("/d1/x"),
+        f"{STORE}/d1/x": links("/products/a", "/d2/x"),
+        f"{STORE}/d2/x": links("/products/b"),
+        f"{STORE}/products/a": linked_product(slug_node("/products/a"), "/products/held-a"),
+        f"{STORE}/products/b": linked_product(slug_node("/products/b"), "/products/held-b"),
+    }
+    items, _, _ = scrape_ld(routes)
+    [pages] = pages_made
+    assert len(items) == 2
+    assert f"{STORE}/products/held-a" in pages._held
+    assert f"{STORE}/products/held-b" not in pages._held
+
+
+def test_a_link_page_limit_reached_stops_at_the_drought_without_a_seed(small_drought, monkeypatch):
+    monkeypatch.setattr(generic, "MAX_LINK_PAGES", 2)
+    routes = stalled_store("/products/p1", before=[f"{STORE}/c/all"], home=blank_page())
+    routes[f"{STORE}/c/all"] = links("/x/one", "/x/two", "/x/three")
+    routes |= {f"{STORE}/x/{n}": blank_page() for n in ("one", "two", "three")}
+    items, result, fetcher = scrape_ld(routes)
+    assert len(items) == 1
+    assert fetcher.count(url(1)) == fetcher.count(HOME) == 0
+    assert result.stores[0].status == "partial"
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["held-link", "nothing-held"])
+def test_a_homepage_seeded_before_the_first_item_leaves_the_held_links(
+    small_drought, monkeypatch, held
+):
+    monkeypatch.setattr(generic, "READ_AHEAD", 1)  # listing order
+    cats = [f"{STORE}/c/cat{k}" for k in range(generic.HINT_AFTER)]
+    hrefs = ["/products/p1"] if held else []
+    routes = stalled_store(*hrefs, before=cats, home=blank_page())
+    items, result, fetcher = scrape_ld(routes)
+    assert fetcher.count(HOME) == 1
+    assert len(items) == (2 if held else 1)
+    # Without a link to release, no second window
+    windows = 2 if held else 1
+    dry = generic.DRY_PAGES
+    assert (windows - 1) * dry < count(fetcher, "/look-") <= windows * dry
+    assert result.stores[0].status == "partial"
+
+
+def test_a_homepage_already_requested_adds_nothing_at_a_drought(small_drought, monkeypatch):
+    monkeypatch.setattr(generic, "READ_AHEAD", 1)
+    start = f"{STORE}/start"
+    routes = stalled_store(before=[start], home=blank_page())
+    routes[start] = redirect(HOME)
+    items, result, fetcher = scrape_ld(routes)
+    assert len(items) == 1
+    assert fetcher.count(HOME) == 1
+    assert count(fetcher, "/look-") == generic.DRY_PAGES
+    [s] = result.stores
+    assert s.status == "partial"
+    assert f"stopped after {generic.DRY_PAGES} pages without a new product" in s.stop_note
+
+
+def test_no_second_late_seed_after_another_drought(small_drought, caplog):
+    routes = stalled_store("/products/p1", home=links("/products/p2"))
+    with caplog.at_level(logging.INFO, logger="shopify_spy"):
+        items, result, fetcher = scrape_ld(routes)
+    assert len(items) == 3
+    assert caplog.text.count("reading the homepage") == 1
+    assert count(fetcher, "/look-") == 2 * generic.DRY_PAGES
+    assert result.stores[0].status == "partial"
+
+
+def test_a_complete_sitemap_never_reads_the_held_links():
+    paths = [f"/shop/x-{i}.html" for i in range(6)]
+    hrefs = [*paths, "/about-us", "/shop/parent-x.html"]
+    routes = {
+        SITEMAP: urlset(*(f"{STORE}{p}" for p in paths)),
+        **{
+            f"{STORE}{p}": linked_product(slug_node(p, sku=f"X{i}"), *hrefs)
+            for i, p in enumerate(paths)
+        },
+        f"{STORE}/about-us": blank_page(),
+        f"{STORE}/shop/parent-x.html": product_page(slug_node("/shop/parent-x.html", sku="X0")),
+    }
+    items, result, fetcher = scrape_ld(routes)
+    assert len(items) == 6
+    assert requested(fetcher) == [SITEMAP, *(f"{STORE}{p}" for p in paths)]
+    [s] = result.stores
+    assert (s.status, s.complete, s.stop_note) == ("ok", True, None)

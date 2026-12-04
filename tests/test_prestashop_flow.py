@@ -6,6 +6,7 @@ import logging
 
 import pytest
 
+from shopify_spy import _generic as generic
 from shopify_spy._fetch import FetchConnectionError
 from shopify_spy._prestashop import (
     CATEGORY_SHAPE,
@@ -1402,3 +1403,47 @@ def test_read_homepage_menu_links_and_version():
     assert legacy.menu == [f"{STORE}/x"]
     assert (legacy.marked, legacy.legacy) == (True, True)
     assert read_homepage("<html></html>", HOME).marked is False
+
+
+# --- The fallback's product pages after a stall (#167, #189) ---
+
+
+@pytest.fixture
+def small_drought(monkeypatch):
+    monkeypatch.setattr(generic, "DRY_PAGES", 5)
+    monkeypatch.setattr(generic, "FETCH_CONCURRENCY", 1)
+
+
+def stalled_fallback(*others):
+    """A store whose category has no listing JSON, so it falls back to the listed
+    pages: one product page linking an unlisted one of its shape, then ``others``."""
+    tee, mug = f"{STORE}/en/shop/tee", f"{STORE}/en/shop/mug"
+    routes = store({CLOTHES: [html()]}, extra=[tee, *others])
+    _, body, headers = product_page(node("tee"))
+    routes[tee] = (200, body.replace("<body>", '<body><a href="/en/shop/mug">x</a>'), headers)
+    routes[mug] = product_page(node("mug"))
+    routes |= {loc: html() for loc in others}
+    return routes, mug
+
+
+def test_fallback_reads_product_page_links_only_after_a_drought(small_drought):
+    looks = [f"{STORE}/en/look-{k}" for k in range(40)]
+    routes, mug = stalled_fallback(*looks)
+    items, result, fetcher = scrape_ps(routes)
+    log = requested(fetcher)
+    assert len(items) == 2
+    assert log.index(mug) > log.index(looks[generic.DRY_PAGES - 1])
+    # _read_homepage read it first: the late seed doesn't ask again
+    assert fetcher.count(HOME) == 1
+    assert result.stores[0].status == "partial"
+
+
+def test_fallback_with_only_unlikely_pages_left_is_complete(small_drought):
+    blogs = [f"{STORE}/en/blog/post-{k}" for k in range(30)]
+    routes, mug = stalled_fallback(*blogs)
+    items, result, fetcher = scrape_ps(routes)
+    [s] = result.stores
+    assert len(items) == 1
+    assert fetcher.count(mug) == 0
+    assert (s.status, s.complete) == ("ok", True)
+    assert "left unread as unlikely products: /blog/{slug}" in s.stop_note
