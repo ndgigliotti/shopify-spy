@@ -559,6 +559,27 @@ def listed_pages_note(counts: _Counts, items: int) -> str | None:
     return f"{gaps} of {gaps + items} listed product pages gave no item: {', '.join(outcomes)}"
 
 
+def failed_pages_note(counts: _Counts) -> str | None:
+    """The note for listed pages that answered an error status other than gone, or
+    failed to respond, with the gone pages beside them; None when none did. A
+    bot-check page isn't counted: it stops the pages, and the refusal's note says so."""
+    failed = [
+        f"{n} answered {status}"
+        for status, n in sorted(counts.statuses.items())
+        if status not in GONE
+    ]
+    if counts.failed:
+        failed.append(f"{counts.failed} failed to respond")
+    if not failed:
+        return None
+    n = sum(n for status, n in counts.statuses.items() if status not in GONE)
+    note = f"{n + counts.failed} listed pages failed: {', '.join(failed)}"
+    gone = [
+        f"{n} answered {status}" for status, n in sorted(counts.statuses.items()) if status in GONE
+    ]
+    return f"{note}; {', '.join(gone)}" if gone else note
+
+
 def _fails(outcome: str | int) -> bool:
     """Whether a listed page's outcome makes the store incomplete: no response, an
     error status other than gone, a bot-check page, or a product page without a
@@ -774,6 +795,7 @@ class _Pages:
                 self.found_counts.add(outcome, checked, -1)
                 self.counts.add(outcome, checked)
                 self.failed = self.failed or _fails(outcome)
+                self._update_note()
         # Otherwise it's queued or in flight, and is counted as listed when it's back
 
     def _count_dropped_listed(self, url: str) -> None:
@@ -1001,6 +1023,7 @@ class _Pages:
         logger.warning("%s; stopping %s", refusal, self.ctx.url)
         self.failed = True
         self.ctx.note("refusal", f"{refusal}; {self._unread()}")
+        self._update_note()
         # A store that refuses its pages would refuse the probe's requests too
         if self._probe is not None:
             self._probe.cancel()
@@ -1175,7 +1198,7 @@ class _Pages:
         (self.counts if entry.listed else self.found_counts).add(outcome, checked)
         if entry.listed and _fails(outcome):
             self.failed = True
-        if entry.listed and self.products_only:
+        if entry.listed and (self.products_only or self.emitted):
             self._update_note()  # gone pages mostly come after the first item
         if counted:
             if self.emitted:
@@ -1413,6 +1436,11 @@ class _Pages:
             if self.links_dry:
                 note += f"; stopped following links after {DRY_PAGES} pages without a new product"
         self.ctx.note("pages", note)
+        if not self.products_only:
+            # Without an item, the store's error names the outcomes; after a refusal,
+            # its note says why the store is partial, and these pages are mostly its
+            failed = self.emitted and self.refusal is None
+            self.ctx.note("failed", failed_pages_note(self.counts) if failed else None)
 
     async def probe_others(self) -> None:
         """Run the hint probe unless it already ran during the pages, is off, or the
