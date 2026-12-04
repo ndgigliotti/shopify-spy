@@ -1182,6 +1182,27 @@ def test_a_bot_check_page_stops_the_store():
         assert f"; {40 - 6 - len(blocked)} listed pages unread" in text
 
 
+def test_a_bot_check_page_cancels_the_pages_waiting_their_turn():
+    # As on hannaandersson.com: one request at a time, paced, so the pages queued
+    # behind the first bot-check page are still waiting for the host
+    routes = store(40, page=lambda i: product_page(node(i)) if i < 2 else BOT_CHECK)
+    items, result, fetcher = scrape_ld(
+        routes,
+        throttle=True,
+        throttle_start_delay=0.02,
+        throttle_min_delay=0.02,
+        concurrent_requests=1,
+        retries=0,
+    )
+    [s] = result.stores
+    assert len(items) == 2
+    assert pages_requested(fetcher) == [url(0), url(1), url(2)]
+    assert (s.status, s.challenge) == ("partial", "perimeterx")
+    assert s.stop_note == (
+        f"stopped at a PerimeterX bot-check page on {url(2)}; 37 listed pages unread"
+    )
+
+
 def test_a_bot_check_page_before_any_item_fails_with_the_challenge_hint():
     routes = store(40, page=lambda i: BOT_CHECK)
     _, result, fetcher = scrape_ld(routes)

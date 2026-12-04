@@ -530,6 +530,9 @@ class _Pages:
         self.refusal: str | None = None
         self._last_answer: tuple[int, int] | None = None  # status and body hash
         self._same_answers = 0  # pages in a row that gave it
+        # Fetches still waiting for their page, which a refusal cancels
+        self._unanswered: set[asyncio.Task[None]] = set()
+        self._cancelled: list[Entry] = []  # pages whose fetch a refusal cancelled
         self.frontier = Frontier(ranked=not products_only)
         self.following = not products_only  # links are still queued
         self.links_dry = False  # link following ended by a drought among found pages
@@ -733,9 +736,10 @@ class _Pages:
 
     def _unread(self) -> str:
         """The listed pages (and found links) left unread, for a stop's note."""
-        unread = self.frontier.queued_listed + self.frontier.dropped_listed
+        cancelled = sum(entry.listed for entry in self._cancelled)
+        unread = self.frontier.queued_listed + self.frontier.dropped_listed + cancelled
         at_least = "" if self.listing_done else "at least "
-        found = self.frontier.queued_found
+        found = self.frontier.queued_found + len(self._cancelled) - cancelled
         return f"{at_least}{unread} listed pages unread" + (
             f" and {found} found links" if found else ""
         )
@@ -748,13 +752,23 @@ class _Pages:
     async def _fetch(self, entry: Entry) -> None:
         # The slot is held until the item is handed off, which bounds the pages
         # held in memory while the consumer is slow
+        task = asyncio.current_task()
+        assert task is not None
         try:
-            if entry is self._home:
-                response = await self._home_response(entry)
-            else:
-                response = await self._get(entry)
+            self._unanswered.add(task)
+            try:
+                if entry is self._home:
+                    response = await self._home_response(entry)
+                else:
+                    response = await self._get(entry)
+            finally:
+                self._unanswered.discard(task)
             if response is not None and (node := self._node(entry, response)) is not None:
                 await self._emit_page(entry, node, response)
+        except asyncio.CancelledError:
+            if self.refusal is not None:
+                self._cancelled.append(entry)
+            raise
         finally:
             self._limiter.release()
 
@@ -846,18 +860,26 @@ class _Pages:
         if challenge:
             name = challenge_name(challenge_kind(response))
             self.refusal = f"stopped at {name} on {response.url}"
-            return
-        if response.ok or response.status in GONE:
+        elif response.ok or response.status in GONE:
             self._last_answer, self._same_answers = None, 0
-            return
-        answer = (response.status, hash(response.body))
-        self._same_answers = self._same_answers + 1 if answer == self._last_answer else 1
-        self._last_answer = answer
-        if self._same_answers >= SAME_ANSWER_PAGES:
-            self.refusal = (
-                f"stopped after {SAME_ANSWER_PAGES} pages in a row answered "
-                f"{response.status} with the same {len(response.body)}-byte page"
-            )
+        else:
+            answer = (response.status, hash(response.body))
+            self._same_answers = self._same_answers + 1 if answer == self._last_answer else 1
+            self._last_answer = answer
+            if self._same_answers >= SAME_ANSWER_PAGES:
+                self.refusal = (
+                    f"stopped after {SAME_ANSWER_PAGES} pages in a row answered "
+                    f"{response.status} with the same {len(response.body)}-byte page"
+                )
+        if self.refusal is not None:
+            self._cancel_others()
+
+    def _cancel_others(self) -> None:
+        """Cancel the fetches still waiting for their page: most are waiting for their
+        turn at the host, and would get the same answer. A page already back is
+        still read."""
+        for task in self._unanswered:
+            task.cancel()
 
     def _no_item(self, entry: Entry, outcome: str | int, *, counted: bool) -> None:
         """Count a page that gave no item: in ``counts`` if it's listed, else in
