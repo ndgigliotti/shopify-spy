@@ -11,6 +11,7 @@ import dataclasses
 import io
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -200,6 +201,17 @@ def cli(tmp_path, monkeypatch):
         return Run(result, out, log_dir, fetchers)
 
     return invoke
+
+
+TIMESTAMP = r"\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\+00-00"
+RUN_FILE = re.compile(rf"(?P<name>.+)_(?P<ts>{TIMESTAMP})(?:-\d+)?(?:\.\w+|_status\.json)")
+
+
+def stem(path: Path) -> str:
+    """A run file's name before the timestamp, checking the rest of the file name."""
+    match = RUN_FILE.fullmatch(path.name)
+    assert match, path.name
+    return match["name"]
 
 
 def merge(*route_maps: dict) -> dict:
@@ -1047,7 +1059,7 @@ def test_limit_passed_to_woocommerce(cli):
     assert run.exit_code == 0
     assert len(run.items()) == 3
     assert run.status()["urls"][0]["items"] == 3
-    assert run.data_files()[0].name.startswith("woocommerce_spider_")
+    assert stem(run.data_files()[0]) == "store-com"
 
 
 def test_limit_passed_to_magento(cli):
@@ -1064,7 +1076,7 @@ def test_limit_passed_to_magento(cli):
 
     assert run.exit_code == 0
     assert len(run.items()) == 3
-    assert run.data_files()[0].name.startswith("magento_spider_")
+    assert stem(run.data_files()[0]) == "store-com"
 
 
 def test_limit_passed_to_bigcommerce(cli):
@@ -1087,9 +1099,9 @@ def test_limit_passed_to_bigcommerce(cli):
 
     assert run.exit_code == 0
     assert len(run.items()) == 3
-    assert run.data_files()[0].name.startswith("bigcommerce_spider_")
+    assert stem(run.data_files()[0]) == "store-com"
     (log_file,) = run.log_dir.iterdir()
-    assert log_file.name.startswith("bigcommerce_spider_")
+    assert stem(log_file) == "store-com"
 
 
 def test_limit_passed_to_generic(cli):
@@ -1101,7 +1113,7 @@ def test_limit_passed_to_generic(cli):
 
     assert run.exit_code == 0
     assert len(run.items()) == 3
-    assert run.data_files()[0].name.startswith("generic_spider_")
+    assert stem(run.data_files()[0]) == "store-com"
 
 
 def test_platform_prestashop_pages_category_listings(cli):
@@ -1110,7 +1122,7 @@ def test_platform_prestashop_pages_category_listings(cli):
     assert run.exit_code == 0
     assert [item["id_product"] for item in run.items()] == [1, 2, 3, 4, 5]
     assert {item["source"] for item in run.items()} == {"category_listing"}
-    assert run.data_files()[0].name.startswith("prestashop_spider_")
+    assert stem(run.data_files()[0]) == "shop-test"
     assert run.status()["urls"][0]["platform"] == "prestashop"
 
 
@@ -2185,7 +2197,7 @@ def test_log_file_created(cli):
 
     (log_file,) = run.log_dir.iterdir()
     assert log_file.suffix == ".log"
-    assert "shopify_spider" in log_file.name
+    assert stem(log_file) == "store-com"
     assert "finished" in log_file.read_text()
     assert f"Log: {log_file}" in run.stdout
 
@@ -2732,10 +2744,180 @@ def test_images_with_a_file_in_the_way_is_an_error(cli, tmp_path):
     assert run.fetchers == []
 
 
+# --- Run file names ---
+
+WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {
+    f"{dev}{n}" for dev in ("COM", "LPT") for n in range(10)
+}
+
+
+def assert_portable_file_name(file_name: str) -> None:
+    assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", file_name), file_name
+    assert not set('<>:"/\\|?*') & set(file_name)
+    assert file_name.split(".", 1)[0].upper() not in WINDOWS_RESERVED
+
+
+@pytest.mark.parametrize(
+    ("urls", "expected"),
+    [
+        (["https://store.com"], "store-com"),
+        (["store.com/collections/all"], "store-com"),
+        (["https://allbirds.co.uk"], "allbirds-co-uk"),
+        (["https://www.Store.com"], "store-com"),
+        (["https://bücher.de"], "xn--bcher-kva-de"),
+        (["http://127.0.0.1:8080"], "127-0-0-1-8080"),
+        (["http://[::1]:8080"], "1-8080"),
+        (["https://a-b.com"], "a-b-com"),
+        (["a.com", "b.com", "c.com"], "a-com+2"),
+        (
+            [f"https://allbirds.{tld}" for tld in ("com", "co.uk", "ca", "de", "com.au")],
+            "allbirds-com+4",
+        ),
+        (["a.com", "a.com/shop"], "a-com"),
+        (["a.com", "www.a.com", "b.com"], "a-com+1"),
+        (["a.b.com", "a-b.com"], "a-b-com+1"),
+        (["https://" + "a" * 250 + ".com"], "a" * 100),
+        (["https://" + "a" * 250 + ".com", "b.com"], "a" * 98 + "+1"),
+        (["https://" + "a" * 98 + ".com", "b.com"], "a" * 98 + "+1"),
+        # Labels too long for the idna codec fall back to the raw host
+        (["https://" + "ü" * 70], "store"),
+        (["https://" + "ü" * 70 + ".de"], "de"),
+    ],
+)
+def test_run_name_is_the_normalized_host(urls, expected):
+    name = cli_module._run_name(urls, None)
+    assert name == expected
+    assert len(name) <= 100
+    assert re.fullmatch(r"[a-z0-9][a-z0-9+-]*", name)
+    for suffix in (".jsonl", "_status.json", ".log"):
+        assert_portable_file_name(f"{name}_2024-01-15T10-30-00+00-00-2{suffix}")
+
+
+@pytest.mark.parametrize("name", ["weekly", "weekly.v2", "a" * 100, "Shop_1+2"])
+def test_run_name_keeps_a_chosen_name(name):
+    assert cli_module._run_name(["https://store.com", "b.com"], name) == name
+    assert_portable_file_name(f"{name}_2024-01-15T10-30-00+00-00.jsonl")
+
+
+def run_files(run: Run) -> list[Path]:
+    return [*run.data_files(), *run.out.glob("status/*"), *run.log_dir.iterdir()]
+
+
+def test_run_files_share_the_store_host_stem(cli):
+    run = cli(shop("store.com", 1), "https://store.com")
+    assert run.exit_code == 0
+    [data] = run.data_files()
+    [status] = run.out.glob("status/*_status.json")
+    [log] = run.log_dir.iterdir()
+    assert {stem(p) for p in (data, status, log)} == {"store-com"}
+    assert data.name.removesuffix(".jsonl") == status.name.removesuffix("_status.json")
+    assert data.name.removesuffix(".jsonl") == log.name.removesuffix(".log")
+    assert run.status()["data_file"] == str(data)
+    assert run.status()["log_file"] == str(log)
+
+
+def test_run_files_name_the_first_host_and_a_count(cli):
+    run = cli(merge(shop("a.com", 1), shop("b.com", 1)), "https://a.com", "https://b.com")
+    assert run.exit_code == 0
+    assert {stem(p) for p in run_files(run)} == {"a-com+1"}
+
+
+def test_name_option_names_the_run_files(cli):
+    run = cli(shop("store.com", 1), "--name", "weekly", "https://store.com")
+    assert run.exit_code == 0
+    files = run_files(run)
+    assert len(files) == 3
+    assert {stem(p) for p in files} == {"weekly"}
+
+
+def test_config_file_names_the_run_files(cli, tmp_path):
+    config_file = tmp_path / "spy.yaml"
+    config_file.write_text("output:\n  name: weekly\n")
+    run = cli(shop("store.com", 1), "-c", str(config_file), "-p", "shopify", "store.com")
+    assert run.exit_code == 0
+    assert {stem(p) for p in run_files(run)} == {"weekly"}
+
+
+@pytest.mark.parametrize(
+    ("option", "expected"), [(["--name", "daily"], "daily"), (["--name", ""], "weekly")]
+)
+def test_name_option_beats_the_config_file_unless_blank(cli, tmp_path, option, expected):
+    config_file = tmp_path / "spy.yaml"
+    config_file.write_text("output:\n  name: weekly\n")
+    run = cli(shop("store.com", 1), "-c", str(config_file), "-p", "shopify", *option, "store.com")
+    assert run.exit_code == 0
+    assert {stem(p) for p in run_files(run)} == {expected}
+
+
+@pytest.mark.parametrize("config", [None, "output:\n  name: ''\n"])
+def test_blank_name_gives_the_host(cli, tmp_path, config):
+    args = ["--name", ""]
+    if config is not None:
+        config_file = tmp_path / "spy.yaml"
+        config_file.write_text(config)
+        args = ["-c", str(config_file), "-p", "shopify"]
+    run = cli(shop("store.com", 1), *args, "store.com")
+    assert run.exit_code == 0
+    assert {stem(p) for p in run_files(run)} == {"store-com"}
+
+
+def test_platform_is_not_in_the_run_file_names(cli):
+    run = cli(shop("store.com", 1), "--platform", "shopify", "https://store.com")
+    assert run.exit_code == 0
+    assert {stem(p) for p in run_files(run)} == {"store-com"}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "a/b",
+        "a\\b",
+        "a:b",
+        "a b",
+        "-x",
+        ".hidden",
+        "..",
+        "weekly\n",
+        "nul.x",
+        "CON.weekly",
+        "com1",
+        "a" * 101,
+        "wöchentlich",
+    ],
+)
+def test_invalid_name_option_is_a_usage_error(cli, value):
+    run = cli(shop("store.com", 1), "--name", value, "https://store.com")
+    assert run.exit_code == 2
+    [line] = error_lines(run)
+    assert line.startswith("Error: Invalid value for --name: ")
+    assert not run.out.exists()
+    assert list(run.log_dir.iterdir()) == []
+    assert run.fetchers == []
+
+
+def test_invalid_name_in_the_config_file_is_an_error(cli, tmp_path):
+    config_file = tmp_path / "spy.yaml"
+    config_file.write_text('output:\n  name: "a b"\n')
+    run = cli(shop("store.com", 1), "-c", str(config_file), "-p", "shopify", "store.com")
+    assert run.exit_code == 1
+    assert run.stderr.startswith("Error: Invalid config file")
+    assert "output.name" in run.stderr
+    assert run.stderr.count("Error") == 1
+    assert not run.out.exists()
+    assert run.fetchers == []
+
+
+def test_peek_with_a_name_writes_nothing(cli):
+    run = cli(shop("store.com", 1), "--peek", "--name", "x", "https://store.com")
+    assert run.exit_code == 0
+    assert not run.out.exists()
+    assert list(run.log_dir.iterdir()) == []
+
+
 def test_reserve_stem_gives_a_second_run_in_the_same_second_its_own_name(tmp_path):
     log_dir = tmp_path / "logs"
     log_dir.mkdir()
-    base = "shopify_spider_2026-01-01T00-00-00+00-00"
+    base = "store-com_2026-01-01T00-00-00+00-00"
     first = cli_module._reserve_stem(base, tmp_path, ".jsonl", log_dir)
     second = cli_module._reserve_stem(base, tmp_path, ".jsonl", log_dir)
     assert (first, second) == (base, f"{base}-2")

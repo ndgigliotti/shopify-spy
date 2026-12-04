@@ -39,7 +39,7 @@ Each run except `--peek` writes a status file to `<output>/status/`, with each U
 {
   "items_scraped": 47,
   "items_written": 47,
-  "data_file": "/home/user/output/data/auto_spider_2024-01-15T10-30-00+00-00.jsonl",
+  "data_file": "/home/user/output/data/store-com_2024-01-15T10-30-00+00-00.jsonl",
   "urls": [
     {"url": "https://store.com", "items": 47, "status": "ok", "code": "ok", "platform": "shopify",
      "detection": null, "detection_seconds": null, "products_from": null,
@@ -50,7 +50,7 @@ Each run except `--peek` writes a status file to `<output>/status/`, with each U
   ],
   "finish_reason": "finished",
   "duration_seconds": 12.3,
-  "log_file": "/home/user/.local/state/shopify-spy/logs/auto_spider_2024-01-15T10-30-00+00-00.log",
+  "log_file": "/home/user/.local/state/shopify-spy/logs/store-com_2024-01-15T10-30-00+00-00.log",
   "output_error": null
 }
 ```

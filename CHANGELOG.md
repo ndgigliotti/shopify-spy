@@ -48,6 +48,35 @@
   ([PrestaShop](docs/platforms.md#prestashop),
   [#146](https://github.com/ndgigliotti/shopify-spy/issues/146)).
 
+### Changed
+
+- A run's data, status and log files are named after what was scraped rather
+  than the platform option: the store's host, with its dots turned into hyphens so
+  the extension holds the only dot, then the UTC timestamp as before. A run over
+  several stores is named after the first host and a count of the other hosts,
+  and the new `--name` option (`output.name` in the config file) sets a name of
+  your own, which may keep its dots
+  ([Files](docs/output.md#files), [#171](https://github.com/ndgigliotti/shopify-spy/issues/171)):
+
+  | Run | Before | After |
+  | --- | --- | --- |
+  | `spy scrape https://allbirds.com` | `auto_spider_2024-01-15T10-30-00+00-00.jsonl` | `allbirds-com_2024-01-15T10-30-00+00-00.jsonl` |
+  | `spy scrape https://allbirds.co.uk` | `auto_spider_…` | `allbirds-co-uk_…` |
+  | five stores, `https://allbirds.com` first | `auto_spider_…` | `allbirds-com+4_…` |
+  | `spy scrape --name weekly …` | (no option) | `weekly_…` |
+
+  Upgrading: scripts that glob `*_spider_*` must change; they can read the
+  summary's `Data:`, `Status:` and `Log:` lines or the status file's `data_file`
+  instead. Names no longer sort by time across stores: sort on the timestamp in
+  the name, or read the status files. Names no longer carry the platform, so a run
+  whose files must hold one platform or shape (DuckDB's native JSONL queries fail
+  on a glob that mixes platforms) should set `--name`, as in
+  `--platform shopify --name shopify-weekly`, then glob `shopify-weekly_*.jsonl`;
+  the items' `platform` field still tells items apart inside a file or in pandas
+  and Python. A multi-store run's default name changes when its URL list does, so
+  scheduled or multi-store runs should set `--name` or `output.name` for a stable
+  glob such as `weekly_*.jsonl`.
+
 ### Fixed
 
 - A bot-check page served under a status other than 403, 429 or 503 is now

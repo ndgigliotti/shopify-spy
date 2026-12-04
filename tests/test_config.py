@@ -441,3 +441,40 @@ def test_find_config_file_prefers_the_explicit_path(tmp_path, monkeypatch):
     (tmp_path / "shopify-spy.yaml").write_text("")
     assert find_config_file(explicit) == explicit.resolve()
     assert find_config_file() == (tmp_path / "shopify-spy.yaml").resolve()
+
+
+@pytest.mark.parametrize(
+    "name", ["weekly", "weekly.v2", "nullable.x", "console", "com10", "A+b_c-1", "a" * 100]
+)
+def test_output_name_accepts_portable_names(name):
+    assert OutputConfig(name=name).name == name
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "a/b",
+        "a\\b",
+        "a:b",
+        "a b",
+        "-x",
+        ".hidden",
+        "..",
+        "weekly\n",
+        "nul.x",
+        "CON.weekly",
+        "com1",
+        "Lpt9",
+        "aux",
+        "a" * 101,
+        "wöchentlich",
+    ],
+)
+def test_output_name_rejects_unsafe_names(name):
+    with pytest.raises(ValidationError):
+        OutputConfig(name=name)
+
+
+@pytest.mark.parametrize("name", ["", "  "])
+def test_blank_output_name_is_unset(name):
+    assert OutputConfig(name=name).name is None
