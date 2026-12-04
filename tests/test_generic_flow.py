@@ -1225,7 +1225,7 @@ def test_failed_pages_note_counts_pages_that_failed_to_respond():
     items, result, _ = scrape_ld(routes, retries=0)
     [s] = result.stores
     assert len(items) == 3
-    assert (s.status, s.stop_note) == ("partial", "1 listed pages failed: 1 failed to respond")
+    assert (s.status, s.stop_note) == ("partial", "1 listed page failed: 1 failed to respond")
 
 
 def test_gone_pages_alone_leave_a_generic_store_complete_without_a_note():

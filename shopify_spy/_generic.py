@@ -61,6 +61,7 @@ from shopify_spy._session import (
     RequestKind,
     StoreContext,
     StoreStats,
+    plural,
 )
 from shopify_spy._utils import canonicalize_url, hostname
 from shopify_spy._woocommerce import FETCH_CONCURRENCY, GONE, _site, moved_away
@@ -573,7 +574,7 @@ def failed_pages_note(counts: _Counts) -> str | None:
     if not failed:
         return None
     n = sum(n for status, n in counts.statuses.items() if status not in GONE)
-    note = f"{n + counts.failed} listed pages failed: {', '.join(failed)}"
+    note = f"{plural(n + counts.failed, 'listed page')} failed: {', '.join(failed)}"
     gone = [
         f"{n} answered {status}" for status, n in sorted(counts.statuses.items()) if status in GONE
     ]
