@@ -484,7 +484,7 @@ async def _past_bulk(
     return covered and not fetched.failed, collections
 
 
-def is_product_page(url: str) -> bool:
+def is_product_url(url: str) -> bool:
     """Whether a listed URL is a product's page: its path has /products/."""
     return "/products/" in urllib.parse.urlsplit(url).path
 
@@ -518,7 +518,7 @@ async def _product_pages(
 
     # read_pages reads the URLs given and never walks the listing, so the listing
     # carries what the Shopify walk found
-    listing = generic._Listing(ctx, keep=is_product_page)
+    listing = generic._Listing(ctx, keep=is_product_url)
     listing.roots = store_sitemap.roots
     listing.complete = store_sitemap.listed_ok and not store_sitemap.unread
     try:
@@ -528,7 +528,7 @@ async def _product_pages(
             emit_page,
             platform="shopify",
             source="product_page",
-            keep=is_product_page,
+            keep=is_product_url,
             product_shape="/products/<handle>",
             listing=listing,
             urls=list(pages.values()),
