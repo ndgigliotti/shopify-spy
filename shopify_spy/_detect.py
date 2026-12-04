@@ -335,9 +335,12 @@ class _Detection:
     async def homepage(self) -> str | None:
         """Step 2, then step 3 when the markers don't settle it."""
         url = f"{self.ctx.url}/"
-        platform, response, why, found = await self.read_homepage(url)
-        if platform is not None:
+        alongside = self.pending is not None
+        response, why, found = await self.fetch_marked(url)
+        if (platform := await self.products_verdict(found)) is not None:
             return platform
+        if alongside and self.retry_deferred(response):
+            response, why, found = await self.fetch_marked(url)
         if why is not None:
             return await self.no_homepage(why)
         if response is None:  # robots.txt disallows it
@@ -368,21 +371,10 @@ class _Detection:
             self.note("the homepage had no platform markers", inconclusive=False)
         return await self.read_markers(found)
 
-    async def read_homepage(
-        self, url: str
-    ) -> tuple[str | None, Response | None, str | None, list[str]]:
-        """The platform when a pending /products.json settles it first, else None, then
-        the homepage's response, why there is none (see ``fetch_homepage``) and the
-        platforms its markers name."""
-        alongside = self.pending is not None
+    async def fetch_marked(self, url: str) -> tuple[Response | None, str | None, list[str]]:
+        """``fetch_homepage`` and the platforms the response's markers name."""
         response, why = await self.fetch_homepage(url)
-        found = _page_markers(response) if why is None else []
-        if (platform := await self.products_verdict(found)) is not None:
-            return platform, response, why, found
-        if alongside and self.retry_deferred(response):
-            response, why = await self.fetch_homepage(url)
-            found = _page_markers(response) if why is None else []
-        return None, response, why, found
+        return response, why, _page_markers(response) if why is None else []
 
     def retry_deferred(self, response: Response | None) -> bool:
         """Whether a homepage requested alongside /products.json, which settled
