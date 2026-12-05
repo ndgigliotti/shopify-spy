@@ -1,6 +1,6 @@
 """Set the release version everywhere it is written by hand.
 
-Usage: uv run --no-config python scripts/set_version.py X.Y.Z
+Usage: uv run python scripts/set_version.py X.Y.Z
 
 Rewrites the project version in pyproject.toml and uv.lock, the docs links and
 install refs that name the release tag (README, docs/, the Agent Skill, the plugin

@@ -5,13 +5,13 @@ Shopify Spy is a Python library and CLI for extracting product and collection da
 ## Common Commands
 
 ```bash
-uv sync --no-config         # Install dependencies (dev group included)
-uv run --no-config pytest -n 8 # Run tests in parallel (integration and e2e deselected by default)
-uv run --no-config ruff check . && uv run --no-config ruff format .  # Lint and format
-uv run --no-config kingfisher scan . --no-validate --no-update-check --branch HEAD --baseline-file .kingfisher-baseline.yaml --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude build --exclude dist  # Secret scan as CI runs it; mark fake credentials `# kingfisher:ignore`
+uv sync                     # Install dependencies (dev group included)
+uv run pytest -n 8 # Run tests in parallel (integration and e2e deselected by default)
+uv run ruff check . && uv run ruff format .  # Lint and format
+uv run kingfisher scan . --no-validate --no-update-check --branch HEAD --baseline-file .kingfisher-baseline.yaml --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude build --exclude dist  # Secret scan as CI runs it; mark fake credentials `# kingfisher:ignore`
 ```
 
-Always pass `--no-config`: a user-level uv config can write an `exclude-newer` block into `uv.lock`, which must not be committed.
+`pyproject.toml` sets a 7-day uv cooldown (`[tool.uv] exclude-newer`), recorded in `uv.lock` as `exclude-newer-span`. Don't pass `--no-config`: it drops the cooldown along with user config.
 
 For one-off scrapes and live checks, write a script against the library (`import shopify_spy as spy`; `help(spy.scrape)`) rather than driving the CLI.
 
@@ -35,13 +35,13 @@ Design history and remaining roadmap: `.context/httpx-library-rewrite.md`.
 `pytest` by default deselects tests marked `integration` (see `pyproject.toml` `addopts`). Integration tests call real stores. Run them explicitly with:
 
 ```bash
-uv run --no-config pytest -m integration
+uv run pytest -m integration
 ```
 
 Tests marked `e2e` (`tests/test_e2e_*.py`) run the CLI against local HTTP servers that each play one store scenario (robots.txt blocks, redirects, retried 403s, hangs, a store past the 25,000-product bulk limit) and check the per-store status and output. They are also deselected by default. Servers bind port 0, ports meant to refuse connections stay bound for the whole test, and output goes under `tmp_path`, so tests stay safe under pytest-xdist. Run them after changing the diagnosis, the session layer or an adapter:
 
 ```bash
-uv run --no-config pytest -n 8 -m e2e
+uv run pytest -n 8 -m e2e
 ```
 
 Before a release, `scripts/contract_test.py` diffs the CLI against the previous release on local stores (usage in its docstring).
