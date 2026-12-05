@@ -19,7 +19,7 @@ be undone.
   every run from 2026-11-14), whatever the code does. A `rate_limited` failure
   here means wait a few minutes and retry, not a bad build.
 - The version is X.Y.Z everywhere it's written by hand. Set it with
-  `uv run --no-config python scripts/set_version.py X.Y.Z`, which rewrites
+  `uv run python scripts/set_version.py X.Y.Z`, which rewrites
   `pyproject.toml`, the project's line in `uv.lock`, the `blob/vX.Y.Z` docs links
   (README, `docs/`, the agent skill), the skill's `metadata.version`, the install
   refs (`npx skills add ...@vX.Y.Z`, `gh skill install ... --pin`), the plugin
@@ -44,10 +44,10 @@ Build once, from the release SHA, and publish exactly these files later; never
 rebuild after tagging.
 
 - On a clean checkout of master's head (`git status` empty, `git rev-parse HEAD` is
-  the SHA you'll tag): `rm -rf dist && uv build -q --no-config`. Without
-  `--no-config`, `uv build` (like `uv run`, `uv sync` and `uv lock`) can rewrite
-  `uv.lock`: check `git status` afterwards and `git checkout uv.lock` if it changed.
-  Record `sha256sum dist/*`.
+  the SHA you'll tag): `rm -rf dist && uv build -q`. Don't pass `--no-config`: the
+  project's 7-day cooldown (`[tool.uv] exclude-newer`) also limits the build
+  backend uv fetches for the build. Check `git status` afterwards; `uv.lock` must
+  not have changed. Record `sha256sum dist/*`.
 - Install the wheel into a fresh venv, **with the working directory outside the
   repo** (0.1.0–0.2.2 shipped broken because a file in the checkout hid a packaging
   bug), and install the previous release from PyPI into another. Then, still outside

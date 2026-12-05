@@ -79,7 +79,7 @@ shopify-spy = "shopify_spy.cli:app"
 spy = "shopify_spy.cli:app"
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling<2"]
 build-backend = "hatchling.build"
 
 # The skill lives at the repo's top-level skills/, where gh skill and skills.sh look for it;
@@ -126,3 +126,11 @@ dev = [
     "kingfisher-bin==2.20.0",  # keep in step with .pre-commit-config.yaml
     "pytest-xdist>=3.8.0",
 ]
+
+# Resolve only releases at least 7 days old, so a compromised upload has time to be
+# caught before it reaches uv.lock or a build. uv.lock records it as exclude-newer-span.
+[tool.uv]
+exclude-newer = "7 days"
+# Matches the maintainer's user config, which exempts this package, so uv.lock records
+# the same options with or without it
+exclude-newer-package = { shopify-spy = false }

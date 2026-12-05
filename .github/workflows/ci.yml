@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [master]
 
+env:
+  # Install exactly what uv.lock pins; fail rather than re-resolve when it's stale
+  UV_LOCKED: "1"
+
 jobs:
   lint:
     runs-on: ubuntu-latest
