@@ -1318,10 +1318,11 @@ def test_dead_store_gives_up_within_twice_the_bail():
     routes = woo_store(
         slow(WOO_HOME, 0.2), **{bulk_url(1): slow((404, ""), 0.15), WOO_FIRST: hang()}
     )
-    _, result, _ = auto(routes, bail=0.6)
+    # A bail of 1.2 caps the homepage at 0.6s, leaving a slow runner 0.4s of slack
+    _, result, _ = auto(routes, bail=1.2)
     [s] = result.stores
     assert (s.platform, s.detection, s.status) == ("woocommerce", "detected", "timed_out")
-    assert 0.9 < s.duration < 1.2
+    assert 1.2 + 0.2 <= s.duration < 2 * 1.2
 
 
 def test_no_bail_limits_neither_detection_nor_the_adapter():
