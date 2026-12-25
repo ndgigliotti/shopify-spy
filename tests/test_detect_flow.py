@@ -11,9 +11,16 @@ import pytest
 
 import shopify_spy as spy
 from shopify_spy import _detect, _runner
-from shopify_spy._fetch import DEFAULT_IMPERSONATE, FakeFetcher, FetchConnectionError, Seq
+from shopify_spy._fetch import (
+    DEFAULT_IMPERSONATE,
+    IMPERSONATE_PROFILES,
+    FakeFetcher,
+    FetchConnectionError,
+    Seq,
+)
 from shopify_spy._generic import SITEMAP_PATHS
 from shopify_spy._magento import STORE_CONFIG_PATH
+from shopify_spy._policy import RetryPolicy
 from shopify_spy._results import NOT_DETECTED_HINT
 from shopify_spy._session import StoreContext
 from shopify_spy._wix import API_PATH as WIX_API_PATH
@@ -43,7 +50,7 @@ from tests.test_magento_flow import page as mg_page
 from tests.test_prestashop_flow import CLOTHES, entry, listing
 from tests.test_prestashop_flow import homepage as ps_homepage
 from tests.test_prestashop_flow import store as ps_store
-from tests.test_session import P0, P1, by_line, line_of, make_session, proxy_pool
+from tests.test_session import P0, P1, P2, S0, by_line, line_of, make_session, proxy_pool
 from tests.test_squarespace_flow import store as sq_store
 from tests.test_wix_flow import Catalog as WixCatalog
 from tests.test_wix_flow import page as wix_catalog_page
@@ -1670,6 +1677,723 @@ async def test_homepage_refused_on_every_proxy_leaves_the_probes_the_first_route
     assert (await session.get(after)).status == 200
     assert [line_of(r) for r in fetcher.requests if r.url == after] == [0, 1]
     assert session.proxy.changes == 2
+
+
+def test_probe_profile_switch_while_homepage_in_flight_survives_failed_homepage():
+    # #196: /products.json switches profile on a 429 while the homepage is in flight,
+    # and the homepage then fails: restore_identity must not put back the refused profile.
+    p0, p1 = IMPERSONATE_PROFILES[0], IMPERSONATE_PROFILES[1]
+    events: dict[str, asyncio.Event] = {}
+
+    def event(name: str) -> asyncio.Event:
+        if name not in events:
+            events[name] = asyncio.Event()
+        return events[name]
+
+    async def probe(request):
+        if request.identity.impersonate == p0:
+            await event("home_started").wait()
+            return 429, "", {"Retry-After": "0"}
+        event("probe_switched").set()
+        return 404, ""
+
+    async def home(request):
+        event("home_started").set()
+        await event("probe_switched").wait()
+        raise FetchConnectionError("reset")
+
+    def switched_only(spec):
+        def route(request):
+            return spec if request.identity.impersonate == p1 else (429, "", {"Retry-After": "0"})
+
+        return route
+
+    routes = {
+        bulk_url(1): probe,
+        HOME: home,
+        STORE_API_PROBE: switched_only(woo_page(1)),
+        WOO_FIRST: switched_only(woo_page(2)),
+        WOO_SECOND: switched_only([]),
+    }
+    items, result, fetcher = auto(routes, bail=0.6)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status, len(items)) == ("woocommerce", "detected", "ok", 2)
+    assert [r.identity.impersonate for r in fetcher.requests if r.url == STORE_API_PROBE] == [p1]
+    assert [r.identity.impersonate for r in fetcher.requests if r.url == WOO_FIRST] == [p1]
+    assert s.identity_changes == 1
+
+
+@pytest.mark.parametrize("failure", ["refused_403", "robots", "cap_expired"])
+async def test_probe_profile_switch_survives_homepage_refusal_or_cap(failure):
+    # #196 across every restore_identity path (refused_homepage and no_homepage).
+    p0, p1 = IMPERSONATE_PROFILES[0], IMPERSONATE_PROFILES[1]
+    home_started = asyncio.Event()
+    probe_switched = asyncio.Event()
+
+    async def probe(request):
+        if request.identity.impersonate == p0:
+            await home_started.wait()
+            return 429, "", {"Retry-After": "0"}
+        probe_switched.set()
+        return 404, ""
+
+    async def home(request):
+        home_started.set()
+        await probe_switched.wait()
+        if failure == "cap_expired":
+            return await hang()(request)
+        return 403, "<title>Just a moment...</title>", {"cf-mitigated": "challenge"}
+
+    routes = {bulk_url(1): probe, STORE_API_PROBE: woo_page(1)}
+    if failure == "robots":
+        routes[ROBOTS] = (200, "User-agent: *\nDisallow: /$\n")
+    else:
+        routes[HOME] = home
+
+    session, fetcher = make_session(
+        routes,
+        store_url=STORE,
+        retry=RetryPolicy(retries=2, backoff=False),
+    )
+    if failure == "robots":
+        real_allowed = session._allowed
+
+        async def allowed(url, kind, stats, switches=None):
+            if url == HOME:
+                home_started.set()
+            return await real_allowed(url, kind, stats, switches)
+
+        session._allowed = allowed  # type: ignore[method-assign]
+
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert [r.identity.impersonate for r in fetcher.requests if r.url == STORE_API_PROBE] == [p1]
+    assert session.identity.current.impersonate == p1
+    assert not session.identity.stopped
+    assert session.stats.identity_changes == 1
+
+
+async def test_probe_proxy_switch_while_homepage_in_flight_survives_failed_homepage():
+    # #196 for proxies: a 429 on the slow probe switches proxy while the homepage is
+    # in flight; the failed homepage must not put the refused proxy back.
+    home_started = asyncio.Event()
+    probe_switched = asyncio.Event()
+
+    async def probe(request):
+        if line_of(request) == 0:
+            await home_started.wait()
+            return 429, "", {"Retry-After": "0"}
+        probe_switched.set()
+        return 404, ""
+
+    async def home(request):
+        home_started.set()
+        await probe_switched.wait()
+        raise FetchConnectionError("reset")
+
+    session, fetcher = make_session(
+        {bulk_url(1): probe, HOME: home, STORE_API_PROBE: woo_page(1)},
+        store_url=STORE,
+        proxy=proxy_pool(P0, P1).assign(0),
+    )
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert [line_of(r) for r in fetcher.requests if r.url == STORE_API_PROBE] == [1]
+    assert session.proxy.current.line.index == 1
+    assert not session.proxy.stopped
+    assert session.proxy.snapshot().on_trial is None
+    assert session.proxy.changes == 1
+
+
+async def test_probe_proxy_session_renewal_survives_failed_homepage():
+    # Gateway {session} renewal by the slow probe must survive a failed homepage.
+    home_started = asyncio.Event()
+    probe_switched = asyncio.Event()
+    first_proxy: str | None = None
+
+    async def probe(request):
+        nonlocal first_proxy
+        if first_proxy is None:
+            first_proxy = request.proxy
+            await home_started.wait()
+            return 429, "", {"Retry-After": "0"}
+        probe_switched.set()
+        return 404, ""
+
+    async def home(request):
+        home_started.set()
+        await probe_switched.wait()
+        raise FetchConnectionError("reset")
+
+    session, fetcher = make_session(
+        {bulk_url(1): probe, HOME: home, STORE_API_PROBE: woo_page(1)},
+        store_url=STORE,
+        proxy=proxy_pool(S0).assign(0),
+    )
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    probe_proxies = [r.proxy for r in fetcher.requests if r.url == STORE_API_PROBE]
+    assert len(probe_proxies) == 1
+    assert probe_proxies[0] != first_proxy
+    assert session.proxy.current.url == probe_proxies[0]
+    assert session.proxy.changes == 1
+
+
+async def test_probe_proxy_switch_preserved_while_homepage_switches_are_undone():
+    # Probe switches proxy 0 -> 1 on 429 (leaving profile at p0) and confirms line 1;
+    # homepage then gets 403 on (line 1, p0) and switches proxy 1 -> 2 and profile p0 -> p1.
+    # restore_identity must keep line 1 (probe's) and undo line 2 and p1 (homepage's).
+    p0 = IMPERSONATE_PROFILES[0]
+    home_started = asyncio.Event()
+    probe_confirmed = asyncio.Event()
+
+    async def probe(request):
+        if line_of(request) == 0:
+            await home_started.wait()
+            return 429, "", {"Retry-After": "0"}
+        return 404, ""
+
+    async def home(request):
+        if not home_started.is_set():
+            home_started.set()
+            await probe_confirmed.wait()
+        return 403, ""
+
+    proxy = proxy_pool(P0, P1, P2).assign(0)
+    real_answered = proxy.answered
+
+    def answered(route):
+        real_answered(route)
+        if route.line.index == 1:
+            probe_confirmed.set()
+
+    proxy.answered = answered  # type: ignore[method-assign]
+    session, fetcher = make_session(
+        {bulk_url(1): probe, HOME: home, STORE_API_PROBE: woo_page(1)},
+        store_url=STORE,
+        proxy=proxy,
+    )
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert [line_of(r) for r in fetcher.requests if r.url == STORE_API_PROBE] == [1]
+    assert [r.identity.impersonate for r in fetcher.requests if r.url == STORE_API_PROBE] == [p0]
+    assert session.proxy.current.line.index == 1
+    assert not session.proxy.stopped
+    assert session.proxy.changes >= 2
+    assert session.identity.current.impersonate == p0
+    assert not session.identity.stopped
+    assert session.stats.identity_changes >= 1
+
+
+async def test_probe_profile_switch_preserved_and_later_homepage_switch_undone():
+    # Probe switches p0 -> p1 on 429 and confirms p1 with 404; homepage then gets 403
+    # on p1, switches p1 -> p2, and stops rotation on p2. restore_identity must roll
+    # back to p1 (with rotation still enabled), not p0 and not stopped p2.
+    p0, p1 = IMPERSONATE_PROFILES[0], IMPERSONATE_PROFILES[1]
+    home_started = asyncio.Event()
+    probe_confirmed = asyncio.Event()
+
+    async def probe(request):
+        if request.identity.impersonate == p0:
+            await home_started.wait()
+            return 429, "", {"Retry-After": "0"}
+        return 404, ""
+
+    async def home(request):
+        if not home_started.is_set():
+            home_started.set()
+            await probe_confirmed.wait()
+        return 403, ""
+
+    session, fetcher = make_session(
+        {bulk_url(1): probe, HOME: home, STORE_API_PROBE: woo_page(1)},
+        store_url=STORE,
+        retry=RetryPolicy(retries=3, backoff=False),
+    )
+    real_answered = session.identity.answered
+
+    def answered(sent):
+        real_answered(sent)
+        if sent.impersonate == p1:
+            probe_confirmed.set()
+
+    session.identity.answered = answered  # type: ignore[method-assign]
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert [r.identity.impersonate for r in fetcher.requests if r.url == STORE_API_PROBE] == [p1]
+    assert session.identity.current.impersonate == p1
+    assert not session.identity.stopped
+    assert session.stats.identity_changes == 2
+
+
+async def test_homepage_stops_probe_trial_profile_before_probe_confirms_it():
+    # Probe switches p0 -> p1 (p1 on trial); before probe's retry on p1 finishes,
+    # homepage gets 403 on p1 and stops rotation; probe then gets 404 on p1.
+    # restore_identity must restore p1 with rotation enabled and trial cleared.
+    p0, p1 = IMPERSONATE_PROFILES[0], IMPERSONATE_PROFILES[1]
+    home_started = asyncio.Event()
+    probe_switched = asyncio.Event()
+    home_stopped_p1 = asyncio.Event()
+
+    async def probe(request):
+        if request.identity.impersonate == p0:
+            await home_started.wait()
+            return 429, "", {"Retry-After": "0"}
+        probe_switched.set()
+        await home_stopped_p1.wait()
+        return 404, ""
+
+    async def home(request):
+        if request.identity.impersonate == p0:
+            home_started.set()
+            await probe_switched.wait()
+            return 403, ""
+        # Retry landed on p1 while p1 is still on trial from probe
+        home_stopped_p1.set()
+        return 403, ""
+
+    session, fetcher = make_session(
+        {bulk_url(1): probe, HOME: home, STORE_API_PROBE: woo_page(1)},
+        store_url=STORE,
+        retry=RetryPolicy(retries=1, backoff=False),
+    )
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert [r.identity.impersonate for r in fetcher.requests if r.url == STORE_API_PROBE] == [p1]
+    assert session.identity.current.impersonate == p1
+    assert not session.identity.stopped
+    assert session.identity.on_trial is None
+
+
+async def test_homepage_switches_first_then_probe_refuses_initial_and_confirms_new_profile():
+    # Homepage switches p0 -> p1 and stops on p1 (403 on both); then slow probe gets
+    # 429 on p0, retries on p1 and gets 404. restore_identity must not put refused p0
+    # back, and must clear the stop only homepage caused on p1.
+    p0, p1 = IMPERSONATE_PROFILES[0], IMPERSONATE_PROFILES[1]
+    home_done = asyncio.Event()
+    home_attempts = 0
+
+    async def probe(request):
+        if request.identity.impersonate == p0:
+            await home_done.wait()
+            return 429, "", {"Retry-After": "0"}
+        return 404, ""
+
+    async def home(request):
+        nonlocal home_attempts
+        home_attempts += 1
+        if home_attempts == 2:
+            home_done.set()
+        return 403, ""
+
+    session, fetcher = make_session(
+        {bulk_url(1): probe, HOME: home, STORE_API_PROBE: woo_page(1)},
+        store_url=STORE,
+        retry=RetryPolicy(retries=1, backoff=False),
+    )
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert [r.identity.impersonate for r in fetcher.requests if r.url == STORE_API_PROBE] == [p1]
+    assert session.identity.current.impersonate == p1
+    assert not session.identity.stopped
+    assert session.identity.on_trial is None
+
+
+async def test_homepage_switches_proxy_first_then_probe_refuses_initial_and_confirms_new_proxy():
+    # Proxy mirror: homepage switches line 0 -> 1 and stops on line 1 (403); slow probe
+    # then gets 429 on line 0, retries on line 1 and gets 404. restore_identity must
+    # keep line 1 with proxy rotation enabled and trial cleared.
+    home_done = asyncio.Event()
+    home_attempts = 0
+
+    async def probe(request):
+        if line_of(request) == 0:
+            await home_done.wait()
+            return 429, "", {"Retry-After": "0"}
+        return 404, ""
+
+    async def home(request):
+        nonlocal home_attempts
+        home_attempts += 1
+        if home_attempts == 2:
+            home_done.set()
+        return 403, ""
+
+    session, fetcher = make_session(
+        {bulk_url(1): probe, HOME: home, STORE_API_PROBE: woo_page(1)},
+        store_url=STORE,
+        retry=RetryPolicy(retries=1, backoff=False),
+        proxy=proxy_pool(P0, P1).assign(0),
+    )
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert [line_of(r) for r in fetcher.requests if r.url == STORE_API_PROBE] == [1]
+    assert session.proxy.current.line.index == 1
+    assert not session.proxy.stopped
+    assert session.proxy.snapshot().on_trial is None
+
+
+async def test_deferred_homepage_retry_switch_undone_while_probe_adopted_profile_kept():
+    # Homepage alongside gets 429 on p0 -> switches p0 -> p1 (deferred); probe gets
+    # 429 on p0 and confirms p1 with 404; deferred homepage retry gets 403 on p1 and
+    # switches p1 -> p2, then stops on p2. restore_identity must keep p1 (not p0 or p2).
+    p0, p1 = IMPERSONATE_PROFILES[0], IMPERSONATE_PROFILES[1]
+    home_rate_limited = asyncio.Event()
+
+    async def probe(request):
+        if request.identity.impersonate == p0:
+            await home_rate_limited.wait()
+            return 429, "", {"Retry-After": "0"}
+        return 404, ""
+
+    async def home(request):
+        if request.identity.impersonate == p0:
+            home_rate_limited.set()
+            return 429, "", {"Retry-After": "0"}
+        return 403, ""
+
+    session, fetcher = make_session(
+        {bulk_url(1): probe, HOME: home, STORE_API_PROBE: woo_page(1)},
+        store_url=STORE,
+        retry=RetryPolicy(retries=3, backoff=False),
+    )
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert [r.identity.impersonate for r in fetcher.requests if r.url == STORE_API_PROBE] == [p1]
+    assert session.identity.current.impersonate == p1
+    assert not session.identity.stopped
+
+
+async def test_probe_trial_stop_kept_when_probe_also_refuses_switched_profile():
+    # Homepage switches p0 -> p1 and stops on p1; probe gets 429 on p0 AND 429 on p1
+    # before getting 404 on p1. Both profiles were refused by probe, so p1 stays stopped.
+    p0, p1 = IMPERSONATE_PROFILES[0], IMPERSONATE_PROFILES[1]
+    home_done = asyncio.Event()
+    home_attempts = 0
+    probe_p1_attempts = 0
+
+    async def probe(request):
+        nonlocal probe_p1_attempts
+        if request.identity.impersonate == p0:
+            await home_done.wait()
+            return 429, "", {"Retry-After": "0"}
+        probe_p1_attempts += 1
+        if probe_p1_attempts == 1:
+            return 429, "", {"Retry-After": "0"}
+        return 404, ""
+
+    async def home(request):
+        nonlocal home_attempts
+        home_attempts += 1
+        if home_attempts == 2:
+            home_done.set()
+        return 403, ""
+
+    session, fetcher = make_session(
+        {bulk_url(1): probe, HOME: home, STORE_API_PROBE: woo_page(1)},
+        store_url=STORE,
+        retry=RetryPolicy(retries=2, backoff=False),
+    )
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert [r.identity.impersonate for r in fetcher.requests if r.url == STORE_API_PROBE] == [p1]
+    assert session.identity.current.impersonate == p1
+    assert session.identity.stopped
+
+
+async def test_slow_probe_without_refusal_still_undoes_homepage_profile_switch():
+    # Regression guard: when the slow probe gets 404 on p0 without switching, a refused
+    # homepage's own switch is still undone back to p0.
+    p0 = IMPERSONATE_PROFILES[0]
+    home_done = asyncio.Event()
+    home_attempts = 0
+
+    async def probe(request):
+        await home_done.wait()
+        return 404, ""
+
+    async def home(request):
+        nonlocal home_attempts
+        home_attempts += 1
+        if home_attempts == 2:
+            home_done.set()
+        return 403, ""
+
+    session, fetcher = make_session(
+        {bulk_url(1): probe, HOME: home, STORE_API_PROBE: woo_page(1)},
+        store_url=STORE,
+        retry=RetryPolicy(retries=1, backoff=False),
+    )
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert [r.identity.impersonate for r in fetcher.requests if r.url == STORE_API_PROBE] == [p0]
+    assert session.identity.current.impersonate == p0
+    assert not session.identity.stopped
+
+
+async def test_slow_robots_profile_switch_under_probe_survives_failed_homepage():
+    # A slow /robots.txt fetched by the probe that switches profile on 429 must not be
+    # undone when the homepage requested alongside it fails.
+    p0, p1 = IMPERSONATE_PROFILES[0], IMPERSONATE_PROFILES[1]
+    home_started = asyncio.Event()
+
+    async def robots(request):
+        if request.identity.impersonate == p0:
+            await home_started.wait()
+            return 429, "", {"Retry-After": "0"}
+        return 200, "User-agent: *\nAllow: /\n"
+
+    session, fetcher = make_session(
+        {
+            ROBOTS: robots,
+            bulk_url(1): (404, ""),
+            HOME: FetchConnectionError("reset"),
+            STORE_API_PROBE: woo_page(1),
+        },
+        store_url=STORE,
+    )
+    real_allowed = session._allowed
+
+    async def allowed(url, kind, stats, switches=None):
+        if url == HOME:
+            home_started.set()
+        return await real_allowed(url, kind, stats, switches)
+
+    session._allowed = allowed  # type: ignore[method-assign]
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert [r.identity.impersonate for r in fetcher.requests if r.url == STORE_API_PROBE] == [p1]
+    assert session.identity.current.impersonate == p1
+    assert not session.identity.stopped
+    assert session.stats.identity_changes == 1
+
+
+async def test_probe_proxy_only_switch_with_homepage_profile_only_switch():
+    # Cross-dimension isolation: probe switches proxy 0 -> 1 on 429 and confirms line 1
+    # (leaving profile at p0); line 0 is benched so proxy can no longer rotate; homepage
+    # then gets 403 on (line 1, p0) and switches only profile p0 -> p1 and stops.
+    # restore_identity must keep proxy line 1 while restoring profile p0 (not stopped).
+    p0 = IMPERSONATE_PROFILES[0]
+    home_started = asyncio.Event()
+    probe_confirmed = asyncio.Event()
+
+    async def probe(request):
+        if line_of(request) == 0:
+            await home_started.wait()
+            return 429, "", {"Retry-After": "0"}
+        return 404, ""
+
+    async def home(request):
+        if not home_started.is_set():
+            home_started.set()
+            await probe_confirmed.wait()
+        return 403, ""
+
+    proxy = proxy_pool(P0, P1).assign(0)
+    real_answered = proxy.answered
+
+    def answered(route):
+        real_answered(route)
+        if route.line.index == 1:
+            proxy.pool.bench(proxy.pool.lines[0], "unreachable")
+            probe_confirmed.set()
+
+    proxy.answered = answered  # type: ignore[method-assign]
+    session, fetcher = make_session(
+        {bulk_url(1): probe, HOME: home, STORE_API_PROBE: woo_page(1)},
+        store_url=STORE,
+        retry=RetryPolicy(retries=3, backoff=False),
+        proxy=proxy,
+    )
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert [line_of(r) for r in fetcher.requests if r.url == STORE_API_PROBE] == [1]
+    assert [r.identity.impersonate for r in fetcher.requests if r.url == STORE_API_PROBE] == [p0]
+    assert session.proxy.current.line.index == 1
+    assert not session.proxy.stopped
+    assert session.proxy.changes == 1
+    assert session.identity.current.impersonate == p0
+    assert not session.identity.stopped
+    assert session.stats.identity_changes == 1
+
+
+async def test_probe_proxy_stop_falls_back_to_profile_switch_and_undoes_later_home_switch():
+    # Probe switches proxy 0 -> 1 on 429, gets 429 on 1 (stopping proxy rotation and
+    # switching profile p0 -> p1), then gets 404 on (line 1, p1). Homepage then gets 403
+    # on (line 1, p1) and switches profile p1 -> p2 and stops. restore_identity must keep
+    # proxy line 1 (stopped) and roll profile back to p1 (not stopped, not p0).
+    p1 = IMPERSONATE_PROFILES[1]
+    home_started = asyncio.Event()
+    probe_confirmed = asyncio.Event()
+    line1_probes = 0
+
+    async def probe(request):
+        nonlocal line1_probes
+        if line_of(request) == 0:
+            await home_started.wait()
+            return 429, "", {"Retry-After": "0"}
+        line1_probes += 1
+        if line1_probes == 1:
+            return 429, "", {"Retry-After": "0"}
+        return 404, ""
+
+    async def home(request):
+        if not home_started.is_set():
+            home_started.set()
+            await probe_confirmed.wait()
+        return 403, ""
+
+    proxy = proxy_pool(P0, P1).assign(0)
+    real_answered = proxy.answered
+
+    def answered(route):
+        real_answered(route)
+        if route.line.index == 1:
+            probe_confirmed.set()
+
+    proxy.answered = answered  # type: ignore[method-assign]
+    session, fetcher = make_session(
+        {bulk_url(1): probe, HOME: home, STORE_API_PROBE: woo_page(1)},
+        store_url=STORE,
+        retry=RetryPolicy(retries=3, backoff=False),
+        proxy=proxy,
+    )
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert [line_of(r) for r in fetcher.requests if r.url == STORE_API_PROBE] == [1]
+    assert [r.identity.impersonate for r in fetcher.requests if r.url == STORE_API_PROBE] == [p1]
+    assert session.proxy.current.line.index == 1
+    assert session.proxy.stopped
+    assert session.proxy.changes == 1
+    assert session.identity.current.impersonate == p1
+    assert not session.identity.stopped
+    assert session.stats.identity_changes == 2
+
+
+async def test_homepage_407_benches_proxy_then_403_restores_live_line():
+    # Homepage gets 407 on line 0 (benched -> moves to line 1), then 403 on line 1
+    # (switches to line 2). restore_identity must keep line 0 benched and restore line 1.
+    session, fetcher = make_session(
+        {
+            bulk_url(1): (404, ""),
+            HOME: by_line((407, ""), (403, ""), (403, "")),
+            STORE_API_PROBE: woo_page(1),
+        },
+        store_url=STORE,
+        proxy=proxy_pool(P0, P1, P2).assign(0),
+    )
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert not session.proxy.pool.is_live(session.proxy.pool.lines[0])
+    assert [line_of(r) for r in fetcher.requests if r.url == STORE_API_PROBE] == [1]
+    assert session.proxy.current.line.index == 1
+    assert not session.proxy.stopped
+    assert session.proxy.changes == 2
+
+
+async def test_probe_profile_switch_survives_homepage_403_with_no_retries():
+    # Probe switches p0 -> p1 (p1 on trial); homepage with retries=0 lands on p1 and
+    # gets 403 (flipping stopped=True without swapping), then probe confirms p1 with 404.
+    # restore_identity must keep p1 with rotation enabled and trial cleared.
+    p0, p1 = IMPERSONATE_PROFILES[0], IMPERSONATE_PROFILES[1]
+    home_started = asyncio.Event()
+    probe_switched = asyncio.Event()
+    home_stopped_p1 = asyncio.Event()
+
+    async def probe(request):
+        if request.identity.impersonate == p0:
+            await home_started.wait()
+            return 429, "", {"Retry-After": "0"}
+        probe_switched.set()
+        await home_stopped_p1.wait()
+        return 404, ""
+
+    async def home(request):
+        home_stopped_p1.set()
+        return 403, ""
+
+    session, fetcher = make_session(
+        {bulk_url(1): probe, HOME: home, STORE_API_PROBE: woo_page(1)},
+        store_url=STORE,
+        retry=RetryPolicy(retries=1, backoff=False),
+    )
+    real_get = session.get
+
+    async def gated_get(url, **kwargs):
+        if url == HOME:
+            home_started.set()
+            await probe_switched.wait()
+            # Force retries=0 on this homepage request by exhausting attempt
+            kwargs["attempt"] = session.retry.retries
+        return await real_get(url, **kwargs)
+
+    session.get = gated_get  # type: ignore[method-assign]
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert [r.identity.impersonate for r in fetcher.requests if r.url == STORE_API_PROBE] == [p1]
+    assert session.identity.current.impersonate == p1
+    assert not session.identity.stopped
+    assert session.identity.on_trial is None
+
+
+async def test_probe_switch_preserved_when_homepage_403_has_long_retry_after():
+    # Probe switches p0 -> p1 (p1 on trial); homepage lands on p1 and gets 403 with a
+    # Retry-After longer than the retry limit, so _ends_request ends it without swapping
+    # after _note_identity stops rotation. Probe then confirms p1 with 404, and
+    # refused_homepage's restore_identity must keep p1 with rotation enabled.
+    p0, p1 = IMPERSONATE_PROFILES[0], IMPERSONATE_PROFILES[1]
+    home_started = asyncio.Event()
+    probe_switched = asyncio.Event()
+    home_stopped_p1 = asyncio.Event()
+
+    async def probe(request):
+        if request.identity.impersonate == p0:
+            await home_started.wait()
+            return 429, "", {"Retry-After": "0"}
+        probe_switched.set()
+        await home_stopped_p1.wait()
+        return 404, ""
+
+    async def home(request):
+        home_stopped_p1.set()
+        return 403, "", {"Retry-After": "120"}
+
+    session, fetcher = make_session(
+        {bulk_url(1): probe, HOME: home, STORE_API_PROBE: woo_page(1)},
+        store_url=STORE,
+    )
+    real_get = session.get
+
+    async def gated_get(url, **kwargs):
+        if url == HOME:
+            home_started.set()
+            await probe_switched.wait()
+        return await real_get(url, **kwargs)
+
+    session.get = gated_get  # type: ignore[method-assign]
+    session.start_bail_clock(0.6)
+    ctx = StoreContext(session=session, url=STORE)
+    assert await _detect.detect(ctx) == "woocommerce"
+    assert [r.identity.impersonate for r in fetcher.requests if r.url == STORE_API_PROBE] == [p1]
+    assert session.identity.current.impersonate == p1
+    assert not session.identity.stopped
+    assert session.identity.on_trial is None
+    assert session.stats.identity_changes == 1
 
 
 # --- Generic link following under auto ---
