@@ -519,6 +519,7 @@ class _Detection:
         pinned run sends. Changes the /products.json probe made or adopted in the
         meantime are kept (called only after ``products_verdict`` has awaited the probe).
         Benched proxies stay benched, and switches stay counted."""
+        assert self.pending is None or self.pending.done()
         self._restore_profile()
         self._restore_proxy()
 
@@ -532,8 +533,9 @@ class _Detection:
                 and snapshot.current.name not in probe.profile_refused
             ):
                 self.session.identity.restore(snapshot)
-                for identity in probe.profile_answered:
-                    self.session.identity.answered(identity)
+                for ans_step, identity in probe.profile_answered:
+                    if ans_step >= step:
+                        self.session.identity.answered(identity)
                 return
 
     def _restore_proxy(self) -> None:
@@ -544,8 +546,9 @@ class _Detection:
         for step, snapshot in home.proxy_snapshots:
             if step > probe.last_proxy_step and snapshot.current not in probe.proxy_refused:
                 proxy.restore(snapshot)
-                for route in probe.proxy_answered:
-                    proxy.answered(route)
+                for ans_step, route in probe.proxy_answered:
+                    if ans_step >= step:
+                        proxy.answered(route)
                 return
 
     async def probe(self, candidates: tuple[str, ...] | list[str]) -> str | None:

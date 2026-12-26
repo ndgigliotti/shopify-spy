@@ -463,12 +463,12 @@ class IdentitySwitches:
     # Pre-mutation snapshots, paired with the session's monotonic change counter
     profile_snapshots: list[tuple[int, IdentitySnapshot]] = field(default_factory=list)
     profile_refused: set[str] = field(default_factory=set)
-    profile_answered: list[Identity] = field(default_factory=list)
+    profile_answered: list[tuple[int, Identity]] = field(default_factory=list)
     last_profile_step: int = 0
 
     proxy_snapshots: list[tuple[int, ProxySnapshot]] = field(default_factory=list)
     proxy_refused: set[ProxyRoute] = field(default_factory=set)
-    proxy_answered: set[ProxyRoute] = field(default_factory=set)
+    proxy_answered: list[tuple[int, ProxyRoute]] = field(default_factory=list)
     last_proxy_step: int = 0
 
 
@@ -1036,8 +1036,8 @@ class StoreSession:
         # A bot-check page is never a normal answer, whatever its status
         if not challenge and (status < 400 or status == 404):
             self.identity.answered(sent)
-            if switches is not None and sent not in switches.profile_answered:
-                switches.profile_answered.append(sent)
+            if switches is not None:
+                switches.profile_answered.append((self._profile_step, sent))
             return False
         if proxy_took or challenge or not kind.may_rotate_on(status):
             return False
@@ -1109,7 +1109,7 @@ class StoreSession:
             if not challenge and (status < 400 or status == 404):
                 proxy.answered(route)
                 if switches is not None:
-                    switches.proxy_answered.add(route)
+                    switches.proxy_answered.append((self._proxy_step, route))
             return None
         if switches is not None:
             switches.proxy_refused.add(route)
