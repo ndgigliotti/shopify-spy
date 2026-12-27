@@ -14,7 +14,7 @@ import dataclasses
 import enum
 import logging
 import urllib.parse
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Generic, TypeVar
@@ -89,6 +89,73 @@ class ProxyStep(enum.Enum):
     STALE = enum.auto()  # a route the store already left: retry on the current one
 
 
+_Key = TypeVar("_Key")
+_State = TypeVar("_State", IdentitySnapshot, ProxySnapshot)
+
+
+class _Candidates(Generic[_Key, _State]):
+    """Prefer probe decisions, then the earliest unrefused homepage snapshot.
+
+    A products refusal excludes just that choice. A retry answering on the
+    same refused trial must not displace an intact fallback. If every choice
+    was refused, keep the live stop. A real switch starts a fresh trial.
+    """
+
+    def __init__(self) -> None:
+        self.choices: OrderedDict[_Key, _State | None] = OrderedDict()
+
+    def refused(self, key: _Key) -> None:
+        self.choices[key] = None
+
+    def answered(self, key: _Key, live: _State | None) -> None:
+        # A retry can adopt the homepage choice before the homepage answers.
+        # Before any switch, let the first homepage response start the checkpoint:
+        # an intervening 407 can already have moved us off a benched line.
+        if self.choices and live is not None:
+            self.choices.setdefault(key, live)
+        state = self.choices.get(key)
+        if state is not None:
+            if state.on_trial == state.current:
+                self.choices[key] = dataclasses.replace(state, on_trial=None)
+            self.choices.move_to_end(key, last=False)
+
+    def switched(self, key: _Key, state: _State) -> None:
+        self.choices[key] = state
+        self.choices.move_to_end(key, last=False)
+
+
+class DetectionCheckpoint:
+    """Keep rollback choices only while the homepage is speculative.
+
+    A probe rejection eliminates one choice, not the whole checkpoint. If
+    nothing survives, leave the live pool (including any trial stop) alone.
+    """
+
+    def __init__(self) -> None:
+        self.profiles = _Candidates[str, IdentitySnapshot]()
+        self.routes = _Candidates[ProxyRoute, ProxySnapshot]()
+
+    def before_homepage_response(self, session: StoreSession) -> None:
+        # Even a redirect can clear a trial. Capture before processing the response.
+        pool = session.identity
+        self.profiles.choices.setdefault(pool.current.name, pool.snapshot())
+        if proxy := session.proxy:
+            self.routes.choices.setdefault(proxy.current, proxy.snapshot())
+
+    def restore(self, session: StoreSession) -> None:
+        for profile in self.profiles.choices.values():
+            if profile is not None:
+                session.identity.restore(profile)
+                break
+        if proxy := session.proxy:
+            for route in self.routes.choices.values():
+                if route is not None:
+                    # Restore trial and stop flags even after a bench. ensure_live()
+                    # selects a usable line before sending; the bench is pool-wide.
+                    proxy.restore(route)
+                    break
+
+
 @dataclass(frozen=True)
 class RequestKind:
     """How the session treats a request."""
@@ -119,6 +186,9 @@ class RequestKind:
     # Leaves the host's turn to a rate-limit retry waiting to be sent, even one whose
     # rate limit came while this request already waited for its turn
     yields_to_retries: bool = False
+    # Per-request ownership is metadata, not part of the policy (see _note_challenge).
+    probe: DetectionCheckpoint | None = field(default=None, compare=False, repr=False)
+    homepage: DetectionCheckpoint | None = field(default=None, compare=False, repr=False)
 
     def may_rotate_on(self, status: int) -> bool:
         """Whether this kind may switch the browser profile on ``status``."""
@@ -299,12 +369,7 @@ class HostRegistry:
         return slot
 
     async def robots(
-        self,
-        url: str,
-        session: StoreSession,
-        kind: RequestKind = STORE,
-        *,
-        switches: IdentitySwitches | None = None,
+        self, url: str, session: StoreSession, kind: RequestKind = STORE
     ) -> RobotsRules:
         """Return robots.txt rules for the URL's origin, fetching them once per run.
 
@@ -318,12 +383,14 @@ class HostRegistry:
         robots_kind = dataclasses.replace(
             ROBOTS,
             rotate=kind.rotate,
+            probe=kind.probe,
+            homepage=kind.homepage,
             slot=kind.slot,
             crawl_delay_excused=kind.crawl_delay_excused,
         )
 
         async def fetch() -> RobotsRules:
-            rules, landed = await _fetch_robots(key, session, robots_kind, switches=switches)
+            rules, landed = await _fetch_robots(key, session, robots_kind)
             # Once per origin; the generic adapter reads robots.txt for its sitemaps
             # even when its rules are ignored
             if self.respect_robots_txt:
@@ -389,16 +456,12 @@ class HostRegistry:
 
 
 async def _fetch_robots(
-    key: str,
-    session: StoreSession,
-    kind: RequestKind,
-    *,
-    switches: IdentitySwitches | None = None,
+    key: str, session: StoreSession, kind: RequestKind
 ) -> tuple[RobotsRules, str | None]:
     """The origin's robots.txt rules, and the origin whose /robots.txt answered them
     (past redirects), or None without an answer from a /robots.txt."""
     try:
-        response = await session.get(f"{key}/robots.txt", kind=kind, switches=switches)
+        response = await session.get(f"{key}/robots.txt", kind=kind)
     except (RequestFailed, FetchError) as exc:
         logger.debug("robots.txt unavailable for %s: %s", key, exc)
         return RobotsRules(None, unreachable=str(exc)), None
@@ -452,24 +515,6 @@ def _redirect_target(url: str, location: str | None) -> str | None:
     except ValueError:  # e.g. "http://[::1" in Location
         return None
     return target if scheme in ("http", "https") else None
-
-
-@dataclass
-class IdentitySwitches:
-    """Profile and proxy switches, refusals and normal answers recorded for one request
-    (or group of requests), so a caller that undoes one request's switches doesn't undo
-    changes another concurrent request made or adopted."""
-
-    # Pre-mutation snapshots, paired with the session's monotonic change counter
-    profile_snapshots: list[tuple[int, IdentitySnapshot]] = field(default_factory=list)
-    profile_refused: set[str] = field(default_factory=set)
-    profile_answered: list[tuple[int, Identity]] = field(default_factory=list)
-    last_profile_step: int = 0
-
-    proxy_snapshots: list[tuple[int, ProxySnapshot]] = field(default_factory=list)
-    proxy_refused: set[ProxyRoute] = field(default_factory=set)
-    proxy_answered: list[tuple[int, ProxyRoute]] = field(default_factory=list)
-    last_proxy_step: int = 0
 
 
 @dataclass
@@ -682,9 +727,6 @@ class StoreSession:
         self.store_url = store_url
         # Computed on the first request, inside the store's task (so under --bail)
         self._store_is_private: bool | None = None
-        # Monotonic counters ordering profile and proxy mutations across concurrent requests
-        self._profile_step = 0
-        self._proxy_step = 0
 
     @property
     def robots_agents(self) -> tuple[str, ...]:
@@ -703,7 +745,6 @@ class StoreSession:
         headers: Mapping[str, str] | None = None,
         known: Mapping[str, Response] | None = None,
         attempt: int = 0,
-        switches: IdentitySwitches | None = None,
     ) -> Response | None:
         """Fetch a URL; return None if it was skipped (duplicate or robots.txt).
 
@@ -716,9 +757,7 @@ class StoreSession:
         ``known`` maps canonical URLs to responses already fetched: a hop to one of
         them, the first included, returns that response instead of being sent.
         ``attempt``: retries the first hop already spent, as a request a
-        ``retry_rate_limits=False`` kind ended did. With ``switches``, profile and
-        proxy changes made by this request (and any robots.txt fetch it initiates)
-        are recorded there.
+        ``retry_rate_limits=False`` kind ended did.
         """
         if kind.dedupe and self._is_duplicate(url):
             return None
@@ -730,7 +769,7 @@ class StoreSession:
                 logger.debug("Reusing the response already fetched from %s", url)
                 return reused
             response = await self._fetch_with_retries(
-                url, kind, stats, headers=headers, attempt=attempt, switches=switches
+                url, kind, stats, headers=headers, attempt=attempt
             )
             attempt = 0
             if response is None:
@@ -810,16 +849,10 @@ class StoreSession:
             logger.warning("Refused request to %s: %s", url, reason)
             raise RequestFailed(url, f"refused: {reason}")
 
-    async def _allowed(
-        self,
-        url: str,
-        kind: RequestKind,
-        stats: StoreStats,
-        switches: IdentitySwitches | None = None,
-    ) -> bool:
+    async def _allowed(self, url: str, kind: RequestKind, stats: StoreStats) -> bool:
         if not kind.check_robots or not self.registry.respect_robots_txt:
             return True
-        rules = await self.registry.robots(url, self, kind, switches=switches)
+        rules = await self.registry.robots(url, self, kind)
         if rules.allowed(url, *self.robots_agents):
             return True
         if kind.counted:
@@ -970,20 +1003,14 @@ class StoreSession:
             )
         return True
 
-    async def _cleared(
-        self,
-        url: str,
-        kind: RequestKind,
-        stats: StoreStats,
-        switches: IdentitySwitches | None = None,
-    ) -> bool:
+    async def _cleared(self, url: str, kind: RequestKind, stats: StoreStats) -> bool:
         """Whether the request may be sent; False if robots.txt disallows it."""
         # Before the address lookup, which can wait up to request_timeout
         if self.registry.shutdown.is_set():
             raise ShutdownRequested
         # Before robots.txt, so a refused host isn't sent that request either
         await self._check_destination(url)
-        return await self._allowed(url, kind, stats, switches)
+        return await self._allowed(url, kind, stats)
 
     def _note_challenge(self, response: Response, kind: RequestKind) -> None:
         if kind.image:
@@ -999,26 +1026,6 @@ class StoreSession:
             DETECT_HOMEPAGE_ALONGSIDE,
         )
 
-    def _record_profile_change(
-        self, switches: IdentitySwitches | None, before: IdentitySnapshot | None
-    ) -> None:
-        if switches is None:
-            return
-        self._profile_step += 1
-        if before is not None:
-            switches.profile_snapshots.append((self._profile_step, before))
-        switches.last_profile_step = self._profile_step
-
-    def _record_proxy_change(
-        self, switches: IdentitySwitches | None, before: ProxySnapshot | None
-    ) -> None:
-        if switches is None:
-            return
-        self._proxy_step += 1
-        if before is not None:
-            switches.proxy_snapshots.append((self._proxy_step, before))
-        switches.last_proxy_step = self._proxy_step
-
     def _note_identity(
         self,
         url: str,
@@ -1027,7 +1034,6 @@ class StoreSession:
         status: int,
         challenge: bool,
         proxy_took: bool = False,
-        switches: IdentitySwitches | None = None,
     ) -> bool:
         """Record what a response says about the identity it was sent with; return
         whether to swap the store's identity before the retry. ``proxy_took``: the
@@ -1036,39 +1042,33 @@ class StoreSession:
         # A bot-check page is never a normal answer, whatever its status
         if not challenge and (status < 400 or status == 404):
             self.identity.answered(sent)
-            if switches is not None:
-                switches.profile_answered.append((self._profile_step, sent))
+            if kind.probe:
+                kind.probe.profiles.answered(
+                    sent.name, self.identity.snapshot() if sent == self.identity.current else None
+                )
             return False
         if proxy_took or challenge or not kind.may_rotate_on(status):
             return False
         if status not in self.retry.rotate_on:
             return False
         self.registry.refused_identities(url, kind.slot).add(sent.name)
-        if switches is not None:
-            switches.profile_refused.add(sent.name)
-            if sent == self.identity.on_trial:
-                before = None if self.identity.stopped else self.identity.snapshot()
-                self._record_profile_change(switches, before)
         self.identity.refused(sent)
+        # A robots refusal alone says nothing about the products endpoint.
+        if kind == DETECT_PRODUCTS and kind.probe:
+            kind.probe.profiles.refused(sent.name)
         # A concurrent refusal of the same identity may have swapped it already
         return self.identity.rotates and self.identity.current == sent
 
-    def _swap_identity(
-        self,
-        url: str,
-        kind: RequestKind,
-        trial: bool = True,
-        switches: IdentitySwitches | None = None,
-    ) -> None:
+    def _swap_identity(self, url: str, kind: RequestKind, trial: bool = True) -> None:
         """Swap the store's identity for one the host hasn't refused this run. The
         retry still waits its backoff and counts against the retries."""
         before = self.identity.current
-        before_snapshot = self.identity.snapshot() if switches is not None else None
         refused = self.registry.refused_identities(url, kind.slot)
         if not self.identity.rotate(refused, trial=trial):
             return
+        if kind.probe:
+            kind.probe.profiles.switched(self.identity.current.name, self.identity.snapshot())
         self.stats.identity_changes += 1
-        self._record_profile_change(switches, before_snapshot)
         after = self.identity.current
         logger.info(
             "Switching browser profile for %s: %s -> %s", hostname(url), before.name, after.name
@@ -1079,12 +1079,7 @@ class StoreSession:
         return self.proxy is not None and self.proxy.rotation
 
     def _note_proxy(
-        self,
-        kind: RequestKind,
-        route: ProxyRoute | None,
-        status: int,
-        challenge: bool,
-        switches: IdentitySwitches | None = None,
+        self, kind: RequestKind, route: ProxyRoute | None, status: int, challenge: bool
     ) -> ProxyStep | None:
         """Record what a response says about the proxy route it went through; return
         the ``ProxyStep`` it calls for, or None to leave the refusal, if it is one, to
@@ -1108,16 +1103,15 @@ class StoreSession:
         if not refusal:
             if not challenge and (status < 400 or status == 404):
                 proxy.answered(route)
-                if switches is not None:
-                    switches.proxy_answered.append((self._proxy_step, route))
+                if kind.probe:
+                    kind.probe.routes.answered(
+                        route, proxy.snapshot() if route == proxy.current else None
+                    )
             return None
-        if switches is not None:
-            switches.proxy_refused.add(route)
+        if kind == DETECT_PRODUCTS and kind.probe:
+            kind.probe.routes.refused(route)
         if route != proxy.current:
             return ProxyStep.STALE
-        if switches is not None and route == proxy.on_trial and (proxy.rotates or proxy.stopped):
-            before = None if proxy.stopped else proxy.snapshot()
-            self._record_proxy_change(switches, before)
         if not proxy.rotates:
             return None
         proxy.refused(route)
@@ -1125,12 +1119,7 @@ class StoreSession:
         return None if proxy.stopped else ProxyStep.SWITCH
 
     def _swap_with_proxy(
-        self,
-        url: str,
-        kind: RequestKind,
-        sent: Identity,
-        profile_too: bool,
-        switches: IdentitySwitches | None = None,
+        self, url: str, kind: RequestKind, sent: Identity, profile_too: bool
     ) -> None:
         """Switch the proxy and, with ``profile_too`` (a 403 or a challenge), the
         browser profile with it, so the retry differs in both address and fingerprint.
@@ -1142,21 +1131,24 @@ class StoreSession:
 
         The new profile isn't put on trial: the switched-to proxy's trial tests this
         refusal, and once it fails, later refusals switch the profile alone."""
-        if not self._swap_proxy(url, switches) or not profile_too:
+        if not self._swap_proxy(url):
+            return
+        if kind.probe:
+            assert self.proxy is not None
+            kind.probe.routes.switched(self.proxy.current, self.proxy.snapshot())
+        if not profile_too:
             return
         if self.retry.rotate_on and self.identity.current == sent:
-            self._swap_identity(url, kind, trial=False, switches=switches)
+            self._swap_identity(url, kind, trial=False)
 
-    def _swap_proxy(self, url: str, switches: IdentitySwitches | None = None) -> bool:
+    def _swap_proxy(self, url: str) -> bool:
         """Switch the store to a fresh gateway session or the next live proxy line;
         False if there was nothing to switch to. The retry still waits its backoff and
         counts against the retries."""
         assert self.proxy is not None
         before = self.proxy.current.line
-        before_snapshot = self.proxy.snapshot() if switches is not None else None
         if not self.proxy.rotate():
             return False
-        self._record_proxy_change(switches, before_snapshot)
         after = self.proxy.current.line
         if after == before:
             logger.info("Switching proxy session for %s on line %d", hostname(url), after.line)
@@ -1323,7 +1315,6 @@ class StoreSession:
         slot: HostSlot,
         sent: _Sent,
         attempt: int,
-        switches: IdentitySwitches | None = None,
     ) -> Response | _Retry | None:
         """The response if it ends the request, how to retry it, or None to resend at
         once on another proxy line."""
@@ -1348,11 +1339,13 @@ class StoreSession:
         retry_after = parse_retry_after(response.headers.get("retry-after"))
         rate_limited = response.status in RATE_LIMIT_STATUSES
         self._note_challenge(response, kind)
-        proxy_step = self._note_proxy(kind, route, response.status, challenge, switches)
+        if kind.homepage:
+            kind.homepage.before_homepage_response(self)
+        proxy_step = self._note_proxy(kind, route, response.status, challenge)
         will_retry = self._will_retry(kind, response.status, attempt, challenge, proxy_step)
         identity = sent.request.identity
         swap = self._note_identity(
-            url, kind, identity, response.status, challenge, proxy_step is not None, switches
+            url, kind, identity, response.status, challenge, proxy_step is not None
         )
         if self._ends_request(
             url, slot, kind.image, attempt, retry_after, rate_limited, will_retry
@@ -1360,9 +1353,9 @@ class StoreSession:
             return response
         if proxy_step is ProxyStep.SWITCH:
             profile_too = response.status != 429 or challenge
-            self._swap_with_proxy(url, kind, identity, profile_too, switches)
+            self._swap_with_proxy(url, kind, identity, profile_too)
         elif swap:
-            self._swap_identity(url, kind, switches=switches)
+            self._swap_identity(url, kind)
         if rate_limited and not challenge and not kind.retry_rate_limits:
             slot.pause(self._retry_delay(attempt, retry_after, True)[0], kind.image)
             return response
@@ -1394,10 +1387,9 @@ class StoreSession:
         slot: HostSlot,
         sent: _Sent,
         attempt: int,
-        switches: IdentitySwitches | None = None,
     ) -> Response | _Retry | None:
         if isinstance(sent.outcome, Response):
-            return self._after_response(url, kind, stats, slot, sent, attempt, switches)
+            return self._after_response(url, kind, stats, slot, sent, attempt)
         return self._after_error(url, kind, stats, sent, attempt)
 
     async def _fetch_with_retries(
@@ -1410,11 +1402,10 @@ class StoreSession:
         body: bytes | None = None,
         headers: Mapping[str, str] | None = None,
         attempt: int = 0,
-        switches: IdentitySwitches | None = None,
     ) -> Response | None:
         """Send the request with retries, ``attempt`` of them already spent; its
         diagnosis counts go to ``stats``."""
-        if not await self._cleared(url, kind, stats, switches):
+        if not await self._cleared(url, kind, stats):
             return None
         slot = self.registry.slot(url, kind.slot)
         # Whether a 429 is this request's last word: retries used up, or a shutdown (or
@@ -1429,7 +1420,7 @@ class StoreSession:
                     sent = await self._send_once(
                         url, kind, stats, slot, method, body, headers, hold
                     )
-                    step = self._after_send(url, kind, stats, slot, sent, attempt, switches)
+                    step = self._after_send(url, kind, stats, slot, sent, attempt)
                 except RequestFailed:
                     # The request ends on its own error, not a 429 an earlier attempt got
                     limited = False

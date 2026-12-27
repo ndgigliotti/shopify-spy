@@ -1758,10 +1758,10 @@ async def test_probe_profile_switch_survives_homepage_refusal_or_cap(failure):
     if failure == "robots":
         real_allowed = session._allowed
 
-        async def allowed(url, kind, stats, switches=None):
+        async def allowed(url, kind, stats):
             if url == HOME:
                 home_started.set()
-            return await real_allowed(url, kind, stats, switches)
+            return await real_allowed(url, kind, stats)
 
         session._allowed = allowed  # type: ignore[method-assign]
 
@@ -2165,10 +2165,10 @@ async def test_slow_robots_profile_switch_under_probe_survives_failed_homepage()
     )
     real_allowed = session._allowed
 
-    async def allowed(url, kind, stats, switches=None):
+    async def allowed(url, kind, stats):
         if url == HOME:
             home_started.set()
-        return await real_allowed(url, kind, stats, switches)
+        return await real_allowed(url, kind, stats)
 
     session._allowed = allowed  # type: ignore[method-assign]
     session.start_bail_clock(0.6)

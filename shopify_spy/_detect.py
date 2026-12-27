@@ -22,6 +22,7 @@ to the outcome would have sent that request (see ``detect``), so a ``/products.j
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import re
 from collections.abc import Callable
@@ -40,7 +41,7 @@ from shopify_spy._session import (
     DETECT_HOMEPAGE_ALONGSIDE,
     DETECT_PROBE,
     DETECT_PRODUCTS,
-    IdentitySwitches,
+    DetectionCheckpoint,
     RequestFailed,
     StoreContext,
     StoreStats,
@@ -192,8 +193,7 @@ class _Detection:
         # The homepage got an HTTP error response, whose counts name the failure (a
         # 200 challenge page's don't: alone they would make the store "empty")
         self.homepage_failed = False
-        self.products_switches = IdentitySwitches()
-        self.homepage_switches = IdentitySwitches()
+        self.checkpoint = DetectionCheckpoint()
         # Facts about /products.json, which come first: the homepage may answer first
         self.products_facts: list[str] = []
         self.facts: list[str] = []
@@ -308,9 +308,8 @@ class _Detection:
         try:
             response = await self.session.get(
                 url,
-                kind=DETECT_PRODUCTS,
+                kind=dataclasses.replace(DETECT_PRODUCTS, probe=self.checkpoint),
                 stats=self.products_stats,
-                switches=self.products_switches,
             )
         except RequestFailed as exc:
             logger.info("Detection: %s failed: %s", url, exc)
@@ -455,11 +454,10 @@ class _Detection:
             response = await self.get_within(
                 0.5,
                 url,
-                kind=kind,
+                kind=dataclasses.replace(kind, homepage=self.checkpoint),
                 stats=self.homepage_stats,
                 known=known,
                 attempt=attempt,
-                switches=self.homepage_switches,
             )
         except _CapExpired as exc:
             response, why = None, f"no answer from {url} within {exc.budget:.1f}s"
@@ -514,42 +512,9 @@ class _Detection:
         return await self.probe(_BLIND_PROBES) or self.not_detected()
 
     def restore_identity(self) -> None:
-        """Undo the homepage's profile and proxy switches: a store that refuses its HTML
-        pages on every profile or proxy may answer its JSON APIs on the first, as a
-        pinned run sends. Changes the /products.json probe made or adopted in the
-        meantime are kept (called only after ``products_verdict`` has awaited the probe).
-        Benched proxies stay benched, and switches stay counted."""
+        """Undo the failed homepage without undoing products decisions or benches."""
         assert self.pending is None or self.pending.done()
-        self._restore_profile()
-        self._restore_proxy()
-
-    def _restore_profile(self) -> None:
-        # Roll back to the earliest pre-mutation state the homepage took after the
-        # probe's last profile change, skipping any profile the probe itself refused.
-        home, probe = self.homepage_switches, self.products_switches
-        for step, snapshot in home.profile_snapshots:
-            if (
-                step > probe.last_profile_step
-                and snapshot.current.name not in probe.profile_refused
-            ):
-                self.session.identity.restore(snapshot)
-                for ans_step, identity in probe.profile_answered:
-                    if ans_step >= step:
-                        self.session.identity.answered(identity)
-                return
-
-    def _restore_proxy(self) -> None:
-        proxy = self.session.proxy
-        if proxy is None:
-            return
-        home, probe = self.homepage_switches, self.products_switches
-        for step, snapshot in home.proxy_snapshots:
-            if step > probe.last_proxy_step and snapshot.current not in probe.proxy_refused:
-                proxy.restore(snapshot)
-                for ans_step, route in probe.proxy_answered:
-                    if ans_step >= step:
-                        proxy.answered(route)
-                return
+        self.checkpoint.restore(self.session)
 
     async def probe(self, candidates: tuple[str, ...] | list[str]) -> str | None:
         """Step 3: the first candidate an endpoint confirms, else None."""
