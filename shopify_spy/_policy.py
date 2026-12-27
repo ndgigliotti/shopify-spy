@@ -378,6 +378,16 @@ def retry_policy_for(capabilities: FetcherCapabilities, retries: int, backoff: b
     return RetryPolicy(retries=retries, rotate_on=rotate, backoff=backoff)
 
 
+@dataclass(frozen=True)
+class IdentitySnapshot:
+    """A store's profile and trial state, as ``IdentityPool.snapshot`` saved them."""
+
+    current: Identity
+    index: int
+    on_trial: Identity | None
+    stopped: bool
+
+
 @dataclass
 class IdentityPool:
     """A store's identity: a browser profile, switched only after a 403 or 429, or a
@@ -411,6 +421,20 @@ class IdentityPool:
     @property
     def rotates(self) -> bool:
         return self.rotation and not self.stopped and len(self.profiles) > 1
+
+    @property
+    def on_trial(self) -> Identity | None:
+        return self._on_trial
+
+    def snapshot(self) -> IdentitySnapshot:
+        return IdentitySnapshot(self.current, self._index, self._on_trial, self.stopped)
+
+    def restore(self, snapshot: IdentitySnapshot) -> None:
+        """Put back a snapshot's profile and trial state."""
+        self.current = snapshot.current
+        self._index = snapshot.index
+        self._on_trial = snapshot.on_trial
+        self.stopped = snapshot.stopped
 
     def answered(self, sent: Identity) -> None:
         """``sent`` got a normal answer: a refusal it had escaped was about identity."""

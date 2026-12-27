@@ -14,7 +14,7 @@ import dataclasses
 import enum
 import logging
 import urllib.parse
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Generic, TypeVar
@@ -48,6 +48,7 @@ from shopify_spy._policy import (
     ROTATE_ON_STATUSES,
     HostSlot,
     IdentityPool,
+    IdentitySnapshot,
     RetryHold,
     RetryPolicy,
     RobotsRules,
@@ -65,6 +66,7 @@ from shopify_spy._proxies import (
     UNREACHABLE,
     ProxyLine,
     ProxyRoute,
+    ProxySnapshot,
     StoreProxy,
 )
 from shopify_spy._utils import canonicalize_url, hostname, origin
@@ -85,6 +87,73 @@ class ProxyStep(enum.Enum):
 
     SWITCH = enum.auto()  # switch the proxy before the retry
     STALE = enum.auto()  # a route the store already left: retry on the current one
+
+
+_Key = TypeVar("_Key")
+_State = TypeVar("_State", IdentitySnapshot, ProxySnapshot)
+
+
+class _Candidates(Generic[_Key, _State]):
+    """Prefer probe decisions, then the earliest unrefused homepage snapshot.
+
+    A products refusal excludes just that choice. A retry answering on the
+    same refused trial must not displace an intact fallback. If every choice
+    was refused, keep the live stop. A real switch starts a fresh trial.
+    """
+
+    def __init__(self) -> None:
+        self.choices: OrderedDict[_Key, _State | None] = OrderedDict()
+
+    def refused(self, key: _Key) -> None:
+        self.choices[key] = None
+
+    def answered(self, key: _Key, live: _State | None) -> None:
+        # A retry can adopt the homepage choice before the homepage answers.
+        # Before any switch, let the first homepage response start the checkpoint:
+        # an intervening 407 can already have moved us off a benched line.
+        if self.choices and live is not None:
+            self.choices.setdefault(key, live)
+        state = self.choices.get(key)
+        if state is not None:
+            if state.on_trial == state.current:
+                self.choices[key] = dataclasses.replace(state, on_trial=None)
+            self.choices.move_to_end(key, last=False)
+
+    def switched(self, key: _Key, state: _State) -> None:
+        self.choices[key] = state
+        self.choices.move_to_end(key, last=False)
+
+
+class DetectionCheckpoint:
+    """Keep rollback choices only while the homepage is speculative.
+
+    A probe rejection eliminates one choice, not the whole checkpoint. If
+    nothing survives, leave the live pool (including any trial stop) alone.
+    """
+
+    def __init__(self) -> None:
+        self.profiles = _Candidates[str, IdentitySnapshot]()
+        self.routes = _Candidates[ProxyRoute, ProxySnapshot]()
+
+    def before_homepage_response(self, session: StoreSession) -> None:
+        # Even a redirect can clear a trial. Capture before processing the response.
+        pool = session.identity
+        self.profiles.choices.setdefault(pool.current.name, pool.snapshot())
+        if proxy := session.proxy:
+            self.routes.choices.setdefault(proxy.current, proxy.snapshot())
+
+    def restore(self, session: StoreSession) -> None:
+        for profile in self.profiles.choices.values():
+            if profile is not None:
+                session.identity.restore(profile)
+                break
+        if proxy := session.proxy:
+            for route in self.routes.choices.values():
+                if route is not None:
+                    # Restore trial and stop flags even after a bench. ensure_live()
+                    # selects a usable line before sending; the bench is pool-wide.
+                    proxy.restore(route)
+                    break
 
 
 @dataclass(frozen=True)
@@ -117,6 +186,9 @@ class RequestKind:
     # Leaves the host's turn to a rate-limit retry waiting to be sent, even one whose
     # rate limit came while this request already waited for its turn
     yields_to_retries: bool = False
+    # Per-request ownership is metadata, not part of the policy (see _note_challenge).
+    probe: DetectionCheckpoint | None = field(default=None, compare=False, repr=False)
+    homepage: DetectionCheckpoint | None = field(default=None, compare=False, repr=False)
 
     def may_rotate_on(self, status: int) -> bool:
         """Whether this kind may switch the browser profile on ``status``."""
@@ -311,6 +383,8 @@ class HostRegistry:
         robots_kind = dataclasses.replace(
             ROBOTS,
             rotate=kind.rotate,
+            probe=kind.probe,
+            homepage=kind.homepage,
             slot=kind.slot,
             crawl_delay_excused=kind.crawl_delay_excused,
         )
@@ -968,6 +1042,10 @@ class StoreSession:
         # A bot-check page is never a normal answer, whatever its status
         if not challenge and (status < 400 or status == 404):
             self.identity.answered(sent)
+            if kind.probe:
+                kind.probe.profiles.answered(
+                    sent.name, self.identity.snapshot() if sent == self.identity.current else None
+                )
             return False
         if proxy_took or challenge or not kind.may_rotate_on(status):
             return False
@@ -975,6 +1053,9 @@ class StoreSession:
             return False
         self.registry.refused_identities(url, kind.slot).add(sent.name)
         self.identity.refused(sent)
+        # A robots refusal alone says nothing about the products endpoint.
+        if kind == DETECT_PRODUCTS and kind.probe:
+            kind.probe.profiles.refused(sent.name)
         # A concurrent refusal of the same identity may have swapped it already
         return self.identity.rotates and self.identity.current == sent
 
@@ -985,6 +1066,8 @@ class StoreSession:
         refused = self.registry.refused_identities(url, kind.slot)
         if not self.identity.rotate(refused, trial=trial):
             return
+        if kind.probe:
+            kind.probe.profiles.switched(self.identity.current.name, self.identity.snapshot())
         self.stats.identity_changes += 1
         after = self.identity.current
         logger.info(
@@ -1020,7 +1103,13 @@ class StoreSession:
         if not refusal:
             if not challenge and (status < 400 or status == 404):
                 proxy.answered(route)
+                if kind.probe:
+                    kind.probe.routes.answered(
+                        route, proxy.snapshot() if route == proxy.current else None
+                    )
             return None
+        if kind == DETECT_PRODUCTS and kind.probe:
+            kind.probe.routes.refused(route)
         if route != proxy.current:
             return ProxyStep.STALE
         if not proxy.rotates:
@@ -1042,7 +1131,12 @@ class StoreSession:
 
         The new profile isn't put on trial: the switched-to proxy's trial tests this
         refusal, and once it fails, later refusals switch the profile alone."""
-        if not self._swap_proxy(url) or not profile_too:
+        if not self._swap_proxy(url):
+            return
+        if kind.probe:
+            assert self.proxy is not None
+            kind.probe.routes.switched(self.proxy.current, self.proxy.snapshot())
+        if not profile_too:
             return
         if self.retry.rotate_on and self.identity.current == sent:
             self._swap_identity(url, kind, trial=False)
@@ -1245,6 +1339,8 @@ class StoreSession:
         retry_after = parse_retry_after(response.headers.get("retry-after"))
         rate_limited = response.status in RATE_LIMIT_STATUSES
         self._note_challenge(response, kind)
+        if kind.homepage:
+            kind.homepage.before_homepage_response(self)
         proxy_step = self._note_proxy(kind, route, response.status, challenge)
         will_retry = self._will_retry(kind, response.status, attempt, challenge, proxy_step)
         identity = sent.request.identity

@@ -22,7 +22,7 @@ to the outcome would have sent that request (see ``detect``), so a ``/products.j
 from __future__ import annotations
 
 import asyncio
-import copy
+import dataclasses
 import logging
 import re
 from collections.abc import Callable
@@ -36,12 +36,12 @@ from shopify_spy import _wix as wix
 from shopify_spy import _woocommerce as woocommerce
 from shopify_spy._fetch import Response
 from shopify_spy._policy import RATE_LIMIT_STATUSES, is_challenge, now, parse_retry_after
-from shopify_spy._proxies import ProxySnapshot
 from shopify_spy._session import (
     DETECT_HOMEPAGE,
     DETECT_HOMEPAGE_ALONGSIDE,
     DETECT_PROBE,
     DETECT_PRODUCTS,
+    DetectionCheckpoint,
     RequestFailed,
     StoreContext,
     StoreStats,
@@ -193,8 +193,7 @@ class _Detection:
         # The homepage got an HTTP error response, whose counts name the failure (a
         # 200 challenge page's don't: alone they would make the store "empty")
         self.homepage_failed = False
-        self.identity_before = ctx.session.identity
-        self.proxy_before: ProxySnapshot | None = None
+        self.checkpoint = DetectionCheckpoint()
         # Facts about /products.json, which come first: the homepage may answer first
         self.products_facts: list[str] = []
         self.facts: list[str] = []
@@ -307,7 +306,11 @@ class _Detection:
         self.in_flight.append(self.products_stats)
         self.waiting_on = "/products.json"
         try:
-            response = await self.session.get(url, kind=DETECT_PRODUCTS, stats=self.products_stats)
+            response = await self.session.get(
+                url,
+                kind=dataclasses.replace(DETECT_PRODUCTS, probe=self.checkpoint),
+                stats=self.products_stats,
+            )
         except RequestFailed as exc:
             logger.info("Detection: %s failed: %s", url, exc)
             self.note_products("/products.json got no response")
@@ -335,7 +338,6 @@ class _Detection:
     async def homepage(self) -> str | None:
         """Step 2, then step 3 when the markers don't settle it."""
         url = f"{self.ctx.url}/"
-        self.save_identity()
         alongside = self.pending is not None
         response, why, found = await self.fetch_marked(url)
         if (platform := await self.products_verdict(found)) is not None:
@@ -450,7 +452,12 @@ class _Detection:
         try:
             kind = DETECT_HOMEPAGE if self.pending is None else DETECT_HOMEPAGE_ALONGSIDE
             response = await self.get_within(
-                0.5, url, kind=kind, stats=self.homepage_stats, known=known, attempt=attempt
+                0.5,
+                url,
+                kind=dataclasses.replace(kind, homepage=self.checkpoint),
+                stats=self.homepage_stats,
+                known=known,
+                attempt=attempt,
             )
         except _CapExpired as exc:
             response, why = None, f"no answer from {url} within {exc.budget:.1f}s"
@@ -504,19 +511,10 @@ class _Detection:
         self.restore_identity()
         return await self.probe(_BLIND_PROBES) or self.not_detected()
 
-    def save_identity(self) -> None:
-        """Note the profile and proxy ``restore_identity`` returns to."""
-        self.identity_before = copy.copy(self.session.identity)
-        if self.session.proxy is not None:
-            self.proxy_before = self.session.proxy.snapshot()
-
     def restore_identity(self) -> None:
-        """Undo the homepage's profile and proxy switches: a store that refuses its HTML
-        pages on every profile or proxy may answer its JSON APIs on the first, as a
-        pinned run sends. Benched proxies stay benched, and switches stay counted."""
-        self.session.identity = self.identity_before
-        if self.proxy_before is not None and self.session.proxy is not None:
-            self.session.proxy.restore(self.proxy_before)
+        """Undo the failed homepage without undoing products decisions or benches."""
+        assert self.pending is None or self.pending.done()
+        self.checkpoint.restore(self.session)
 
     async def probe(self, candidates: tuple[str, ...] | list[str]) -> str | None:
         """Step 3: the first candidate an endpoint confirms, else None."""

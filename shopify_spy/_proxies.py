@@ -299,6 +299,10 @@ class StoreProxy:
     def rotates(self) -> bool:
         return self._rotation_target() is not None
 
+    @property
+    def on_trial(self) -> ProxyRoute | None:
+        return self._on_trial
+
     def answered(self, route: ProxyRoute) -> None:
         """``route`` got a normal answer: a refusal it had escaped was about the proxy."""
         if route == self._on_trial:
