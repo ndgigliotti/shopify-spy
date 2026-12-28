@@ -22,7 +22,7 @@ from shopify_spy._generic import SITEMAP_PATHS
 from shopify_spy._magento import STORE_CONFIG_PATH
 from shopify_spy._policy import RetryPolicy
 from shopify_spy._results import NOT_DETECTED_HINT
-from shopify_spy._session import StoreContext
+from shopify_spy._session import StoreContext, StoreSession
 from shopify_spy._wix import API_PATH as WIX_API_PATH
 from shopify_spy._wix import TOKENS_PATH
 from tests.flow_support import (
@@ -255,12 +255,13 @@ def test_bigcommerce_reuses_the_detection_homepage():
     assert store_of(detected).status == "ok"
 
 
-def test_detected_catalyst_store_hint_points_to_generic():
-    # www.upliftdesk.com: detection was right, and the way on is the generic platform
+def test_pinned_catalyst_store_hint_points_to_generic():
+    # www.upliftdesk.com: the platform is right, and the way on is the generic one
     catalyst = html("<body></body>", '<meta name="platform" content="bigcommerce.catalyst"/>')
-    _, result, _ = auto({HOME: catalyst})
+    _, result, _ = scrape({HOME: catalyst}, platform="bigcommerce")
     [s] = result.stores
-    assert (s.platform, s.detection, s.status) == ("bigcommerce", "detected", "error")
+    assert (s.platform, s.detection, s.status) == ("bigcommerce", None, "error")
+    assert s.suggested_platform == "generic"
     assert s.hint == (
         "BigCommerce's catalog API can't be read on this store; use the generic platform, "
         "which reads product pages"
@@ -331,7 +332,7 @@ def test_bigcommerce_platform_meta_marker_needs_the_meta(meta):
     assert _detect.markers(meta) == []
 
 
-def test_catalyst_storefront_is_detected_and_says_why_it_has_no_token():
+def test_catalyst_storefront_without_a_token_is_an_error_only_when_pinned():
     # upliftdesk.com's head, as the ground-truth study saw it: no token, no endpoint
     head = (
         '<meta name="platform" content="bigcommerce.catalyst"/>'
@@ -342,12 +343,15 @@ def test_catalyst_storefront_is_detected_and_says_why_it_has_no_token():
         return {HOME: html("<body></body>", head)}
 
     detected, pinned = both(routes, "bigcommerce")
-    assert_parity(detected, pinned, "bigcommerce")
-    s = store_of(detected)
-    assert s.status == "error"
-    assert "a Catalyst storefront" in s.errors[-1]
-    assert "generic platform" in s.errors[-1]
-    assert requested(detected[2]) == [bulk_url(1), HOME]
+    p = store_of(pinned)
+    assert (p.status, p.platform) == ("error", "bigcommerce")
+    assert "a Catalyst storefront" in p.errors[-1]
+    assert "generic platform" in p.errors[-1]
+    assert requested(pinned[2]) == [HOME]
+    a = store_of(detected)
+    assert (a.platform, a.detection, a.suggested_platform) == ("generic", "detected", None)
+    assert a.detection_note == NO_TOKEN_NOTE
+    assert sitemap_requests(detected[2]) == [f"{STORE}{path}" for path in SITEMAP_PATHS]
 
 
 def test_bigcommerce_401_still_refetches_the_homepage():
@@ -829,6 +833,186 @@ def test_unresolved_conflict_takes_the_first_in_order():
     assert_parity(detected, pinned, "woocommerce")
     assert detected[2].count(STORE_API_PROBE) == 1
     assert detected[2].count(STORE_CONFIG) == 1
+
+
+# --- A BigCommerce homepage without a token: read as generic ---
+
+
+NO_TOKEN_NOTE = "BigCommerce detected, but the homepage exposes no Storefront API token"
+XML_SITEMAP = f"{STORE}/xmlsitemap.php"
+BC_META = '<meta name="platform" content="bigcommerce.stencil">'
+TOKENLESS_HOMES = {
+    "stencil": bc_homepage(),
+    "catalyst": html("<body></body>", '<meta name="platform" content="bigcommerce.catalyst"/>'),
+    "weak marker": html("<body></body>", BC_CDN),
+}
+
+
+@pytest.fixture
+def auto_runs(monkeypatch):
+    """The generic and BigCommerce adapter runs that followed a detection, in order."""
+    runs: list[str] = []
+
+    def recording(name, adapter):
+        async def run(ctx, emit):
+            if ctx.detection is not None:
+                runs.append(name)
+            return await adapter(ctx, emit)
+
+        return run
+
+    for name in ("generic", "bigcommerce"):
+        monkeypatch.setitem(_runner.ADAPTERS, name, recording(name, _runner.ADAPTERS[name]))
+    return runs
+
+
+@pytest.fixture
+def bail_restarts(monkeypatch):
+    """The stores whose bail clock was restarted, once per restart."""
+    restarts: list[str] = []
+    real = StoreSession.restart_bail_clock
+
+    def recording(self):
+        restarts.append(self.store_url)
+        real(self)
+
+    monkeypatch.setattr(StoreSession, "restart_bail_clock", recording)
+    return restarts
+
+
+def tokenless_store(home=TOKENLESS_HOMES["stencil"], pages=2, **extra):
+    """A BigCommerce store without a token, whose sitemap lists ``pages`` products."""
+    urls = [f"{STORE}/p{i}/" for i in range(pages)]
+    listed = {url: generic_page(i) for i, url in enumerate(urls)}
+    return {HOME: home, XML_SITEMAP: urlset(*urls), **listed, **extra}
+
+
+def hanging_sitemaps(home):
+    return {HOME: home, **{f"{STORE}{path}": hang() for path in SITEMAP_PATHS}}
+
+
+def assert_read_as_generic(run, runs):
+    s = store_of(run)
+    assert (s.platform, s.detection, s.suggested_platform) == ("generic", "detected", None)
+    assert s.detection_note == NO_TOKEN_NOTE
+    assert runs == ["generic"]
+    assert posts_to(run[2], bigcommerce_api()) == 0
+
+
+@pytest.mark.parametrize("home", list(TOKENLESS_HOMES))
+def test_tokenless_bigcommerce_store_is_read_as_generic(auto_runs, home):
+    detected, pinned = both(lambda: tokenless_store(TOKENLESS_HOMES[home]), "generic")
+    assert_read_as_generic(detected, auto_runs)
+    assert store_of(detected).status == store_of(pinned).status == "ok"
+    assert len(detected[0]) == 2
+    assert detected[0] == pinned[0]
+    assert detected[2].count(HOME) == 1
+
+
+def test_tokenless_bigcommerce_link_walk_reuses_the_homepage(auto_runs):
+    goods = ["/products/a", "/products/b"]
+    routes = {
+        HOME: html("".join(f'<a href="{g}">x</a>' for g in goods), BC_META),
+        **{f"{STORE}{g}": product_page({"@type": "Product", "name": g}) for g in goods},
+    }
+    run = auto(routes)
+    assert_read_as_generic(run, auto_runs)
+    assert len(run[0]) == 2
+    assert run[2].count(HOME) == 1
+
+
+def test_tokenless_bigcommerce_homepage_in_the_sitemap_is_read_as_a_listed_page(auto_runs):
+    routes = tokenless_store(**{XML_SITEMAP: urlset(HOME, f"{STORE}/p0/", f"{STORE}/p1/")})
+    run = auto(routes)
+    assert_read_as_generic(run, auto_runs)
+    assert len(run[0]) == 2
+    assert run[2].count(HOME) == 2
+
+
+def test_tokenless_bigcommerce_store_keeps_the_item_limit(auto_runs):
+    run = auto(tokenless_store(), max_items_per_store=1)
+    assert_read_as_generic(run, auto_runs)
+    assert len(run[0]) == 1
+    assert store_of(run).finish_reason == "item_limit"
+
+
+def test_tokenless_bigcommerce_store_obeys_robots_txt(auto_runs):
+    run = auto(tokenless_store(**{ROBOTS: (200, "User-agent: *\nDisallow: /p1/")}))
+    assert_read_as_generic(run, auto_runs)
+    assert len(run[0]) == 1
+    assert run[2].count(f"{STORE}/p1/") == 0
+
+
+def test_tokenless_bigcommerce_store_gets_one_bail_after_detection(auto_runs, bail_restarts):
+    run = auto(hanging_sitemaps(slow(bc_homepage(), 0.2)), bail=0.8)
+    assert_read_as_generic(run, auto_runs)
+    s = store_of(run)
+    assert (s.status, s.finish_reason) == ("timed_out", "bail")
+    assert s.duration >= 0.8 + 0.2
+    assert bail_restarts == [STORE]
+
+
+def test_tokenless_bigcommerce_store_with_nothing_to_read_is_an_error(auto_runs):
+    detected, pinned = both(lambda: {HOME: bc_homepage()}, "generic")
+    assert_read_as_generic(detected, auto_runs)
+    assert store_of(detected).status == store_of(pinned).status == "error"
+    assert detected[2].count(HOME) == 1
+
+
+def test_tokenless_bigcommerce_store_with_disallowed_sitemaps_is_robots_blocked(auto_runs):
+    robots = "User-agent: *\n" + "".join(f"Disallow: {path}\n" for path in SITEMAP_PATHS)
+    detected, pinned = both(lambda: tokenless_store(**{ROBOTS: (200, robots)}), "generic")
+    assert_read_as_generic(detected, auto_runs)
+    assert store_of(detected).status == store_of(pinned).status == "robots_blocked"
+    assert sitemap_requests(detected[2]) == []
+
+
+@pytest.mark.parametrize("refusal", [503, 403])
+def test_recovered_homepage_refusal_isnt_blamed_on_a_tokenless_bigcommerce_store(
+    auto_runs, refusal
+):
+    # The pinned run bails before it needs the homepage, so the refusal detection got
+    # past must not decide the status either
+    def routes():
+        return hanging_sitemaps(Seq([(refusal, ""), bc_homepage()]))
+
+    detected, pinned = both(routes, "generic", bail=0.8, retries=1)
+    assert_read_as_generic(detected, auto_runs)
+    assert store_of(detected).status == store_of(pinned).status == "timed_out"
+    assert detected[2].count(HOME) == 2
+    assert store_of(detected).identity_changes == (1 if refusal == 403 else 0)
+
+
+def test_tokenless_bigcommerce_store_with_challenged_pages_is_an_error(auto_runs):
+    def routes():
+        return tokenless_store(pages=1, **{f"{STORE}/p0/": MANAGED_CHALLENGE})
+
+    detected, pinned = both(routes, "generic")
+    assert_read_as_generic(detected, auto_runs)
+    assert store_of(detected).status == store_of(pinned).status == "error"
+    assert store_of(detected).challenge == "managed"
+
+
+def test_tokenless_bigcommerce_store_logs_what_was_detected(caplog):
+    caplog.set_level(logging.INFO, logger="shopify_spy")
+    items, _, _ = auto(tokenless_store(), collections=True)
+    assert len(items) == 2
+    assert "detected as BigCommerce" in caplog.text  # collections=True has no effect
+    assert f"{STORE}: {NO_TOKEN_NOTE}" in caplog.text
+
+
+def test_tokenless_bigcommerce_store_keeps_no_prefetched_response(monkeypatch):
+    contexts: list[StoreContext] = []
+
+    async def idle(ctx, emit):
+        assert ctx.has_prefetched(HOME)
+        contexts.append(ctx)
+        return True
+
+    monkeypatch.setitem(_runner.ADAPTERS, "generic", idle)
+    auto(tokenless_store())
+    [ctx] = contexts
+    assert ctx._prefetched == {}
 
 
 # --- Nothing detected: generic ---

@@ -51,6 +51,8 @@ PAGE_SIZE = 50  # BigCommerce's maximum for ``first``
 HOMEPAGE = RequestKind("homepage", dedupe=False, success=False)
 EXPIRED = "only expired tokens"
 NOT_JSON = "not JSON"
+# Why the runner reads a detected BigCommerce store as generic
+NO_TOKEN_NOTE = "BigCommerce detected, but the homepage exposes no Storefront API token"
 
 # Three base64url parts; the first two are JSON objects, so they start with "eyJ"
 _JWT = re.compile(r"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
@@ -174,6 +176,14 @@ def _tokens(html: str, site: str, now: float) -> tuple[list[str], int]:
         named = isinstance(cors, list) and site in cors
         ranked[jwt] = (not named, claims.get("sub") != STENCIL_SUB)
     return sorted(ranked, key=ranked.__getitem__), len(expired)
+
+
+def exposes_no_token(homepage: Response) -> bool:
+    """Whether a 2xx homepage carries no BigCommerce token at all, live or expired."""
+    if not homepage.ok:
+        return False
+    tokens, expired = _tokens(homepage.text, origin(homepage.url), time.time())
+    return not tokens and not expired
 
 
 def find_endpoint(html: str, token: str) -> str | None:

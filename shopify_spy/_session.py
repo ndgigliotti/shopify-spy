@@ -663,6 +663,12 @@ class StoreContext:
         """Whether a response is prefetched for ``url``, without taking it."""
         return url in self._prefetched
 
+    def peek_prefetched(self, url: str) -> Response | None:
+        """The response prefetched for ``url``, or None, without taking it or joining
+        its request's counts to the store's."""
+        entry = self._prefetched.get(url)
+        return None if entry is None else entry[0]
+
     def take_prefetched(self, url: str, *, count: bool, success: bool = False) -> Response | None:
         """Pop the response prefetched for ``url``, or None.
 
