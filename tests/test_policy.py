@@ -467,6 +467,18 @@ def test_floor_far_above_the_refused_pace_takes_as_long_to_reach_it(clock):
     assert s.floor == pytest.approx(0.1)
 
 
+def test_slow_503_eases_back_to_the_pace_it_refused_not_its_latency(clock):
+    s = slot(start_delay=1.0, max_delay=60.0)
+    s.adjust(20.0, 503)
+    s.pause(0)
+    assert s.floor == 40.0
+    s.adjust(0.05, 200)
+    answer(s, clock, every=10, seconds=170)
+    assert s.floor > 1.0
+    answer(s, clock, every=10, seconds=10)
+    assert s.floor == pytest.approx(1.0)
+
+
 def test_floor_clamped_by_max_delay_still_takes_the_recovery_time(clock):
     s = recovering_slot(clock, refused=55.0)
     assert s.floor == 60.0

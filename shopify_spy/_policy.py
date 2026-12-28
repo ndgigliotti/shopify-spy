@@ -171,6 +171,8 @@ class HostSlot:
         self.floor = 0.0  # raised by pause(); adjust() never goes below it
         self._slowed_floor = 0.0  # the floor pause() last set
         self._refused_pace = 0.0  # the pace that was refused then
+        # The delay before the last answer, if a rate limit (a slow 503 raises it)
+        self._refused_delay: float | None = None
         self._recovered = 0.0  # seconds of recovery credited since
         # The last outcome recovery was counted to (None until recovery starts)
         self._recovered_at: float | None = None
@@ -284,6 +286,7 @@ class HostSlot:
         """
         normal = not challenge and (status < 400 or status == 404)
         self.note_outcome(normal, sent_at)
+        self._refused_delay = self.delay if status in RATE_LIMIT_STATUSES else None
         if not self.throttle.enabled or status in TOO_MANY_REQUESTS_STATUSES:
             return  # slowing down for a rate limit is pause()'s job; its latency isn't load
         target = latency / self.throttle.target_concurrency
@@ -337,6 +340,8 @@ class HostSlot:
             pace = max(self.delay, self._min_gap(image))
             doubled = max(pace * 2, self.throttle.start_delay, self.MIN_RATE_LIMITED_DELAY)
             self.delay = self.floor = self._slowed_floor = min(doubled, self.throttle.max_delay)
+            if self._refused_delay is not None:
+                pace = max(self._refused_delay, self._min_gap(image))
             # max_delay can clamp the floor to the refused pace or below it: it then
             # holds for RECOVERY_TIME before it falls
             self._refused_pace = min(max(pace, self.MIN_REFUSED_PACE), self.floor)
