@@ -840,6 +840,7 @@ def test_unresolved_conflict_takes_the_first_in_order():
 
 NO_TOKEN_NOTE = "BigCommerce detected, but the homepage exposes no Storefront API token"
 XML_SITEMAP = f"{STORE}/xmlsitemap.php"
+RAISE_BAIL = ", then scraping found no item within bail; raise bail"
 BC_META = '<meta name="platform" content="bigcommerce.stencil">'
 TOKENLESS_HOMES = {
     "stencil": bc_homepage(),
@@ -891,10 +892,13 @@ def hanging_sitemaps(home):
     return {HOME: home, **{f"{STORE}{path}": hang() for path in SITEMAP_PATHS}}
 
 
-def assert_read_as_generic(run, runs):
+def assert_read_as_generic(run, runs, *, lead="", tail=""):
+    """The store was read as generic once, and its hint says why, between ``lead`` and
+    ``tail``."""
     s = store_of(run)
     assert (s.platform, s.detection, s.suggested_platform) == ("generic", "detected", None)
     assert s.detection_note == NO_TOKEN_NOTE
+    assert s.hint == f"{lead}{NO_TOKEN_NOTE}; read as a generic store{tail}"
     assert runs == ["generic"]
     assert posts_to(run[2], bigcommerce_api()) == 0
 
@@ -916,7 +920,9 @@ def test_tokenless_bigcommerce_link_walk_reuses_the_homepage(auto_runs):
         **{f"{STORE}{g}": product_page({"@type": "Product", "name": g}) for g in goods},
     }
     run = auto(routes)
-    assert_read_as_generic(run, auto_runs)
+    note = store_of(run).stop_note
+    assert "only by following links from the homepage" in note
+    assert_read_as_generic(run, auto_runs, tail=f"; {note}")
     assert len(run[0]) == 2
     assert run[2].count(HOME) == 1
 
@@ -945,7 +951,7 @@ def test_tokenless_bigcommerce_store_obeys_robots_txt(auto_runs):
 
 def test_tokenless_bigcommerce_store_gets_one_bail_after_detection(auto_runs, bail_restarts):
     run = auto(hanging_sitemaps(slow(bc_homepage(), 0.2)), bail=0.8)
-    assert_read_as_generic(run, auto_runs)
+    assert_read_as_generic(run, auto_runs, tail=RAISE_BAIL)
     s = store_of(run)
     assert (s.status, s.finish_reason) == ("timed_out", "bail")
     assert s.duration >= 0.8 + 0.2
@@ -977,7 +983,7 @@ def test_recovered_homepage_refusal_isnt_blamed_on_a_tokenless_bigcommerce_store
         return hanging_sitemaps(Seq([(refusal, ""), bc_homepage()]))
 
     detected, pinned = both(routes, "generic", bail=0.8, retries=1)
-    assert_read_as_generic(detected, auto_runs)
+    assert_read_as_generic(detected, auto_runs, tail=RAISE_BAIL)
     assert store_of(detected).status == store_of(pinned).status == "timed_out"
     assert detected[2].count(HOME) == 2
     assert store_of(detected).identity_changes == (1 if refusal == 403 else 0)
@@ -988,9 +994,19 @@ def test_tokenless_bigcommerce_store_with_challenged_pages_is_an_error(auto_runs
         return tokenless_store(pages=1, **{f"{STORE}/p0/": MANAGED_CHALLENGE})
 
     detected, pinned = both(routes, "generic")
-    assert_read_as_generic(detected, auto_runs)
+    advice = store_of(pinned).hint
+    assert advice.startswith("the store answered with ")
+    assert_read_as_generic(detected, auto_runs, lead=f"{advice}; ")
     assert store_of(detected).status == store_of(pinned).status == "error"
     assert store_of(detected).challenge == "managed"
+
+
+def test_partial_tokenless_bigcommerce_store_keeps_its_stop_note_in_the_hint(auto_runs):
+    run = auto(tokenless_store(**{f"{STORE}/p1/": (503, "")}))
+    s = store_of(run)
+    assert (s.status, len(run[0])) == ("partial", 1)
+    assert s.stop_note is not None
+    assert_read_as_generic(run, auto_runs, tail=f"; {s.stop_note}")
 
 
 def test_tokenless_bigcommerce_store_logs_what_was_detected(caplog):

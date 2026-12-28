@@ -369,3 +369,77 @@ def test_not_detected_bail_hint_gets_the_stop_note_appended():
     result = _auto_result(StoreStatus.error, finish_reason="bail", stop_note=DEAD)
     assert result.hint.startswith("no platform detected; read as a generic store, then")
     assert result.hint.endswith(f"; {DEAD}")
+
+
+# --- A detected store read as generic -------------------------------------------------
+
+NO_TOKEN_NOTE = "BigCommerce detected, but the homepage exposes no Storefront API token"
+READ_AS_GENERIC = f"{NO_TOKEN_NOTE}; read as a generic store"
+
+
+def _tokenless_result(status, items=0, **kwargs):
+    kwargs = {"detection_note": NO_TOKEN_NOTE, "detection_seconds": 1.2, **kwargs}
+    return _auto_result(status, items, detection="detected", **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("status", "items", "finish_reason"),
+    [
+        (StoreStatus.ok, 3, "finished"),
+        (StoreStatus.ok, 1, "item_limit"),
+        (StoreStatus.partial, 3, "bail"),
+        (StoreStatus.empty, 0, "finished"),
+        (StoreStatus.robots_blocked, 0, "finished"),
+        (StoreStatus.error, 0, "error"),
+        (StoreStatus.stopped, 0, "shutdown"),
+        (StoreStatus.stopped, 0, "closed"),
+    ],
+)
+def test_detected_store_read_as_generic_says_why(status, items, finish_reason):
+    result = _tokenless_result(status, items, finish_reason=finish_reason)
+    assert result.hint == READ_AS_GENERIC
+
+
+def test_detected_store_read_as_generic_that_timed_out_says_to_raise_bail():
+    result = _tokenless_result(StoreStatus.timed_out, finish_reason="bail")
+    assert result.hint == (
+        f"{READ_AS_GENERIC}, then scraping found no item within bail; raise bail"
+    )
+
+
+@pytest.mark.parametrize(("status", "items"), [(StoreStatus.partial, 3), (StoreStatus.error, 0)])
+def test_detected_store_read_as_generic_gets_the_stop_note_appended(status, items):
+    result = _tokenless_result(status, items, stop_note=DROUGHT)
+    assert result.hint == f"{READ_AS_GENERIC}; {DROUGHT}"
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {
+            "status": StoreStatus.no_response,
+            "via_proxy": True,
+            "responses_by_status": {407: 1},
+            "finish_reason": "bail",
+        },
+        {"status": StoreStatus.no_response, "via_proxy": True},
+        {"status": StoreStatus.error, "challenge": "managed", "finish_reason": "bail"},
+    ],
+    ids=["proxy 407", "proxy unreachable", "challenge"],
+)
+def test_proxy_and_challenge_hints_come_before_why_a_store_was_read_as_generic(kwargs):
+    result = _tokenless_result(**kwargs)
+    # The same store read by its own platform: that hint has no reason to append
+    other = dataclasses.replace(result, platform="bigcommerce", detection_note=None)
+    assert other.hint.startswith(
+        ("the proxy", "requests went through a proxy", "the store answered")
+    )
+    assert NO_TOKEN_NOTE not in other.hint
+    assert result.hint == f"{other.hint}; {READ_AS_GENERIC}"
+
+
+def test_challenge_only_detections_homepage_got_is_left_out_of_the_generic_reason():
+    result = _tokenless_result(
+        StoreStatus.error, challenge="managed", challenged_homepage_only=True
+    )
+    assert result.hint == READ_AS_GENERIC
