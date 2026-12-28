@@ -60,6 +60,7 @@ from shopify_spy._results import (
     StoreResult,
     StoreStatus,
     fallback_hint,
+    read_as_generic,
 )
 from shopify_spy._skill import SkillInstallError, bundled_skill_dir
 from shopify_spy._skill import install as install_skill
@@ -1406,7 +1407,9 @@ def _print_done(
     else:
         console.print(f"[green]Done! Scraped {total} item(s).[/green]")
     if not multi and stores:
-        if stores[0].detection == "detected":
+        if read_as_generic(stores[0]):
+            console.print(f"  {stores[0].detection_note}; read as generic.")
+        elif stores[0].detection == "detected":
             console.print(f"  Platform: {stores[0].platform} (detected)")
         elif stores[0].detection == "not_detected":
             console.print("  No platform detected; read as generic.")
@@ -1435,7 +1438,7 @@ def _print_store_warnings(out: Console, stores: list[StoreResult]) -> None:
 
 def _display_status(store: StoreResult) -> str:
     """Per-store summary text: the item count, or why there were none, then the
-    platform when it was detected."""
+    platform when it was detected, and why a detected store was read as generic."""
     if store.status == StoreStatus.error:
         text = "failed"
     elif store.items > 0:
@@ -1443,6 +1446,8 @@ def _display_status(store: StoreResult) -> str:
         text = f"{store.items} items{escape(source)}"
     else:
         text = store.status.label
+    if read_as_generic(store):
+        return f"{text} (generic: {store.detection_note})"
     if store.detection == "detected":
         return f"{text} ({store.platform})"
     if store.detection == "not_detected":

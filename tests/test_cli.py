@@ -2008,6 +2008,65 @@ def test_auto_multi_store_summary_names_each_platform(cli):
     assert "plain.com: 1 items (generic: no platform detected)" in run.stdout
 
 
+NO_TOKEN_NOTE = "BigCommerce detected, but the homepage exposes no Storefront API token"
+
+
+def tokenless_bigcommerce(host: str, n: int) -> dict:
+    """A BigCommerce store without a homepage token: n product pages in its sitemap."""
+    home = '<html><head><meta name="platform" content="bigcommerce.stencil"></head></html>'
+    return {
+        **generic_store(host, n),
+        f"https://{host}/": (200, home, {"content-type": "text/html"}),
+    }
+
+
+def test_auto_run_says_why_a_bigcommerce_store_was_read_as_generic(cli):
+    run = cli(tokenless_bigcommerce("store.com", 2), "--platform", "auto", "store.com")
+
+    assert run.exit_code == 0
+    assert f"  {NO_TOKEN_NOTE}; read as generic." in run.stdout
+    assert "(detected)" not in run.stdout
+    assert "No platform detected" not in run.stdout
+    assert run.stdout.count(NO_TOKEN_NOTE) == 1  # no hint repeats it once there are items
+    [entry] = run.status()["urls"]
+    assert (entry["platform"], entry["detection"], entry["suggested_platform"]) == (
+        "generic",
+        "detected",
+        None,
+    )
+    assert entry["hint"] == f"{NO_TOKEN_NOTE}; read as a generic store"
+
+
+def test_auto_multi_store_summary_says_why_a_store_was_read_as_generic(cli):
+    routes = merge(shop("shop.com", 2), tokenless_bigcommerce("bc.com", 1))
+    run = cli(routes, "--platform", "auto", "https://shop.com", "https://bc.com")
+
+    assert run.exit_code == 0
+    assert "shop.com: 2 items (shopify)" in run.stdout
+    assert f"bc.com: 1 items (generic: {NO_TOKEN_NOTE})" in run.stdout
+
+
+def test_auto_tokenless_bigcommerce_store_blocked_by_robots_keeps_the_status_hint(cli):
+    disallow = "".join(f"Disallow: {path}\n" for path in SITEMAP_PATHS)
+    routes = {
+        **tokenless_bigcommerce("store.com", 1),
+        "https://store.com/robots.txt": (200, f"User-agent: *\n{disallow}"),
+    }
+    run = cli(routes, "--platform", "auto", "store.com")
+
+    assert run.exit_code == 1
+    assert "--ignore-robots" in run.stdout
+    hint = f"{NO_TOKEN_NOTE}; read as a generic store"
+    assert f"store.com: {hint}" in run.stdout
+    [entry] = run.status()["urls"]
+    assert (entry["code"], entry["platform"], entry["detection"], entry["hint"]) == (
+        "robots_blocked",
+        "generic",
+        "detected",
+        hint,
+    )
+
+
 def test_auto_unmarked_store_blocked_by_robots_keeps_the_status_hint(cli):
     disallow = "".join(f"Disallow: {path}\n" for path in SITEMAP_PATHS)
     routes = {
