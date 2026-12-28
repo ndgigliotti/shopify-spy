@@ -98,7 +98,11 @@ select = [
     "F",      # pyflakes
     "I",      # isort
     "UP",     # pyupgrade
+    "PLR0915", # too many statements
 ]
+
+[tool.ruff.lint.pylint]
+max-statements = 50
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
