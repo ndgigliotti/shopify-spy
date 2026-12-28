@@ -2035,6 +2035,17 @@ def test_auto_run_says_why_a_bigcommerce_store_was_read_as_generic(cli):
     assert entry["hint"] == f"{NO_TOKEN_NOTE}; read as a generic store"
 
 
+def test_auto_summary_says_once_why_a_partial_store_was_read_as_generic(cli):
+    routes = {**tokenless_bigcommerce("store.com", 2), "https://store.com/p/1": (503, "")}
+    run = cli(routes, "--platform", "auto", "store.com")
+
+    [entry] = run.status()["urls"]
+    assert entry["stop_note"] is not None
+    assert entry["hint"] == f"{NO_TOKEN_NOTE}; read as a generic store; {entry['stop_note']}"
+    assert run.stdout.count(NO_TOKEN_NOTE) == 1
+    assert f"store.com: {entry['stop_note']}" in run.stdout
+
+
 def test_auto_multi_store_summary_says_why_a_store_was_read_as_generic(cli):
     routes = merge(shop("shop.com", 2), tokenless_bigcommerce("bc.com", 1))
     run = cli(routes, "--platform", "auto", "https://shop.com", "https://bc.com")

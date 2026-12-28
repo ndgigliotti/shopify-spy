@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import json
 import logging
 import re
@@ -1462,11 +1463,19 @@ def _store_hints(stores: list[StoreResult]) -> list[str]:
 
     A Shopify store's myshopify.com host hint is left out once it has items, since
     the summary already shows where they came from, even when the store then failed.
+    So is why a detected store with items was read as generic.
     """
-    return [
-        f"{escape(_host(s.input_url))}: {escape(s.hint)}"
+    hints = [
+        # Without the detection note, the hint is just the stop note or challenge advice
+        (s, dataclasses.replace(s, detection_note=None).hint)
+        if s.items > 0 and read_as_generic(s)
+        else (s, s.hint)
         for s in stores
-        if s.hint is not None
+    ]
+    return [
+        f"{escape(_host(s.input_url))}: {escape(hint)}"
+        for s, hint in hints
+        if hint is not None
         and (
             s.items == 0
             or (
