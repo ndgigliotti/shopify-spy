@@ -607,7 +607,9 @@ class StoreContext:
     items: int = 0  # items emitted so far (maintained by the runner)
     item_limit: int | None = None  # the runner stops the store at this many items
     # Set when the store looks like another platform, or "generic" when the platform
-    # is right but its catalog API can't read the store (BigCommerce Catalyst)
+    # is right but its catalog API can't read the store: a BigCommerce Catalyst store with
+    # the platform given (under "auto" it is read as generic), or a Wix site without the
+    # Stores app
     suggested_platform: str | None = None
     # Why the store has no item yet, reported if --bail stops it
     no_item_reason: str | None = None
@@ -623,7 +625,8 @@ class StoreContext:
     # With platform "auto": "detected", "not_detected" (read as generic) or "failed"
     # (no verdict); None when the platform was given
     detection: str | None = None
-    # What left detection without a verdict, or made its generic one doubtful
+    # What left detection without a verdict, or made its generic one doubtful, or why a
+    # detected BigCommerce store was read as generic
     detection_note: str | None = None
     detection_seconds: float | None = None  # how long a detection that ended took
     platform: str | None = None  # the adapter that ran, set by the runner
@@ -664,6 +667,12 @@ class StoreContext:
     def has_prefetched(self, url: str) -> bool:
         """Whether a response is prefetched for ``url``, without taking it."""
         return url in self._prefetched
+
+    def peek_prefetched(self, url: str) -> Response | None:
+        """The response prefetched for ``url``, or None, without taking it or joining
+        its request's counts to the store's."""
+        entry = self._prefetched.get(url)
+        return None if entry is None else entry[0]
 
     def take_prefetched(self, url: str, *, count: bool, success: bool = False) -> Response | None:
         """Pop the response prefetched for ``url``, or None.

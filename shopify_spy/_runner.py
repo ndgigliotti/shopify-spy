@@ -98,12 +98,26 @@ async def _auto(ctx: StoreContext, emit: Emit) -> bool:
                 _PLATFORM_NAMES[platform],
                 "products=False and collections=True have" if ignored else "products=False has",
             )
+        if platform == "bigcommerce" and _lacks_token(ctx):
+            # Decided before the BigCommerce adapter runs: it would join the homepage's
+            # counts to the store's, which could change the status generic ends with
+            logger.info(
+                "%s: %s; reading its product pages as generic", ctx.url, bigcommerce.NO_TOKEN_NOTE
+            )
+            platform = ctx.platform = "generic"
+            ctx.detection_note = bigcommerce.NO_TOKEN_NOTE
         if platform not in _REUSES_PREFETCHED:
             ctx.drop_prefetched()
         return await ADAPTERS[platform](ctx, emit)
     finally:
         # Runner.states keeps every finished store's context for the whole run
         ctx.drop_prefetched()
+
+
+def _lacks_token(ctx: StoreContext) -> bool:
+    """Whether detection fetched a BigCommerce homepage that exposes no API token."""
+    homepage = ctx.peek_prefetched(f"{ctx.url}/")
+    return homepage is not None and bigcommerce.exposes_no_token(homepage)
 
 
 ADAPTERS["auto"] = _auto

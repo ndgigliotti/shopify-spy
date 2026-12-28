@@ -4,6 +4,15 @@
 
 ### Fixed
 
+- With `--platform auto`, a store detected as BigCommerce whose homepage exposes no
+  Storefront API token is read as `generic`, from its product pages, instead of
+  ending `failed` with no items. Its `platform` is `generic` and its `detection`
+  `detected`, and the summary, the hint and `StoreResult.detection_note` say
+  `BigCommerce detected, but the homepage exposes no Storefront API token`.
+  `--platform bigcommerce`, expired or rejected tokens and `/graphql` failures end
+  as before ([Platform detection](docs/troubleshooting.md#platform-detection),
+  [#217](https://github.com/ndgigliotti/shopify-spy/issues/217)).
+
 - A host slowed by a rate limit speeds up again by elapsed time, not by request
   count, so a fast host no longer returns to the refused pace within about a
   minute. It takes about three minutes of normal answers to return to that pace,

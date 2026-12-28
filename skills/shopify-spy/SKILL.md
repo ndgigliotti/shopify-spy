@@ -92,7 +92,9 @@ know it, or when a store's hint or `detection: failed` says to.
   read: a page that stopped the pager, WooCommerce variations without prices,
   product pages that answered 404.
   It can be set on an `ok` store too; report it to the user with the items.
-- A store with no platform detected is read as `generic`.
+- A store with no platform detected is read as `generic`. So is a BigCommerce
+  store whose homepage exposes no API token, when `--platform` is left out: its
+  `platform` is `generic`, `detection` is `detected`, and the hint says why.
 - `--no-products` applies to Shopify stores only. `--collections` reads
   Shopify collections, or adds each Wix product's category names.
 
