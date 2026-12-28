@@ -375,6 +375,10 @@ def test_not_detected_bail_hint_gets_the_stop_note_appended():
 # --- A detected store read as generic -------------------------------------------------
 
 READ_AS_GENERIC = f"{NO_TOKEN_NOTE}; read as a generic store"
+READ_AS_GENERIC_FAILED = (
+    f"{READ_AS_GENERIC} after 1.2s of detection; name the store's platform if the detection "
+    "is wrong"
+)
 
 
 def _tokenless_result(status, items=0, **kwargs):
@@ -388,9 +392,9 @@ def _tokenless_result(status, items=0, **kwargs):
         (StoreStatus.ok, 3, "finished"),
         (StoreStatus.ok, 1, "item_limit"),
         (StoreStatus.partial, 3, "bail"),
+        (StoreStatus.error, 3, "error"),
         (StoreStatus.empty, 0, "finished"),
-        (StoreStatus.robots_blocked, 0, "finished"),
-        (StoreStatus.error, 0, "error"),
+        (StoreStatus.error, 0, "shutdown"),
         (StoreStatus.stopped, 0, "shutdown"),
         (StoreStatus.stopped, 0, "closed"),
     ],
@@ -398,6 +402,17 @@ def _tokenless_result(status, items=0, **kwargs):
 def test_detected_store_read_as_generic_says_why(status, items, finish_reason):
     result = _tokenless_result(status, items, finish_reason=finish_reason)
     assert result.hint == READ_AS_GENERIC
+
+
+@pytest.mark.parametrize(
+    ("status", "finish_reason"),
+    [(StoreStatus.robots_blocked, "finished"), (StoreStatus.error, "error")],
+)
+def test_detected_store_read_as_generic_that_failed_says_to_name_the_platform(
+    status, finish_reason
+):
+    result = _tokenless_result(status, finish_reason=finish_reason)
+    assert result.hint == READ_AS_GENERIC_FAILED
 
 
 def test_detected_store_read_as_generic_that_timed_out_says_to_raise_bail():
@@ -408,10 +423,13 @@ def test_detected_store_read_as_generic_that_timed_out_says_to_raise_bail():
     )
 
 
-@pytest.mark.parametrize(("status", "items"), [(StoreStatus.partial, 3), (StoreStatus.error, 0)])
-def test_detected_store_read_as_generic_gets_the_stop_note_appended(status, items):
+@pytest.mark.parametrize(
+    ("status", "items", "hint"),
+    [(StoreStatus.partial, 3, READ_AS_GENERIC), (StoreStatus.error, 0, READ_AS_GENERIC_FAILED)],
+)
+def test_detected_store_read_as_generic_gets_the_stop_note_appended(status, items, hint):
     result = _tokenless_result(status, items, stop_note=DROUGHT)
-    assert result.hint == f"{READ_AS_GENERIC}; {DROUGHT}"
+    assert result.hint == f"{hint}; {DROUGHT}"
 
 
 @pytest.mark.parametrize(
@@ -443,4 +461,4 @@ def test_challenge_only_detections_homepage_got_is_left_out_of_the_generic_reaso
     result = _tokenless_result(
         StoreStatus.error, challenge="managed", challenged_homepage_only=True
     )
-    assert result.hint == READ_AS_GENERIC
+    assert result.hint == READ_AS_GENERIC_FAILED

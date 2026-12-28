@@ -878,6 +878,12 @@ def raise_bail(run):
     return f" after {took:.1f}s of detection, then scraping found no item within bail; raise bail"
 
 
+def name_platform(run):
+    """How the hint of a tokenless store that failed without an item ends."""
+    took = store_of(run).detection_seconds
+    return f" after {took:.1f}s of detection; name the store's platform if the detection is wrong"
+
+
 def assert_read_as_generic(run, runs, *, lead="", tail=""):
     """The store was read as generic once, and its hint says why, between ``lead`` and
     ``tail``."""
@@ -946,7 +952,7 @@ def test_tokenless_bigcommerce_store_gets_one_bail_after_detection(auto_runs, ba
 
 def test_tokenless_bigcommerce_store_with_nothing_to_read_is_an_error(auto_runs):
     detected, pinned = both(lambda: {HOME: bc_homepage()}, "generic")
-    assert_read_as_generic(detected, auto_runs)
+    assert_read_as_generic(detected, auto_runs, tail=name_platform(detected))
     assert store_of(detected).status == store_of(pinned).status == "error"
     assert detected[2].count(HOME) == 1
 
@@ -954,7 +960,7 @@ def test_tokenless_bigcommerce_store_with_nothing_to_read_is_an_error(auto_runs)
 def test_tokenless_bigcommerce_store_with_disallowed_sitemaps_is_robots_blocked(auto_runs):
     robots = "User-agent: *\n" + "".join(f"Disallow: {path}\n" for path in SITEMAP_PATHS)
     detected, pinned = both(lambda: tokenless_store(**{ROBOTS: (200, robots)}), "generic")
-    assert_read_as_generic(detected, auto_runs)
+    assert_read_as_generic(detected, auto_runs, tail=name_platform(detected))
     assert store_of(detected).status == store_of(pinned).status == "robots_blocked"
     assert sitemap_requests(detected[2]) == []
 

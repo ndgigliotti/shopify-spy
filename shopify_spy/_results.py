@@ -283,14 +283,17 @@ def detection_hint(store: StoreResult) -> str | None:
     items and didn't fail, once a detected one has items or didn't fail, or after a
     shutdown, which isn't the store's doing. A detected store read as generic always
     has one, since it says how the store was read rather than why it failed."""
+    stopped = store.finish_reason in ("shutdown", "closed")
     if read_as_generic(store):
         reason = _generic_reason(store)
+        took = store.detection_seconds
+        after = "" if took is None else f" after {took:.1f}s of detection"
         if store.finish_reason == "bail" and store.items == 0:
-            took = store.detection_seconds
-            after = "" if took is None else f" after {took:.1f}s of detection"
             return f"{reason}{after}, then scraping found no item within bail; raise bail"
+        if store.failed and store.items == 0 and not stopped:
+            # Weak markers can take another platform's store for BigCommerce
+            return f"{reason}{after}; name the store's platform if the detection is wrong"
         return reason
-    stopped = store.finish_reason in ("shutdown", "closed")
     note = f" ({store.detection_note})" if store.detection_note else ""
     bail = store.finish_reason == "bail"
     took = "" if store.detection_seconds is None else f" in {store.detection_seconds:.1f}s"

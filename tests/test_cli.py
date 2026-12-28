@@ -2054,15 +2054,15 @@ def test_auto_tokenless_bigcommerce_store_blocked_by_robots_keeps_the_status_hin
 
     assert run.exit_code == 1
     assert "--ignore-robots" in run.stdout
-    hint = f"{NO_TOKEN_NOTE}; read as a generic store"
-    assert f"store.com: {hint}" in run.stdout
     [entry] = run.status()["urls"]
-    assert (entry["code"], entry["platform"], entry["detection"], entry["hint"]) == (
+    assert (entry["code"], entry["platform"], entry["detection"]) == (
         "robots_blocked",
         "generic",
         "detected",
-        hint,
     )
+    assert entry["hint"].startswith(f"{NO_TOKEN_NOTE}; read as a generic store after ")
+    assert entry["hint"].endswith("; name the store's platform if the detection is wrong")
+    assert f"store.com: {entry['hint']}" in run.stdout
 
 
 def test_auto_unmarked_store_blocked_by_robots_keeps_the_status_hint(cli):
