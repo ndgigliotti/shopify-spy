@@ -22,7 +22,7 @@ class StoreStatus(StrEnum):
     forbidden = "forbidden"  # HTTP 403 after retries
     not_found = "not_found"  # HTTP 404 on the platform endpoint and fallback
     robots_blocked = "robots_blocked"  # robots.txt disallowed the needed URLs
-    rate_limited = "rate_limited"  # HTTP 429 after retries
+    rate_limited = "rate_limited"  # HTTP 429 or 430 after retries
     unavailable = "unavailable"  # HTTP 5xx after retries (outage, maintenance)
     tls_error = "tls_error"  # certificate verification failed
     no_response = "no_response"  # DNS or connection failures, or a proxy that refused (407)
@@ -119,7 +119,7 @@ class StoreResult:
     query_disallowed: bool = False
     responses_by_status: dict[int, int] = field(default_factory=dict)
     robots_disallowed: int = 0
-    # Requests that ended on a 429, of any kind but images (robots.txt's too)
+    # Requests that ended on a 429 or 430, of any kind but images (robots.txt's too)
     rate_limited_requests: int = 0
     images_failed: int = 0
     # Browser profile switches after a 403 or 429
@@ -136,8 +136,8 @@ class StoreResult:
     duration: float = 0.0
     # Requests went through a proxy (proxy=, proxies= or the environment)
     via_proxy: bool = False
-    # Origins whose robots.txt couldn't be fetched (no answer, or a 5xx or 429 with no
-    # rules in its body), so their rules weren't applied
+    # Origins whose robots.txt couldn't be fetched (no answer, or a 5xx, 429 or 430 with
+    # no rules in its body), so their rules weren't applied
     robots_unreachable: list[str] = field(default_factory=list)
     # With platform "auto": "detected", "not_detected" (read as generic) or "failed"
     # (no verdict: detection was refused, failed or stopped, and the status says why);
@@ -397,9 +397,9 @@ def diagnose(
     Blocking causes only count if the store never got a 2xx: a 403 recovered by a UA
     swap, or the products.json 404 that triggers the sitemap fallback, isn't why a
     store that also got a 2xx came up empty. A refusal (robots.txt, 403) wins over a
-    429, a 429 over a bot-check page under another status (which isn't a 2xx), and
-    that over a 404, which may only be a fallback's (a rate-limited products.json
-    falls back to the sitemap). 5xx errors count last. A 429 counts
+    rate limit (429 or 430), that over a bot-check page under another status (which
+    isn't a 2xx), and that over a 404, which may only be a fallback's (a rate-limited
+    products.json falls back to the sitemap). 5xx errors count last. A rate limit counts
     only if retries didn't get past it (``stats.rate_limits``, which includes
     robots.txt, probe and fallback requests): then a store that ran out of time with no
     items is rate limited too.
@@ -408,12 +408,12 @@ def diagnose(
         return StoreStatus.error
     if items > 0:
         return StoreStatus.partial if truncated else StoreStatus.ok
-    # Stopped by the caller, maybe mid-retry: a 429 or 5xx then isn't the store's last word
+    # Stopped by the caller, maybe mid-retry: a 429, 430 or 5xx then isn't the store's last word
     stopped = finish_reason in ("closed", "shutdown")
     if stats.successes == 0 and (blocked := _blocking_cause(stats, stopped)) is not None:
         return blocked
     if finish_reason == "bail":
-        # Retries and host pauses after a 429 use up --bail, even with some 2xx
+        # Retries and host pauses after a rate limit use up --bail, even with some 2xx
         return StoreStatus.rate_limited if stats.rate_limits > 0 else StoreStatus.timed_out
     if stopped:
         # Stopped by the caller (break, close(), Ctrl-C), possibly before it started

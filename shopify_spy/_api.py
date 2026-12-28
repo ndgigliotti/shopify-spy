@@ -553,9 +553,9 @@ _SCRAPE_DOC = """
             through the Wix Stores storefront catalog API, with the visitor token
             the site serves its own store pages, in the site's default language and
             currency (``source="catalog_api"``). That API is undocumented; when it
-            fails, refuses (a 403 or a challenge, not a 429) or lists no products,
-            the product pages ``/store-products-sitemap.xml`` lists are read for
-            their schema.org data, without following links
+            fails, refuses (a 403 or a challenge, not a 429 or 430) or lists no
+            products, the product pages ``/store-products-sitemap.xml`` lists are
+            read for their schema.org data, without following links
             (``source="product_page"``), and
             ``StoreResult.products_from`` is "product pages". Generic stores (any
             other platform) are read from the product pages listed in their
@@ -630,16 +630,21 @@ _SCRAPE_DOC = """
             (default {concurrent_requests}).
         request_timeout: Seconds allowed for one request, not the whole run
             (default {request_timeout}).
-        retries: Retries for 403/429/5xx responses and network errors (default
+        retries: Retries for 403/429/430/5xx responses and network errors (default
             {retries}). A 403 or 429 may also switch the store's identity (see
-            ``rotate``), and a 429 or 503 pauses and slows every request to that
-            host. A Retry-After up to 60s is waited out before the retry; a longer
+            ``rotate``); a 430, Shopify's rate-limit or security rejection, doesn't
+            unless it is a challenge page. A 429, 430 or 503 pauses and slows every
+            request to that host. A slowed host takes about three minutes of normal
+            answers to return to the pace it was refused at, and about three more
+            for each further halving of its delay, so several limits in a row take
+            longer to undo.
+            A Retry-After up to 60s is waited out before the retry; a longer
             one isn't retried early: the host is paused for it, the request ends as
             if its retries ran out
-            (a store with no successful response is ``rate_limited`` after a 429,
-            ``unavailable`` after a 503), and the pause is logged as a WARNING on
-            the ``shopify_spy`` logger (which prints nothing until the caller
-            configures logging).
+            (a store with no successful response is ``rate_limited`` after a 429
+            or 430, ``unavailable`` after a 503), and the pause is logged as a
+            WARNING on the ``shopify_spy`` logger (which prints nothing until the
+            caller configures logging).
         user_agent: Fixed User-Agent, never swapped. It turns impersonation off:
             plain requests through curl_cffi with no browser profile, exactly this
             user agent and HTTP/1.1. Can't be combined with an ``impersonate``
@@ -652,8 +657,8 @@ _SCRAPE_DOC = """
             whatever user agent is sent; with a ``user_agent``, that agent's group
             applies too, and the more restrictive wins (disallowed by either, the
             longer Crawl-delay). A robots.txt that can't be fetched (no answer, or
-            a final 5xx or 429 whose body holds no rules) applies no rules; it is
-            logged as a WARNING and listed in ``StoreResult.robots_unreachable``.
+            a final 5xx, 429 or 430 whose body holds no rules) applies no rules; it
+            is logged as a WARNING and listed in ``StoreResult.robots_unreachable``.
             False ignores the disallow rules and the Crawl-delay and Request-rate
             alike; Retry-After still applies, the throttle does unless
             ``throttle=False``, and the generic adapter still reads robots.txt's
@@ -752,8 +757,8 @@ _SCRAPE_DOC = """
             Hostnames aren't resolved for the refusal of non-public addresses.
 
     Failures: a store fails when it is blocked (403, robots.txt), rate limited
-    (429), not found, unavailable (5xx), times out, can't be reached, or errors
-    (status ``error``: an unexpected error, a Shopify store whose sitemap lists
+    (429 or 430), not found, unavailable (5xx), times out, can't be reached, or
+    errors (status ``error``: an unexpected error, a Shopify store whose sitemap lists
     products but none could be read, a Magento store whose ``/graphql`` answered
     without products and whose product pages gave none, with the GraphQL message
     and the product pages' outcome in ``StoreResult.errors``, a

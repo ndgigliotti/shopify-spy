@@ -1622,16 +1622,21 @@ def test_diagnose_zero_items(cli):
     assert "The store may be empty" in run.stdout
 
 
-def test_diagnose_429(cli):
-    """A store that only answered 429 failed; it isn't empty."""
-    routes = {products_url("store.com"): (429, ""), sitemap_url("store.com"): (429, "")}
+@pytest.mark.parametrize("status", [429, 430])
+def test_diagnose_rate_limited(cli, status):
+    """A store that only answered 429 or 430 failed; it isn't empty."""
+    routes = {products_url("store.com"): (status, ""), sitemap_url("store.com"): (status, "")}
     run = cli(routes, "store.com")
 
     assert run.exit_code == 1
     assert run.status()["urls"][0]["code"] == "rate_limited"
     assert _single_status(run) == "rate limited (429)"
     # products.json and the sitemap
-    assert "2 request(s) ended on HTTP 429 (Too Many Requests)" in run.stdout
+    hint = (
+        "2 request(s) ended on HTTP 429 (Too Many Requests) or 430 (Shopify's "
+        "rate-limit or security rejection)"
+    )
+    assert hint in " ".join(run.stdout.split())
     assert "--concurrent" in run.stdout
     assert "The store may be empty" not in run.stdout
 

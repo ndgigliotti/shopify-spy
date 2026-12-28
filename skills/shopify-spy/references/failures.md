@@ -25,7 +25,7 @@ Read the hint first: it is specific to the store and usually names the fix.
 | `forbidden` | The store refused (403), also after one retry as another browser profile, or answered with a bot-check page (a Cloudflare challenge or PerimeterX block page, under any status; `challenge` names it). Report it; don't try to get around it. |
 | `not_found` | 404s only. Check the URL, then the platform: a store read with the wrong platform usually ends here. Follow the hint or `suggested_platform`. |
 | `robots_blocked` | robots.txt disallows what the scrape needs. Stop and tell the user. `--ignore-robots` (`respect_robots_txt=False`) reads it anyway, but only the user can decide that; ask first. |
-| `rate_limited` | 429s. Retry later, once, not in a loop; with throttling on and, if it repeats, a higher `--min-delay`. Never lower the delay or turn throttling off. |
+| `rate_limited` | 429s, or Shopify's 430s. Retry later, once, not in a loop; with throttling on and, if it repeats, a higher `--min-delay`. Never lower the delay or turn throttling off. |
 | `unavailable` | 5xx errors, often an outage. Retry later, once. |
 | `tls_error` | The certificate failed verification. Behind a company proxy, the user can point `SSL_CERT_FILE` at its CA. `--insecure` (`verify_tls=False`) turns checking off; ask the user first. |
 | `no_response` | DNS, connection or proxy failure. Check the URL resolves. If a proxy is in use, the hint says to check it; the user fixes the proxy variable or proxy file, never you. With a proxy list, every proxy having failed (bad credentials, unreachable) ends the remaining stores here; the log names each benched line. |

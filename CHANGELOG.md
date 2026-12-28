@@ -13,6 +13,25 @@
   as before ([Platform detection](docs/troubleshooting.md#platform-detection),
   [#217](https://github.com/ndgigliotti/shopify-spy/issues/217)).
 
+- A host slowed by a rate limit speeds up again by elapsed time, not by request
+  count, so a fast host no longer returns to the refused pace within about a
+  minute. It takes about three minutes of normal answers to return to that pace,
+  and about three more for each further halving of the delay
+  ([Rate limiting](docs/troubleshooting.md#rate-limiting), [#215](https://github.com/ndgigliotti/shopify-spy/issues/215)).
+
+- A 430, Shopify's rate-limit or security rejection, counts as a rate limit: it
+  pauses and slows the host, honors `Retry-After` and is retried, without
+  switching the browser profile or proxy (a challenge page is handled as before,
+  whatever its status). A store that only answers 430 now ends `rate_limited`, a
+  failure, rather than `empty`, and WooCommerce and Wix stores don't fall back to
+  product pages on one
+  ([Rate limiting](docs/troubleshooting.md#rate-limiting), [#215](https://github.com/ndgigliotti/shopify-spy/issues/215)).
+
+- Quick redirects, 304s and 404s lower the auto-throttle delay as a 200 does, so
+  a crawl with many of them no longer stays slow until the next 200. Errors still
+  don't lower it, and neither does a bot-check page, whatever its status
+  ([#215](https://github.com/ndgigliotti/shopify-spy/issues/215)).
+
 ## 0.8.1
 
 ### Fixed

@@ -4,8 +4,8 @@ A product lists each variation only by ID and attribute values. The Store API al
 lists variations as products of their own (with their prices, SKU and stock), so each
 page's variations are fetched in one batch filtered by parent and merged into it.
 
-When the Store API's first page is unusable (an error status other than a 429 rate
-limit, no product list, a failed request or robots.txt), product pages are read
+When the Store API's first page is unusable (an error status other than a 429 or 430
+rate limit, no product list, a failed request or robots.txt), product pages are read
 instead: their URLs come from the WordPress REST API's product listing or, failing
 that, the product sitemaps, and each page's schema.org JSON-LD becomes a partial
 item in the Store API's shape, with a variable product's variations from the page's
@@ -27,6 +27,7 @@ from shopify_spy import _jsonld as jsonld
 from shopify_spy import _sitemap as sitemap
 from shopify_spy._fetch import Response
 from shopify_spy._jsonld import OUT_OF_STOCK  # noqa: F401 (still importable from here)
+from shopify_spy._policy import TOO_MANY_REQUESTS_STATUSES
 from shopify_spy._session import (
     FALLBACK,
     Emit,
@@ -131,7 +132,8 @@ async def _store_api(ctx: StoreContext, emit: Emit) -> bool | None:
             if page == 1:
                 # Asked to slow down: a page per product would multiply the load. A
                 # 503 still falls back, since it's usually the API alone that's down
-                return False if response is not None and response.status == 429 else None
+                limited = response is not None and response.status in TOO_MANY_REQUESTS_STATUSES
+                return False if limited else None
             ctx.note("store_api", f"stopped at {url} (page {page}): {products}")
             return False
         assert response is not None
@@ -474,7 +476,7 @@ def _past_last_page(response: Response) -> bool:
 
 def _refusal(status: int) -> bool:
     """Whether a failed status means the store won't serve the listing at all."""
-    return status < 500 and status not in (408, 429)
+    return status < 500 and status != 408 and status not in TOO_MANY_REQUESTS_STATUSES
 
 
 def _int(value: str | None) -> int | None:
