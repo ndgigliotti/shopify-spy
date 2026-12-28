@@ -187,14 +187,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def _rate_limited_or_unavailable(self, path, count):
         if path == "/robots.txt":
             return self._send(404)
-        status = 429 if "rate_limited" in self.scenario else 503
+        if self.scenario == "shopify_430":  # Shopify's own rate limit or security rejection
+            status = 430
+        else:
+            status = 429 if "rate_limited" in self.scenario else 503
         return self._send(status, headers={"Retry-After": "0"})
-
-    def _shopify_430(self, path, count):
-        # Shopify's own rate limit or security rejection
-        if path == "/robots.txt":
-            return self._send(404)
-        return self._send(430, headers={"Retry-After": "0"})
 
     def _woo_fallback_rate_limited(self, path, count):
         if path == "/robots.txt" or path.startswith("/wp-json/wc/store/"):
@@ -321,7 +318,7 @@ SCENARIOS = {
     "headless_myshopify": _Handler._headless_myshopify,
     "headless_product_pages": _Handler._headless_product_pages,
     "rate_limited": _Handler._rate_limited_or_unavailable,
-    "shopify_430": _Handler._shopify_430,
+    "shopify_430": _Handler._rate_limited_or_unavailable,
     "unavailable": _Handler._rate_limited_or_unavailable,
     "woo_rate_limited": _Handler._rate_limited_or_unavailable,
     "woo_unavailable": _Handler._rate_limited_or_unavailable,
