@@ -1490,9 +1490,9 @@ def _rate_limited_hint(stores: list[StoreResult]) -> str:
     # Requests, not responses: robots.txt's aren't in responses_by_status
     n = sum(s.rate_limited_requests for s in stores if s.status == StoreStatus.rate_limited)
     return (
-        f"{n} request(s) ended on HTTP 429 (Too Many Requests) or 430 (Shopify's rate limit). "
-        "The store is rate limiting requests; retry later, with a lower "
-        "[bold]--concurrent[/bold] and AutoThrottle on."
+        f"{n} request(s) ended on HTTP 429 (Too Many Requests) or 430 (Shopify's "
+        "rate-limit or security rejection). The store is rate limiting requests; retry "
+        "later, with a lower [bold]--concurrent[/bold] and AutoThrottle on."
     )
 
 

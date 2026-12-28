@@ -1631,7 +1631,10 @@ def test_diagnose_rate_limited(cli, status):
     assert run.status()["urls"][0]["code"] == "rate_limited"
     assert _single_status(run) == "rate limited (429)"
     # products.json and the sitemap
-    hint = "2 request(s) ended on HTTP 429 (Too Many Requests) or 430 (Shopify's rate limit)"
+    hint = (
+        "2 request(s) ended on HTTP 429 (Too Many Requests) or 430 (Shopify's "
+        "rate-limit or security rejection)"
+    )
     assert hint in " ".join(run.stdout.split())
     assert "--concurrent" in run.stdout
     assert "The store may be empty" not in run.stdout
