@@ -46,6 +46,7 @@ from shopify_spy._policy import (
     RATE_LIMIT_STATUSES,
     ROBOTS_TOKEN,
     ROTATE_ON_STATUSES,
+    TOO_MANY_REQUESTS_STATUSES,
     HostSlot,
     IdentityPool,
     IdentitySnapshot,
@@ -55,6 +56,7 @@ from shopify_spy._policy import (
     ThrottleSettings,
     challenge_kind,
     is_challenge,
+    is_normal_answer,
     now,
     parse_retry_after,
 )
@@ -166,7 +168,7 @@ class RequestKind:
     dedupe: bool = True  # skip a URL this store already requested
     # A 403 or 429 may switch the store's browser profile; without it a 403 is final
     rotate: bool = True
-    # A 429 counts toward StoreStats.rate_limits: its pause holds up the store's data
+    # A 429 or 430 counts toward StoreStats.rate_limits: its pause holds up the store's data
     # (images come after the data they belong to)
     rate_limits: bool = True
     success: bool = True  # a 2xx counts toward StoreStats.successes
@@ -180,8 +182,8 @@ class RequestKind:
     # The statuses that may switch the profile, narrowing the retry policy's (None
     # keeps all of them); a 403 left out is final, as with rotate=False
     rotate_on: frozenset[int] | None = None
-    # False ends the request on a 429 or 503 it would retry, after the switch and the
-    # pause of the host that retry would have had, so the caller can send it later
+    # False ends the request on a 429, 430 or 503 it would retry, after the switch and
+    # the pause of the host that retry would have had, so the caller can send it later
     retry_rate_limits: bool = True
     # Leaves the host's turn to a rate-limit retry waiting to be sent, even one whose
     # rate limit came while this request already waited for its turn
@@ -480,7 +482,7 @@ async def _fetch_robots(
         return rules, landed
     if is_challenge(response):
         return RobotsRules(None, unreachable=f"bot-check page ({response.status})"), landed
-    if response.status >= 500 or response.status == 429:
+    if response.status >= 500 or response.status in TOO_MANY_REQUESTS_STATUSES:
         return RobotsRules(response.text, unreachable=f"HTTP {response.status}"), landed
     return rules, landed
 
@@ -527,7 +529,7 @@ class StoreStats:
     successes: int = 0  # 2xx responses, bot-check pages left out
     challenged: int = 0  # bot-check pages (_policy.is_challenge), any status
     by_status: Counter[int] = field(default_factory=Counter)
-    # Requests that ended on a 429, of any kind but images
+    # Requests that ended on a 429 or 430, of any kind but images
     rate_limits: int = 0
     robots_disallowed: int = 0
     duplicates: int = 0
@@ -1039,8 +1041,7 @@ class StoreSession:
         whether to swap the store's identity before the retry. ``proxy_took``: the
         proxy list answers this refusal (``_swap_with_proxy`` switches the profile
         along with it), so it puts no profile on trial or on the host's refused list."""
-        # A bot-check page is never a normal answer, whatever its status
-        if not challenge and (status < 400 or status == 404):
+        if is_normal_answer(status, challenge):
             self.identity.answered(sent)
             if kind.probe:
                 kind.probe.profiles.answered(
@@ -1101,7 +1102,7 @@ class StoreSession:
             # browser identity, and every transport sends Request.proxy
             refusal = status in ROTATE_ON_STATUSES and kind.may_rotate_on(status)
         if not refusal:
-            if not challenge and (status < 400 or status == 404):
+            if is_normal_answer(status, challenge):
                 proxy.answered(route)
                 if kind.probe:
                     kind.probe.routes.answered(
@@ -1323,9 +1324,9 @@ class StoreSession:
         route = sent.route
         if self._proxy_response(route, response):
             return None
-        if route is None or response.status != 407:
-            slot.adjust(response.latency, response.status, sent.at)
         challenge = is_challenge(response)
+        if route is None or response.status != 407:
+            slot.adjust(response.latency, response.status, sent.at, challenge=challenge)
         self._count_response(response, kind, stats, challenge)
         logger.debug(
             "%s %s -> %d in %.2fs (attempt %d, %s)",
@@ -1362,7 +1363,13 @@ class StoreSession:
         return _Retry(retry_after, rate_limited, str(response.status))
 
     def _after_error(
-        self, url: str, kind: RequestKind, stats: StoreStats, sent: _Sent, attempt: int
+        self,
+        url: str,
+        kind: RequestKind,
+        stats: StoreStats,
+        slot: HostSlot,
+        sent: _Sent,
+        attempt: int,
     ) -> _Retry | None:
         """How to retry after a transport error, or None to resend at once on another
         proxy line; raises RequestFailed when the error ends the request."""
@@ -1371,6 +1378,7 @@ class StoreSession:
         benched = None if sent.route is None else self._proxy_error(sent.route, error)
         if benched:
             return None
+        slot.note_outcome(False, sent.at)
         self._count_error(error, kind, stats)
         logger.debug("Error fetching %s: %s", url, error)
         # A benched last line won't come back
@@ -1390,7 +1398,7 @@ class StoreSession:
     ) -> Response | _Retry | None:
         if isinstance(sent.outcome, Response):
             return self._after_response(url, kind, stats, slot, sent, attempt)
-        return self._after_error(url, kind, stats, sent, attempt)
+        return self._after_error(url, kind, stats, slot, sent, attempt)
 
     async def _fetch_with_retries(
         self,
@@ -1408,8 +1416,8 @@ class StoreSession:
         if not await self._cleared(url, kind, stats):
             return None
         slot = self.registry.slot(url, kind.slot)
-        # Whether a 429 is this request's last word: retries used up, or a shutdown (or
-        # --bail, for a wait without Retry-After) cut its wait short
+        # Whether a 429 or 430 is this request's last word: retries used up, or a shutdown
+        # (or --bail, for a wait without Retry-After) cut its wait short
         limited = False
         hold: RetryHold | None = None
         try:
@@ -1422,7 +1430,7 @@ class StoreSession:
                     )
                     step = self._after_send(url, kind, stats, slot, sent, attempt)
                 except RequestFailed:
-                    # The request ends on its own error, not a 429 an earlier attempt got
+                    # The request ends on its own error, not an earlier attempt's rate limit
                     limited = False
                     raise
                 # A bench resend skips backoff and keeps its retries: the store wasn't
@@ -1430,7 +1438,10 @@ class StoreSession:
                 if step is None:
                     limited = False
                     continue
-                limited = isinstance(sent.outcome, Response) and sent.outcome.status == 429
+                limited = (
+                    isinstance(sent.outcome, Response)
+                    and sent.outcome.status in TOO_MANY_REQUESTS_STATUSES
+                )
                 if isinstance(step, Response):
                     return step
                 delay, excused_until = self._retry_delay(

@@ -35,7 +35,13 @@ from shopify_spy import _shopify as shopify
 from shopify_spy import _wix as wix
 from shopify_spy import _woocommerce as woocommerce
 from shopify_spy._fetch import Response
-from shopify_spy._policy import RATE_LIMIT_STATUSES, is_challenge, now, parse_retry_after
+from shopify_spy._policy import (
+    RATE_LIMIT_STATUSES,
+    TOO_MANY_REQUESTS_STATUSES,
+    is_challenge,
+    now,
+    parse_retry_after,
+)
 from shopify_spy._session import (
     DETECT_HOMEPAGE,
     DETECT_HOMEPAGE_ALONGSIDE,
@@ -105,7 +111,7 @@ WEAK_BIGCOMMERCE = re.compile(r"cdn11\.bigcommerce\.com", re.I)
 WEAK_SHOPIFY = re.compile(r"cdn\.shopify\.com", re.I)
 
 # Statuses that refuse rather than answer, with any 5xx
-_REFUSALS = frozenset({403, 407, 429})
+_REFUSALS = TOO_MANY_REQUESTS_STATUSES | {403, 407}
 # The platforms with an endpoint probe (step 3), by name; Shopify's was step 1, and
 # BigCommerce, Squarespace and PrestaShop have markers only
 _PROBED = {"woocommerce": "WooCommerce", "magento": "Magento", "wix": "Wix"}
@@ -549,8 +555,8 @@ class _Detection:
         self.waiting_on = f"the {_PROBED[platform]} probe"
         try:
             # Uncounted, an optional check outside any pinned run's diagnosis, but a 429
-            # that ends it counts toward rate_limits, as a PROBE's does: its host pause
-            # holds up the store
+            # or 430 that ends it counts toward rate_limits, as a PROBE's does: its host
+            # pause holds up the store
             response = await self.session.get(f"{self.ctx.url}{path}", kind=DETECT_PROBE)
         except RequestFailed:
             return _NO_RESPONSE
@@ -570,7 +576,7 @@ async def detect(ctx: StoreContext) -> str | None:
     when its adapter takes it (``StoreContext.take_prefetched``); on a failed
     verdict, the homepage's, and the /products.json probe's unless the homepage got an
     HTTP error response; when detection is cancelled or raises, only the counted requests in
-    flight's. An uncounted endpoint probe joins only a 429 that ended it, as
+    flight's. An uncounted endpoint probe joins only a 429 or 430 that ended it, as
     ``rate_limits``.
 
     Without a verdict, or with a generic one after a request was refused, failed or

@@ -625,8 +625,10 @@ def test_store_api_json_without_product_list_falls_back():
     assert [i["slug"] for i in items] == ["hat"]
 
 
-def test_rate_limited_store_api_does_not_fall_back():
-    _, _, fetcher = scrape_woo({woo_url(1): (429, "")})
+@pytest.mark.parametrize("status", [429, 430])
+def test_rate_limited_store_api_does_not_fall_back(status):
+    _, result, fetcher = scrape_woo({woo_url(1): (status, "")})
+    assert result.stores[0].status == "rate_limited"
     assert fetcher.count(wp_list(1)) == 0
     assert fetcher.count(f"{STORE}/wp-sitemap.xml") == 0
 

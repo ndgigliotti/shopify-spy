@@ -73,7 +73,7 @@ Prices are strings in minor currency units: divide by `10^currency_minor_unit` t
 
 When a store's Store API is unavailable on its first page, Shopify Spy reads its product pages instead and turns each page's schema.org `Product` (or `ProductGroup`) data, JSON-LD or microdata, into a partial item in the same shape. These items have `"source": "product_page"`.
 
-- **When it happens:** the first Store API page returns an error status other than a 429 rate limit, the request fails, the answer isn't a product list, or robots.txt disallows it.
+- **When it happens:** the first Store API page returns an error status other than a 429 or 430 rate limit, the request fails, the answer isn't a product list, or robots.txt disallows it.
 - **How pages are found:** through the WordPress REST API's product list (`/wp-json/wp/v2/product`), or the product sitemaps (WordPress core's `/wp-sitemap.xml`, Yoast's or Rank Math's `/sitemap_index.xml`).
 - **What they carry:** only `id`, `name`, `slug`, `permalink`, `sku`, `description`, `images`, `prices`, `on_sale` and `is_in_stock` (plus the added `store`, `platform` and `image_urls`), and the page's structured data in `json_ld` (with its `{"@id": ...}` references resolved). There are no categories or tags.
 - **Product groups:** a `ProductGroup` (Yoast's markup for a variable product) without offers of its own takes its price range from its variants' offers, and is in stock when any variant is.

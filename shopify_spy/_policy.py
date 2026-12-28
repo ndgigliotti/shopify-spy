@@ -25,11 +25,16 @@ DEFAULT_HEADERS = {
 # (falls back to "*"); a custom user agent's group applies too (#80)
 ROBOTS_TOKEN = "shopify-spy"
 
-RETRY_STATUSES = frozenset({500, 502, 503, 504, 522, 524, 408, 429, 403})
+# The statuses that are themselves a rate limit (430 is Shopify's)
+TOO_MANY_REQUESTS_STATUSES = frozenset({429, 430})
+RETRY_STATUSES = frozenset({500, 502, 503, 504, 522, 524, 408, 403}) | TOO_MANY_REQUESTS_STATUSES
 RETRY_MAX_DELAY = 60.0  # longest wait before a retry; a longer Retry-After pauses the host instead
+# Not 430: it can be a security rejection, which a new identity mustn't answer. A
+# bot-check page still moves the store to another proxy, whatever its status
 ROTATE_ON_STATUSES = frozenset({403, 429})
-# "Slow down" responses: they pause the host and raise its delay floor (HostSlot.pause)
-RATE_LIMIT_STATUSES = frozenset({429, 503})
+# "Slow down" responses: they pause the host and raise its delay floor (HostSlot.pause).
+# Not 403, which usually means a block
+RATE_LIMIT_STATUSES = TOO_MANY_REQUESTS_STATUSES | {503}
 # Cloudflare marks its challenge responses with this header; older challenge pages
 # only have the interstitial's title, which on a status other than a refusal also
 # needs the challenge script, so an ordinary page that happens to use the title isn't one
@@ -59,6 +64,12 @@ def is_challenge(response: Response) -> bool:
     if _CHALLENGE_TITLE not in head:
         return False
     return response.status in (403, 429, 503) or _CHALLENGE_SCRIPT in head
+
+
+def is_normal_answer(status: int, challenge: bool) -> bool:
+    """Whether the host served the request: a status below 400 or a 404, and not a
+    bot-check page (``challenge``), which isn't normal under any status."""
+    return not challenge and (status < 400 or status == 404)
 
 
 # The markers Scrapling's _detect_cloudflare checks
@@ -127,7 +138,8 @@ class HostSlot:
     """Per-host concurrency and AutoThrottle state.
 
     The throttle algorithm is adapted from Scrapy's AutoThrottle extension and
-    download slots (https://github.com/scrapy/scrapy, BSD-3-Clause).
+    download slots (https://github.com/scrapy/scrapy, BSD-3-Clause). Unlike Scrapy's,
+    where only a 200 lowers the delay, any normal answer does (``adjust``).
 
     One request leaves the slot per gate pass. While throttling is enabled, passes are
     spaced since the previous request by the larger of the delay and the minimum gap
@@ -137,16 +149,23 @@ class HostSlot:
     image download); it floors the spacing, not the adaptive delay. Without throttling,
     only the Crawl-delay spaces requests, unjittered.
 
-    Rate limits work like TCP congestion control: a rate limit doubles a delay floor
-    (multiplicative decrease of the rate) and each answered request lowers it a
-    little, so the host speeds up gradually until it pushes back again. Once slowed,
-    the host only doubles again after it has answered normally a request sent at the
-    slower rate: refusals before that come from requests sent at the old rate or from
-    a cooldown that refuses everything for a while, and waiting is the answer to both.
+    A rate limit doubles a delay floor (the multiplicative decrease of TCP congestion
+    control). The floor then falls geometrically with the time the host spends
+    answering normally, however many requests that takes: it is back at the refused
+    pace after ``RECOVERY_TIME`` and halves every ``RECOVERY_TIME`` after that, until
+    the host pushes back again. Once slowed, the host only doubles again after it has
+    answered normally a request sent at the slower rate: refusals before that come from
+    requests sent at the old rate or from a cooldown that refuses everything for a
+    while, and waiting is the answer to both. Recovery starts at that answer too.
     Answers to requests sent before the slowdown don't count either way.
     """
 
-    FLOOR_DECAY = 0.98  # per answered request: the floor halves in ~34 of them
+    # Seconds of normal answers before a slowed host is back at the pace it was refused
+    # at, and for each halving of the floor after that
+    RECOVERY_TIME = 180.0
+    MAX_RECOVERY_STEP = 60.0  # the most recovery one answer can credit, in seconds
+    # Stands in for a refused pace near 0, which a geometric fall never reaches
+    MIN_REFUSED_PACE = 0.05
     MIN_RATE_LIMITED_DELAY = 1.0  # a rate limit slows the host to at least this
 
     def __init__(self, concurrency: int, throttle: ThrottleSettings) -> None:
@@ -157,6 +176,13 @@ class HostSlot:
             min(max(throttle.start_delay, 0.0), throttle.max_delay) if throttle.enabled else 0.0
         )
         self.floor = 0.0  # raised by pause(); adjust() never goes below it
+        self._slowed_floor = 0.0  # the floor pause() last set
+        self._refused_pace = 0.0  # the pace that was refused then
+        # The delay before the last answer, if a rate limit (a slow 503 raises it)
+        self._refused_delay: float | None = None
+        self._recovered = 0.0  # seconds of recovery credited since
+        # The last outcome recovery was counted to (None until recovery starts)
+        self._recovered_at: float | None = None
         self.last_seen: float | None = None
         self.paused_until = 0.0
         self.slowed_at = float("-inf")  # when pause() last doubled the delay
@@ -252,24 +278,56 @@ class HostSlot:
             spacing = random.uniform(max(pace * (1 - jitter), spacing), pace * (1 + jitter))
         return spacing
 
-    def adjust(self, latency: float, status: int, sent_at: float = float("inf")) -> None:
+    def adjust(
+        self,
+        latency: float,
+        status: int,
+        sent_at: float = float("inf"),
+        challenge: bool = False,
+    ) -> None:
         """AutoThrottle: move the delay toward latency / target_concurrency.
 
-        ``sent_at`` is the request's send time from wait_turn.
+        Only a normal answer (below 400, or a 404) can lower it. ``sent_at`` is the
+        request's send time from wait_turn. ``challenge``: the answer is a bot-check
+        page, which isn't normal under any status.
         """
-        if status < 400 or status == 404:  # answered normally (403/430 are blocks)
-            self.floor *= self.FLOOR_DECAY
-            if sent_at >= self.slowed_at:
-                self.answered_since_slowdown = True
-        if not self.throttle.enabled or status == 429:
-            return  # pause() handles 429s; a quick refusal says nothing about load
+        normal = is_normal_answer(status, challenge)
+        self.note_outcome(normal, sent_at)
+        self._refused_delay = self.delay if status in RATE_LIMIT_STATUSES else None
+        if not self.throttle.enabled or status in TOO_MANY_REQUESTS_STATUSES:
+            return  # slowing down for a rate limit is pause()'s job; its latency isn't load
         target = latency / self.throttle.target_concurrency
         new = max(target, (self.delay + target) / 2.0)
         new = min(max(new, self.floor, self.crawl_delay), self.throttle.max_delay)
-        # A non-200 response must not make us faster (errors can be quick to arrive)
-        if status != 200 and new <= self.delay:
+        # An error or bot-check page must not make us faster (they can be quick to arrive)
+        if not normal and new <= self.delay:
             return
         self.delay = new
+
+    def note_outcome(self, normal: bool, sent_at: float) -> None:
+        """Count a request's outcome toward recovery from a rate limit. ``normal`` is
+        False for an error, a timeout or a reset connection included."""
+        if sent_at < self.slowed_at:
+            return
+        self.answered_since_slowdown |= normal
+        if self.floor and self.answered_since_slowdown:
+            self._recover(normal)
+
+    def _recover(self, normal: bool) -> None:
+        """Ease the floor for the time since the last outcome; an error earns none.
+
+        The floor is computed from the total recovery, not step by step, so it doesn't
+        depend on how answers divide the time.
+        """
+        since, self._recovered_at = self._recovered_at, now()
+        if not normal or since is None:
+            return
+        self._recovered += min(self._recovered_at - since, self.MAX_RECOVERY_STEP)
+        share = self._recovered / self.RECOVERY_TIME
+        if share < 1:
+            self.floor = self._slowed_floor * (self._refused_pace / self._slowed_floor) ** share
+        else:
+            self.floor = self._refused_pace * 0.5 ** (share - 1)
 
     def pause(self, seconds: float, image: bool = False) -> None:
         """Hold every request to this host for ``seconds`` and slow it down.
@@ -277,9 +335,9 @@ class HostSlot:
         For a rate limit: otherwise only the limited request waits, while the host's
         other requests keep arriving and use up their own retries. The doubled delay
         becomes the host's floor, so AutoThrottle can't jump straight back to the
-        rate that was refused (``image`` if an image download was refused). It doubles
-        again only once the host has answered at the slower rate (see the class
-        docstring).
+        rate that was refused (``image`` if an image download was refused): the floor
+        eases back to it over ``RECOVERY_TIME``. It doubles again only once the host has
+        answered at the slower rate (see the class docstring).
         """
         self.paused_until = max(self.paused_until, now() + seconds)
         if not self.answered_since_slowdown:
@@ -288,7 +346,14 @@ class HostSlot:
             # Double the refused pace: the minimum gap can hold the spacing above the delay
             pace = max(self.delay, self._min_gap(image))
             doubled = max(pace * 2, self.throttle.start_delay, self.MIN_RATE_LIMITED_DELAY)
-            self.delay = self.floor = min(doubled, self.throttle.max_delay)
+            self.delay = self.floor = self._slowed_floor = min(doubled, self.throttle.max_delay)
+            if self._refused_delay is not None:
+                pace = max(self._refused_delay, self._min_gap(image))
+            # max_delay can clamp the floor to the refused pace or below it: it then
+            # holds for RECOVERY_TIME before it falls
+            self._refused_pace = min(max(pace, self.MIN_REFUSED_PACE), self.floor)
+            self._recovered = 0.0
+            self._recovered_at = None
         self.slowed_at = now()
         self.answered_since_slowdown = False
 
