@@ -1363,7 +1363,13 @@ class StoreSession:
         return _Retry(retry_after, rate_limited, str(response.status))
 
     def _after_error(
-        self, url: str, kind: RequestKind, stats: StoreStats, sent: _Sent, attempt: int
+        self,
+        url: str,
+        kind: RequestKind,
+        stats: StoreStats,
+        slot: HostSlot,
+        sent: _Sent,
+        attempt: int,
     ) -> _Retry | None:
         """How to retry after a transport error, or None to resend at once on another
         proxy line; raises RequestFailed when the error ends the request."""
@@ -1372,6 +1378,7 @@ class StoreSession:
         benched = None if sent.route is None else self._proxy_error(sent.route, error)
         if benched:
             return None
+        slot.note_outcome(False, sent.at)
         self._count_error(error, kind, stats)
         logger.debug("Error fetching %s: %s", url, error)
         # A benched last line won't come back
@@ -1391,7 +1398,7 @@ class StoreSession:
     ) -> Response | _Retry | None:
         if isinstance(sent.outcome, Response):
             return self._after_response(url, kind, stats, slot, sent, attempt)
-        return self._after_error(url, kind, stats, sent, attempt)
+        return self._after_error(url, kind, stats, slot, sent, attempt)
 
     async def _fetch_with_retries(
         self,

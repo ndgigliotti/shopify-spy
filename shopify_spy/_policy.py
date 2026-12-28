@@ -172,7 +172,7 @@ class HostSlot:
         self._slowed_floor = 0.0  # the floor pause() last set
         self._refused_pace = 0.0  # the pace that was refused then
         self._recovered = 0.0  # seconds of recovery credited since
-        # The last answer recovery was counted to (None until recovery starts)
+        # The last outcome recovery was counted to (None until recovery starts)
         self._recovered_at: float | None = None
         self.last_seen: float | None = None
         self.paused_until = 0.0
@@ -283,10 +283,7 @@ class HostSlot:
         page, which isn't normal under any status.
         """
         normal = not challenge and (status < 400 or status == 404)
-        if sent_at >= self.slowed_at:
-            self.answered_since_slowdown = self.answered_since_slowdown or normal
-            if self.floor and self.answered_since_slowdown:
-                self._recover(normal)
+        self.note_outcome(normal, sent_at)
         if not self.throttle.enabled or status in TOO_MANY_REQUESTS_STATUSES:
             return  # slowing down for a rate limit is pause()'s job; its latency isn't load
         target = latency / self.throttle.target_concurrency
@@ -297,8 +294,17 @@ class HostSlot:
             return
         self.delay = new
 
+    def note_outcome(self, normal: bool, sent_at: float) -> None:
+        """Count a request's outcome toward recovery from a rate limit. ``normal`` is
+        False for an error, a timeout or a reset connection included."""
+        if sent_at < self.slowed_at:
+            return
+        self.answered_since_slowdown |= normal
+        if self.floor and self.answered_since_slowdown:
+            self._recover(normal)
+
     def _recover(self, normal: bool) -> None:
-        """Ease the floor for the time since the last answer; an error earns none.
+        """Ease the floor for the time since the last outcome; an error earns none.
 
         The floor is computed from the total recovery, not step by step, so it doesn't
         depend on how answers divide the time.

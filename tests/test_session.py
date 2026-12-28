@@ -1064,6 +1064,22 @@ async def test_transport_error_retried_then_succeeds():
     assert session.stats.transport_errors == {"FetchTimeout": 1}
 
 
+@pytest.mark.parametrize("error", [FetchTimeout("slow"), FetchConnectionError("reset")])
+async def test_time_that_ends_in_a_transport_error_earns_no_recovery(error):
+    registry = HostRegistry(
+        concurrent_requests=16,
+        throttle=ThrottleSettings(start_delay=0.0, min_delay=0.0, max_delay=0.1),
+        respect_robots_txt=False,
+    )
+    session, _ = make_session({f"{STORE}/p": Seq([error, (200, "ok")])}, registry=registry)
+    slot = registry.slot(STORE)
+    slot.pause(0)
+    slot.adjust(0.0, 200)  # recovery starts
+    slot._recovered_at -= 60.0  # a minute ago
+    assert (await get(session, f"{STORE}/p")).status == 200
+    assert slot.floor == pytest.approx(0.1, abs=0.001)
+
+
 async def test_transport_error_exhausted_raises_request_failed():
     session, fetcher = make_session({f"{STORE}/p": FetchConnectionError("reset")})
     with pytest.raises(RequestFailed) as excinfo:
