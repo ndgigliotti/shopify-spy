@@ -80,18 +80,40 @@ def test_adjust_clamped_to_max_delay():
     assert s.delay == 2.0
 
 
-def test_adjust_non_200_never_decreases():
+@pytest.mark.parametrize("status", [200, 301, 304, 307, 404])
+def test_fast_normal_answer_lowers_the_delay(status):
+    # A redirect, an unchanged page or a missing one is still the host answering fine
     s = slot(start_delay=1.0)
-    s.adjust(0.1, 500)
+    s.adjust(0.2, status)
+    assert s.delay == pytest.approx(0.6)
+
+
+@pytest.mark.parametrize("status", [403, 410, 429, 430, 500, 503])
+def test_fast_error_never_lowers_the_delay(status):
+    s = slot(start_delay=1.0)
+    s.adjust(0.1, status)
     assert s.delay == 1.0
-    s.adjust(4.0, 502)
+
+
+@pytest.mark.parametrize("status", [200, 307, 403, 404, 503])
+def test_fast_bot_check_page_never_lowers_the_delay(status):
+    s = slot(start_delay=1.0)
+    s.adjust(0.1, status, challenge=True)
+    assert s.delay == 1.0
+
+
+@pytest.mark.parametrize("status", [404, 502, 503])
+def test_slow_answer_raises_the_delay_whatever_its_status(status):
+    s = slot(start_delay=1.0)
+    s.adjust(4.0, status)
     assert s.delay == pytest.approx(4.0)
 
 
 def test_adjust_matches_scrapy_over_a_sequence():
     s = slot(start_delay=1.0, max_delay=5.0, target_concurrency=2.0)
     expected = 1.0
-    for latency, status in [(0.1, 200), (3.0, 200), (0.4, 404), (12.0, 502), (0.0, 200)]:
+    # No fast 404 or 3xx here: those lower our delay, while Scrapy's only falls on a 200
+    for latency, status in [(0.1, 200), (3.0, 200), (0.4, 500), (12.0, 502), (0.0, 200)]:
         s.adjust(latency, status)
         expected = scrapy_adjust(expected, latency, status, 2.0, 5.0)
         assert s.delay == pytest.approx(expected)
@@ -651,10 +673,11 @@ async def test_wait_turn_honors_a_pause_imposed_while_spacing(no_jitter):
     assert loop.time() - t0 >= 0.3
 
 
-def test_adjust_ignores_429_but_follows_slow_503():
-    # pause() owns 429s; a slow 503 still says the host is overloaded
+@pytest.mark.parametrize("status", [429, 430])
+def test_adjust_ignores_a_slow_rate_limit_but_follows_a_slow_503(status):
+    # A rate limit's latency isn't load; a slow 503 still says the host is overloaded
     s = slot(start_delay=1.0)
-    s.adjust(30.0, 429)
+    s.adjust(30.0, status)
     assert s.delay == 1.0
     s.adjust(12.0, 503)
     assert s.delay == 12.0
@@ -669,6 +692,22 @@ def test_floor_eases_only_when_the_host_answered_normally(clock):
     for blocked in (500, 403, 430):  # errors and blocks aren't a reason to speed up
         answer(s, clock, every=30, seconds=30, status=blocked)
     assert s.floor == eased
+
+
+@pytest.mark.parametrize("status", [200, 307])
+def test_bot_check_page_neither_starts_nor_advances_recovery(clock, status):
+    s = slot(start_delay=1.0, max_delay=60.0)
+    s.pause(0)
+    for _ in range(3):
+        clock.t += 30.0
+        s.adjust(0.05, status, challenge=True)
+    assert not s.answered_since_slowdown
+    s.adjust(0.05, 200)  # recovery starts here
+    clock.t += 30.0
+    s.adjust(0.05, status, challenge=True)
+    assert s.floor == s.delay == 2.0
+    answer(s, clock, every=30, seconds=30)
+    assert s.floor == pytest.approx(1.782, abs=0.001)
 
 
 async def test_pause_without_throttle_keeps_zero_delay():

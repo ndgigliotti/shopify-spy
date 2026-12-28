@@ -28,6 +28,8 @@ ROBOTS_TOKEN = "shopify-spy"
 RETRY_STATUSES = frozenset({500, 502, 503, 504, 522, 524, 408, 429, 403})
 RETRY_MAX_DELAY = 60.0  # longest wait before a retry; a longer Retry-After pauses the host instead
 ROTATE_ON_STATUSES = frozenset({403, 429})
+# The statuses that are themselves a rate limit (430 is Shopify's)
+TOO_MANY_REQUESTS_STATUSES = frozenset({429, 430})
 # "Slow down" responses: they pause the host and raise its delay floor (HostSlot.pause)
 RATE_LIMIT_STATUSES = frozenset({429, 503})
 # Cloudflare marks its challenge responses with this header; older challenge pages
@@ -127,7 +129,8 @@ class HostSlot:
     """Per-host concurrency and AutoThrottle state.
 
     The throttle algorithm is adapted from Scrapy's AutoThrottle extension and
-    download slots (https://github.com/scrapy/scrapy, BSD-3-Clause).
+    download slots (https://github.com/scrapy/scrapy, BSD-3-Clause). Unlike Scrapy's,
+    where only a 200 lowers the delay, any normal answer does (``adjust``).
 
     One request leaves the slot per gate pass. While throttling is enabled, passes are
     spaced since the previous request by the larger of the delay and the minimum gap
@@ -264,23 +267,31 @@ class HostSlot:
             spacing = random.uniform(max(pace * (1 - jitter), spacing), pace * (1 + jitter))
         return spacing
 
-    def adjust(self, latency: float, status: int, sent_at: float = float("inf")) -> None:
+    def adjust(
+        self,
+        latency: float,
+        status: int,
+        sent_at: float = float("inf"),
+        challenge: bool = False,
+    ) -> None:
         """AutoThrottle: move the delay toward latency / target_concurrency.
 
-        ``sent_at`` is the request's send time from wait_turn.
+        Only a normal answer (below 400, or a 404) can lower it. ``sent_at`` is the
+        request's send time from wait_turn. ``challenge``: the answer is a bot-check
+        page, which isn't normal under any status.
         """
-        normal = status < 400 or status == 404  # 403/430 are blocks
+        normal = not challenge and (status < 400 or status == 404)
         if sent_at >= self.slowed_at:
             self.answered_since_slowdown = self.answered_since_slowdown or normal
             if self.floor and self.answered_since_slowdown:
                 self._recover(normal)
-        if not self.throttle.enabled or status == 429:
-            return  # pause() handles 429s; a quick refusal says nothing about load
+        if not self.throttle.enabled or status in TOO_MANY_REQUESTS_STATUSES:
+            return  # slowing down for a rate limit is pause()'s job; its latency isn't load
         target = latency / self.throttle.target_concurrency
         new = max(target, (self.delay + target) / 2.0)
         new = min(max(new, self.floor, self.crawl_delay), self.throttle.max_delay)
-        # A non-200 response must not make us faster (errors can be quick to arrive)
-        if status != 200 and new <= self.delay:
+        # An error or bot-check page must not make us faster (they can be quick to arrive)
+        if not normal and new <= self.delay:
             return
         self.delay = new
 

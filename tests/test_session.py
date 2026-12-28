@@ -1155,6 +1155,31 @@ async def test_429_pauses_the_whole_host():
     assert (await first).status == 200
 
 
+@pytest.mark.parametrize(
+    ("answer", "lowers"),
+    [
+        ((304, ""), True),
+        ((404, "gone"), True),
+        ((500, ""), False),
+        (BOT_CHECK, False),
+        ((200, PERIMETERX_PAGE), False),
+    ],
+    ids=["304", "404", "500", "bot-check-307", "bot-check-200"],
+)
+async def test_only_a_normal_answer_lowers_the_throttle_delay(answer, lowers):
+    registry = HostRegistry(
+        concurrent_requests=16,
+        throttle=ThrottleSettings(start_delay=5.0),
+        respect_robots_txt=False,
+    )
+    session, _ = make_session(
+        {f"{STORE}/p": answer}, retry=RetryPolicy(retries=0), registry=registry
+    )
+    assert (await get(session, f"{STORE}/p")).status == answer[0]
+    delay = registry.slot(STORE).delay
+    assert delay < 5.0 if lowers else delay == 5.0
+
+
 async def test_429_without_retries_left_still_slows_the_host():
     registry = HostRegistry(
         concurrent_requests=16,

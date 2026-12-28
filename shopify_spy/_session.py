@@ -1323,9 +1323,9 @@ class StoreSession:
         route = sent.route
         if self._proxy_response(route, response):
             return None
-        if route is None or response.status != 407:
-            slot.adjust(response.latency, response.status, sent.at)
         challenge = is_challenge(response)
+        if route is None or response.status != 407:
+            slot.adjust(response.latency, response.status, sent.at, challenge=challenge)
         self._count_response(response, kind, stats, challenge)
         logger.debug(
             "%s %s -> %d in %.2fs (attempt %d, %s)",
