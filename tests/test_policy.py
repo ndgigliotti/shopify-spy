@@ -80,18 +80,40 @@ def test_adjust_clamped_to_max_delay():
     assert s.delay == 2.0
 
 
-def test_adjust_non_200_never_decreases():
+@pytest.mark.parametrize("status", [200, 301, 304, 307, 404])
+def test_fast_normal_answer_lowers_the_delay(status):
+    # A redirect, an unchanged page or a missing one is still the host answering fine
     s = slot(start_delay=1.0)
-    s.adjust(0.1, 500)
+    s.adjust(0.2, status)
+    assert s.delay == pytest.approx(0.6)
+
+
+@pytest.mark.parametrize("status", [403, 410, 429, 430, 500, 503])
+def test_fast_error_never_lowers_the_delay(status):
+    s = slot(start_delay=1.0)
+    s.adjust(0.1, status)
     assert s.delay == 1.0
-    s.adjust(4.0, 502)
+
+
+@pytest.mark.parametrize("status", [200, 307, 403, 404, 503])
+def test_fast_bot_check_page_never_lowers_the_delay(status):
+    s = slot(start_delay=1.0)
+    s.adjust(0.1, status, challenge=True)
+    assert s.delay == 1.0
+
+
+@pytest.mark.parametrize("status", [404, 502, 503])
+def test_slow_answer_raises_the_delay_whatever_its_status(status):
+    s = slot(start_delay=1.0)
+    s.adjust(4.0, status)
     assert s.delay == pytest.approx(4.0)
 
 
 def test_adjust_matches_scrapy_over_a_sequence():
     s = slot(start_delay=1.0, max_delay=5.0, target_concurrency=2.0)
     expected = 1.0
-    for latency, status in [(0.1, 200), (3.0, 200), (0.4, 404), (12.0, 502), (0.0, 200)]:
+    # No fast 404 or 3xx here: those lower our delay, while Scrapy's only falls on a 200
+    for latency, status in [(0.1, 200), (3.0, 200), (0.4, 500), (12.0, 502), (0.0, 200)]:
         s.adjust(latency, status)
         expected = scrapy_adjust(expected, latency, status, 2.0, 5.0)
         assert s.delay == pytest.approx(expected)
@@ -382,7 +404,24 @@ def clock(monkeypatch):
     return Clock
 
 
-async def test_pause_sets_a_floor_that_eases_back_down():
+def answer(s, clock, every, seconds, status=200):
+    """Answer a request quickly every ``every`` seconds, for ``seconds``."""
+    for _ in range(round(seconds / every)):
+        clock.t += every
+        s.adjust(0.05, status)
+
+
+def recovering_slot(clock, refused=1.0, **throttle) -> HostSlot:
+    """A slot rate limited at a ``refused`` pace whose recovery starts now: it has
+    just answered normally at the slower rate."""
+    s = slot(**{"start_delay": 1.0, "max_delay": 60.0} | throttle)
+    s.delay = refused
+    s.pause(0)
+    s.adjust(0.05, 200)
+    return s
+
+
+def test_pause_sets_a_floor_that_eases_back_down(clock):
     # Fast responses after a rate limit must not jump back to the refused rate,
     # but the host recovers gradually
     s = slot(start_delay=1.0, max_delay=60.0)
@@ -390,12 +429,169 @@ async def test_pause_sets_a_floor_that_eases_back_down():
     s.pause(0)
     assert s.delay == s.floor == 1.0  # doubled 0.4, raised to start_delay
     s.adjust(latency=0.05, status=200)
-    assert s.delay == pytest.approx(0.98)  # straight to the decayed floor, not 0.05
-    for _ in range(33):
-        s.adjust(latency=0.05, status=200)
-    assert s.floor == pytest.approx(0.5, abs=0.02)  # halves in ~34 successes
-    s.adjust(latency=0.05, status=429)
-    assert s.floor == pytest.approx(0.5, abs=0.02)  # only successes lower it
+    assert s.delay == s.floor == 1.0  # held at the floor, not halfway to 0.05
+    answer(s, clock, every=10, seconds=90)
+    assert s.delay == s.floor == pytest.approx(0.2**0.5)
+    answer(s, clock, every=10, seconds=90)
+    assert s.delay == s.floor == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize("every", [0.5, 30.0])
+def test_recovery_depends_on_time_not_request_count(clock, every):
+    s = recovering_slot(clock)
+    answer(s, clock, every, seconds=120)
+    assert s.floor == pytest.approx(1.260, abs=0.001)
+
+
+def test_floor_reaches_the_refused_pace_after_the_recovery_time_then_halves(clock):
+    s = recovering_slot(clock)
+    assert s.floor == 2.0
+    for _ in range(17):
+        answer(s, clock, every=10, seconds=10)
+        assert s.floor > 1.0
+    answer(s, clock, every=10, seconds=10)
+    assert s.floor == pytest.approx(1.0)
+    answer(s, clock, every=10, seconds=180)
+    assert s.floor == pytest.approx(0.5)
+
+
+def test_floor_far_above_the_refused_pace_takes_as_long_to_reach_it(clock):
+    # The 1 s minimum after a rate limit is ten times this refused pace, not double
+    s = recovering_slot(clock, refused=0.1, min_delay=0.1)
+    assert s.floor == 1.0
+    answer(s, clock, every=0.1, seconds=60)
+    assert s.floor == pytest.approx(0.464, abs=0.001)
+    answer(s, clock, every=0.1, seconds=119)
+    assert s.floor > 0.1
+    answer(s, clock, every=0.1, seconds=1)
+    assert s.floor == pytest.approx(0.1)
+
+
+def test_slow_503_eases_back_to_the_pace_it_refused_not_its_latency(clock):
+    s = slot(start_delay=1.0, max_delay=60.0)
+    s.adjust(20.0, 503)
+    s.pause(0)
+    assert s.floor == 40.0
+    s.adjust(0.05, 200)
+    answer(s, clock, every=10, seconds=170)
+    assert s.floor > 1.0
+    answer(s, clock, every=10, seconds=10)
+    assert s.floor == pytest.approx(1.0)
+
+
+def test_floor_clamped_by_max_delay_still_takes_the_recovery_time(clock):
+    s = recovering_slot(clock, refused=55.0)
+    assert s.floor == 60.0
+    answer(s, clock, every=10, seconds=90)
+    assert s.floor == pytest.approx(57.45, abs=0.01)
+    answer(s, clock, every=10, seconds=90)
+    assert s.floor == pytest.approx(55.0)
+    answer(s, clock, every=10, seconds=180)
+    assert s.floor == pytest.approx(27.5)
+
+
+def test_floor_holds_when_the_refused_pace_was_already_max_delay(clock):
+    # There was no room to slow down, so easing at once would beat the refused rate
+    s = recovering_slot(clock, refused=60.0)
+    for _ in range(18):
+        assert s.floor == pytest.approx(60.0)
+        answer(s, clock, every=10, seconds=10)
+    assert s.floor == pytest.approx(60.0)
+    answer(s, clock, every=10, seconds=180)
+    assert s.floor == pytest.approx(30.0)
+
+
+def test_repeated_limits_recover_in_time_proportional_to_the_doublings(clock):
+    s = recovering_slot(clock)
+    for _ in range(3):
+        s.pause(0)
+        s.adjust(0.05, 200)
+    assert s.floor == 16.0
+    answer(s, clock, every=10, seconds=180)
+    assert s.floor == pytest.approx(8.0)
+    answer(s, clock, every=10, seconds=540)
+    assert s.floor == pytest.approx(1.0)
+
+
+def test_a_limit_during_recovery_doubles_the_current_pace_and_restarts_it(clock):
+    s = recovering_slot(clock)
+    answer(s, clock, every=10, seconds=90)
+    refused = s.delay
+    assert refused == pytest.approx(2**0.5)
+    s.pause(0)
+    assert s.floor == pytest.approx(2 * refused)
+    s.adjust(0.05, 200)
+    answer(s, clock, every=10, seconds=170)
+    assert s.floor > refused
+    answer(s, clock, every=10, seconds=10)
+    assert s.floor == pytest.approx(refused)
+
+
+def test_occasional_refusals_at_any_pace_dont_compound_without_bound(clock):
+    s = slot(start_delay=1.0, max_delay=60.0, min_delay=1.0)
+    started = clock.t
+    highest = 0.0
+    for request in range(1, 2001):
+        clock.t += max(s.delay, 1.0)
+        if request % 50:
+            s.adjust(0.05, 200)
+        else:
+            s.adjust(0.05, 503)
+            s.pause(0)
+        highest = max(highest, s.floor)
+    assert highest <= 6.0
+    assert (clock.t - started) / 2000 < 4.0
+
+
+def test_recovery_starts_at_the_first_normal_answer_at_the_slower_rate(clock):
+    s = slot(start_delay=1.0, max_delay=60.0)
+    sent_before = clock.t
+    clock.t += 1.0
+    s.pause(30.0)
+    clock.t += 30.0
+    s.adjust(0.05, 200, sent_at=sent_before)  # answers sent at the old rate
+    clock.t += 30.0
+    s.adjust(0.05, 200, sent_at=sent_before)
+    for _ in range(5):  # a cooldown that refuses everything
+        clock.t += 30.0
+        s.adjust(0.05, 503)
+        s.pause(0)
+    clock.t += 30.0
+    s.adjust(0.05, 200)
+    assert s.floor == 2.0
+    answer(s, clock, every=10, seconds=180)
+    assert s.floor == pytest.approx(1.0)
+
+
+def test_one_answer_after_a_long_silence_credits_a_minute_of_recovery(clock):
+    s = recovering_slot(clock)
+    answer(s, clock, every=3600, seconds=3600)
+    assert s.floor == pytest.approx(1.587, abs=0.001)
+
+
+@pytest.mark.parametrize("status", [403, 429, 430, 500, 503])
+def test_time_that_ends_in_an_error_earns_no_recovery(clock, status):
+    s = recovering_slot(clock)
+    answer(s, clock, every=30, seconds=30, status=status)
+    assert s.floor == s.delay == 2.0
+    answer(s, clock, every=30, seconds=30)
+    assert s.floor == pytest.approx(1.782, abs=0.001)
+
+
+def test_floor_falls_after_a_refusal_at_zero_delay(clock):
+    s = recovering_slot(clock, refused=0.0, start_delay=0.0)
+    assert s.floor == 1.0
+    answer(s, clock, every=10, seconds=90)
+    assert 0.0 < s.floor < 1.0
+    answer(s, clock, every=10, seconds=90)
+    assert s.floor == pytest.approx(HostSlot.MIN_REFUSED_PACE)
+
+
+@pytest.mark.parametrize("throttle", [{"max_delay": 0.0}, {"enabled": False}])
+def test_floor_stays_zero_without_a_delay_to_raise(clock, throttle):
+    s = recovering_slot(clock, refused=0.0, **throttle)
+    answer(s, clock, every=10, seconds=360)
+    assert s.floor == s.delay == 0.0
 
 
 @pytest.mark.parametrize("min_delay", [1.0, 5.0])
@@ -434,7 +630,7 @@ def test_refusal_after_answers_at_the_slower_rate_doubles_again(clock):
     s.pause(1.0)
     s.adjust(0.1, 200)  # the slower rate worked for a while...
     s.pause(1.0)  # ...then was refused too
-    assert s.floor == pytest.approx(2.0 * 0.98 * 2)  # eased once, then doubled
+    assert s.floor == 4.0
 
 
 def test_answers_to_requests_sent_before_the_slowdown_dont_rearm(clock):
@@ -446,10 +642,10 @@ def test_answers_to_requests_sent_before_the_slowdown_dont_rearm(clock):
     for _ in range(3):
         s.pause(1.0)
         s.adjust(0.1, 200, sent_at=sent_before)
-    assert s.floor == pytest.approx(2.0 * 0.98**3)  # doubled once, eased by the 200s
+    assert s.floor == 2.0  # doubled once
     s.adjust(0.1, 200, sent_at=clock.t)  # sent at the slower rate
     s.pause(1.0)
-    assert s.floor == pytest.approx(2.0 * 0.98**4 * 2)
+    assert s.floor == 4.0
 
 
 def test_blocks_and_errors_dont_count_as_answers(clock):
@@ -489,23 +685,41 @@ async def test_wait_turn_honors_a_pause_imposed_while_spacing(no_jitter):
     assert loop.time() - t0 >= 0.3
 
 
-def test_adjust_ignores_429_but_follows_slow_503():
-    # pause() owns 429s; a slow 503 still says the host is overloaded
+@pytest.mark.parametrize("status", [429, 430])
+def test_adjust_ignores_a_slow_rate_limit_but_follows_a_slow_503(status):
+    # A rate limit's latency isn't load; a slow 503 still says the host is overloaded
     s = slot(start_delay=1.0)
-    s.adjust(30.0, 429)
+    s.adjust(30.0, status)
     assert s.delay == 1.0
     s.adjust(12.0, 503)
     assert s.delay == 12.0
 
 
 def test_floor_eases_only_when_the_host_answered_normally(clock):
-    s = slot(start_delay=1.0)
-    s.pause(0)
-    s.adjust(0.05, 404)  # a missing page is still the host answering fine
-    assert s.floor == pytest.approx(2.0 * 0.98)
+    s = recovering_slot(clock)
+    # A missing page is still the host answering fine
+    answer(s, clock, every=30, seconds=30, status=404)
+    eased = s.floor
+    assert eased == pytest.approx(2.0 * 0.5 ** (30 / 180))
     for blocked in (500, 403, 430):  # errors and blocks aren't a reason to speed up
-        s.adjust(0.05, blocked)
-    assert s.floor == pytest.approx(2.0 * 0.98)
+        answer(s, clock, every=30, seconds=30, status=blocked)
+    assert s.floor == eased
+
+
+@pytest.mark.parametrize("status", [200, 307])
+def test_bot_check_page_neither_starts_nor_advances_recovery(clock, status):
+    s = slot(start_delay=1.0, max_delay=60.0)
+    s.pause(0)
+    for _ in range(3):
+        clock.t += 30.0
+        s.adjust(0.05, status, challenge=True)
+    assert not s.answered_since_slowdown
+    s.adjust(0.05, 200)  # recovery starts here
+    clock.t += 30.0
+    s.adjust(0.05, status, challenge=True)
+    assert s.floor == s.delay == 2.0
+    answer(s, clock, every=30, seconds=30)
+    assert s.floor == pytest.approx(1.782, abs=0.001)
 
 
 async def test_pause_without_throttle_keeps_zero_delay():
@@ -612,6 +826,7 @@ def test_should_retry_status():
     retry = RetryPolicy(retries=2)
     assert retry.should_retry_status(503, 0)
     assert retry.should_retry_status(403, 1)
+    assert retry.should_retry_status(430, 1)
     assert not retry.should_retry_status(503, 2)
     assert not retry.should_retry_status(404, 0)
 

@@ -477,6 +477,8 @@ def write_status(
     adapter that ran (``"auto"`` when detection reached no verdict) and ``detection``
     is ``StoreResult.detection``: "detected", "not_detected" (read as generic),
     "failed", or None when the platform was given; both are None for an invalid URL.
+    A detected BigCommerce store whose homepage exposes no API token has ``platform``
+    "generic" with ``detection`` "detected", and its ``hint`` says why.
     ``detection_seconds`` is ``StoreResult.detection_seconds`` rounded to 0.1 s.
     ``proxy`` (``scheme://host:port``, no credentials), ``proxy_line`` (its 1-based
     line in the proxy file or list) and ``proxy_changes`` are the store's

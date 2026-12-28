@@ -60,6 +60,7 @@ from shopify_spy._results import (
     StoreResult,
     StoreStatus,
     fallback_hint,
+    read_as_generic,
 )
 from shopify_spy._skill import SkillInstallError, bundled_skill_dir
 from shopify_spy._skill import install as install_skill
@@ -290,7 +291,8 @@ def scrape(
             "before scraping it: a /products.json products list means Shopify, else the "
             "homepage's markers name the platform, else the WooCommerce Store API and Magento's "
             "GraphQL are probed, and Wix's token endpoint too behind a refused or failed "
-            "homepage; a store with none detected is read as generic, and one whose "
+            "homepage; a store with none detected is read as generic, and so is a detected "
+            "BigCommerce store whose homepage exposes no Storefront API token, while one whose "
             "homepage request fails keeps its status. shopify, woocommerce, magento and "
             "bigcommerce read the platform's own API; magento reads the product pages when "
             "its GraphQL query answers 404, is disallowed by robots.txt or errors. "
@@ -1406,7 +1408,9 @@ def _print_done(
     else:
         console.print(f"[green]Done! Scraped {total} item(s).[/green]")
     if not multi and stores:
-        if stores[0].detection == "detected":
+        if read_as_generic(stores[0]):
+            console.print(f"  {stores[0].detection_note}; read as generic.")
+        elif stores[0].detection == "detected":
             console.print(f"  Platform: {stores[0].platform} (detected)")
         elif stores[0].detection == "not_detected":
             console.print("  No platform detected; read as generic.")
@@ -1429,13 +1433,13 @@ def _print_store_warnings(out: Console, stores: list[StoreResult]) -> None:
             out.print(
                 f"[yellow]Warning: {escape(_host(s.input_url))}: {_display_status(s)}[/yellow]"
             )
-    for hint in _store_hints(stores):
+    for hint in _store_hints(stores, quiet=True):
         out.print(f"  {hint}")
 
 
 def _display_status(store: StoreResult) -> str:
     """Per-store summary text: the item count, or why there were none, then the
-    platform when it was detected."""
+    platform when it was detected, and why a detected store was read as generic."""
     if store.status == StoreStatus.error:
         text = "failed"
     elif store.items > 0:
@@ -1443,6 +1447,8 @@ def _display_status(store: StoreResult) -> str:
         text = f"{store.items} items{escape(source)}"
     else:
         text = store.status.label
+    if read_as_generic(store):
+        return f"{text} (generic: {store.detection_note})"
     if store.detection == "detected":
         return f"{text} ({store.platform})"
     if store.detection == "not_detected":
@@ -1450,17 +1456,22 @@ def _display_status(store: StoreResult) -> str:
     return text
 
 
-def _store_hints(stores: list[StoreResult]) -> list[str]:
+def _store_hints(stores: list[StoreResult], *, quiet: bool = False) -> list[str]:
     """``StoreResult.hint`` of each store that failed, produced nothing or has a stop
     note (a partial generic store's), with its host.
 
     A Shopify store's myshopify.com host hint is left out once it has items, since
     the summary already shows where they came from, even when the store then failed.
+    In quiet mode a partial store with items has no status line, so its hint
+    must still explain why it was read as generic.
     """
+    hints = (
+        (s, s._summary_hint(reason_shown=s.items > 0 and (not quiet or s.failed))) for s in stores
+    )
     return [
-        f"{escape(_host(s.input_url))}: {escape(s.hint)}"
-        for s in stores
-        if s.hint is not None
+        f"{escape(_host(s.input_url))}: {escape(hint)}"
+        for s, hint in hints
+        if hint is not None
         and (
             s.items == 0
             or (
@@ -1487,12 +1498,12 @@ def _responses(stores: list[StoreResult], status: StoreStatus, codes: Container[
 
 
 def _rate_limited_hint(stores: list[StoreResult]) -> str:
-    # Requests, not responses: robots.txt's 429 isn't in responses_by_status
+    # Requests, not responses: robots.txt's aren't in responses_by_status
     n = sum(s.rate_limited_requests for s in stores if s.status == StoreStatus.rate_limited)
     return (
-        f"{n} request(s) ended on HTTP 429 (Too Many Requests). "
-        "The store is rate limiting requests; retry later, with a lower "
-        "[bold]--concurrent[/bold] and AutoThrottle on."
+        f"{n} request(s) ended on HTTP 429 (Too Many Requests) or 430 (Shopify's "
+        "rate-limit or security rejection). The store is rate limiting requests; retry "
+        "later, with a lower [bold]--concurrent[/bold] and AutoThrottle on."
     )
 
 

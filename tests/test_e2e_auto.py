@@ -98,6 +98,14 @@ STORES = {
             "state": {"token": bigcommerce.TOKEN, "homepages": 0, "unauthorized": 0},
         },
     ),
+    # The Stencil platform meta without a Storefront token: read as generic
+    "bigcommerce_no_token": (
+        _with_homepage(
+            generic._Handler,
+            b'<html><head><meta name="platform" content="bigcommerce.stencil"></head></html>',
+        ),
+        {"scenario": "xmlsitemap_php", "hits": []},
+    ),
     "squarespace": (
         _with_homepage(
             squarespace._Handler,
@@ -120,6 +128,7 @@ EXPECTED = {
     "woocommerce": ("ok", "woocommerce", "detected", 1),
     "magento": ("ok", "magento", "detected", len(magento.CATALOG)),
     "bigcommerce": ("ok", "bigcommerce", "detected", len(bigcommerce.CATALOG)),
+    "bigcommerce_no_token": ("ok", "generic", "detected", 2),
     "squarespace": ("ok", "squarespace", "detected", len(squarespace.SLUGS)),
     "prestashop": ("ok", "prestashop", "detected", len(prestashop.PRODUCT_IDS)),
     "wix": ("ok", "wix", "detected", len(wix.CATALOG)),
@@ -192,6 +201,11 @@ def test_auto_reads_each_store_with_its_platform(tmp_path, stores):
     stores, handlers = stores
     result, status = _scrape(tmp_path, list(stores.values()))
     assert _actual(status, stores) == EXPECTED, result.stderr
+    hints = {e["url"]: e["hint"] for e in status["urls"]}
+    assert hints[stores["bigcommerce_no_token"]] == (
+        "BigCommerce detected, but the homepage exposes no Storefront API token; "
+        "read as a generic store"
+    )
 
     items = []
     for output in tmp_path.rglob("*.jsonl"):

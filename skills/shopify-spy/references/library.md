@@ -99,7 +99,9 @@ retry_later = [s.input_url for s in run.result.failed if s.status in ("rate_limi
 - `run.result` exists once iteration ends (here, after `write_items()`).
   Each `StoreResult` has `status`, `items`, `hint`, `platform` (the adapter
   that ran), `detection` (`detected`, `not_detected`, `failed`, or `None` when
-  the platform was given), `detection_note` and `errors`.
+  the platform was given), `detection_note` (what left detection without a
+  verdict or in doubt, or why a detected BigCommerce store was read as
+  `generic`) and `errors`.
 - `run.result.failed` lists the stores whose status is a failure, and
   `run.result.ok` the rest, including `partial`, `empty` (no items) and
   `stopped` stores. Loop over `run.result.stores` to see every status.

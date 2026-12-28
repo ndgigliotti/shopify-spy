@@ -22,7 +22,7 @@ class StoreStatus(StrEnum):
     forbidden = "forbidden"  # HTTP 403 after retries
     not_found = "not_found"  # HTTP 404 on the platform endpoint and fallback
     robots_blocked = "robots_blocked"  # robots.txt disallowed the needed URLs
-    rate_limited = "rate_limited"  # HTTP 429 after retries
+    rate_limited = "rate_limited"  # HTTP 429 or 430 after retries
     unavailable = "unavailable"  # HTTP 5xx after retries (outage, maintenance)
     tls_error = "tls_error"  # certificate verification failed
     no_response = "no_response"  # DNS or connection failures, or a proxy that refused (407)
@@ -102,7 +102,9 @@ class StoreResult:
     complete: bool
     finish_reason: str  # finished, item_limit, bail, shutdown, closed, error
     # Set when the store looks like another platform, or "generic" when the platform
-    # is right but its catalog API can't read the store (BigCommerce Catalyst)
+    # is right but its catalog API can't read the store: a BigCommerce Catalyst store with
+    # the platform given (under "auto" it is read as generic), or a Wix site without the
+    # Stores app
     suggested_platform: str | None = None
     # Where products came from when not the platform's usual source: the host whose
     # bulk products a Shopify store's 404ing /products.json was read from, e.g.
@@ -117,7 +119,7 @@ class StoreResult:
     query_disallowed: bool = False
     responses_by_status: dict[int, int] = field(default_factory=dict)
     robots_disallowed: int = 0
-    # Requests that ended on a 429, of any kind but images (robots.txt's too)
+    # Requests that ended on a 429 or 430, of any kind but images (robots.txt's too)
     rate_limited_requests: int = 0
     images_failed: int = 0
     # Browser profile switches after a 403 or 429
@@ -134,8 +136,8 @@ class StoreResult:
     duration: float = 0.0
     # Requests went through a proxy (proxy=, proxies= or the environment)
     via_proxy: bool = False
-    # Origins whose robots.txt couldn't be fetched (no answer, or a 5xx or 429 with no
-    # rules in its body), so their rules weren't applied
+    # Origins whose robots.txt couldn't be fetched (no answer, or a 5xx, 429 or 430 with
+    # no rules in its body), so their rules weren't applied
     robots_unreachable: list[str] = field(default_factory=list)
     # With platform "auto": "detected", "not_detected" (read as generic) or "failed"
     # (no verdict: detection was refused, failed or stopped, and the status says why);
@@ -143,7 +145,9 @@ class StoreResult:
     detection: str | None = None
     # With "failed", what detection saw before it ended without a verdict, such as "the
     # homepage had no platform markers; the WooCommerce probe was refused (403)"; with
-    # "not_detected", what it couldn't check (a refused or unanswered request), else None
+    # "not_detected", what it couldn't check (a refused or unanswered request); with
+    # "detected", why a BigCommerce store was read as generic (no Storefront API token on
+    # its homepage); else None
     detection_note: str | None = None
     # With platform "auto", the seconds detection took when it ended on its own (with a
     # verdict or a failure), else None. It doesn't count against the chosen adapter's
@@ -171,6 +175,10 @@ class StoreResult:
     @property
     def hint(self) -> str | None:
         """Readable advice, e.g. "looks like WooCommerce; use the woocommerce platform"."""
+        return self._summary_hint(reason_shown=False)
+
+    def _summary_hint(self, *, reason_shown: bool) -> str | None:
+        """Omit the generic fallback reason only if the summary already printed it."""
         if self.suggested_platform == "generic":
             # Set by an adapter that found the platform right but its catalog API
             # unreadable, such as a BigCommerce Catalyst storefront
@@ -185,8 +193,10 @@ class StoreResult:
         # Otherwise a bad proxy reads as every store being down
         if self.via_proxy and self.status in (StoreStatus.no_response, StoreStatus.tls_error):
             if self.responses_by_status.get(407):
-                return "the proxy refused its credentials (407); check the proxy URL"
-            return "requests went through a proxy; check that it is reachable"
+                advice = "the proxy refused its credentials (407); check the proxy URL"
+            else:
+                advice = "requests went through a proxy; check that it is reachable"
+            return advice if reason_shown else _with_generic_reason(self, advice)
         if self.query_disallowed and self.status == StoreStatus.robots_blocked:
             return (
                 "the store's robots.txt disallows URLs with query strings, which covers "
@@ -198,7 +208,10 @@ class StoreResult:
         # fail the store
         got_past = self.challenged_homepage_only and self.detection != "failed"
         if self.challenge is not None and self.failed and not got_past:
-            return challenge_hint(self)
+            advice = challenge_hint(self)
+            return advice if reason_shown else _with_generic_reason(self, advice)
+        if reason_shown and read_as_generic(self):
+            return self.stop_note
         return fallback_hint(self)
 
     def _products_from_hint(self) -> str | None:
@@ -227,15 +240,36 @@ _PRODUCT_PAGES_HINTS = {
 }
 
 
+def read_as_generic(store: StoreResult) -> bool:
+    """Whether a store with a detected platform was read as generic (a BigCommerce
+    homepage without a token); ``detection_note`` then names the platform and why."""
+    return (
+        store.detection == "detected"
+        and store.platform == "generic"
+        and store.detection_note is not None
+    )
+
+
+def _generic_reason(store: StoreResult) -> str:
+    return f"{store.detection_note}; read as a generic store"
+
+
+def _with_generic_reason(store: StoreResult, advice: str) -> str:
+    """``advice``, then why the store was read as generic when its platform was detected."""
+    return f"{advice}; {_generic_reason(store)}" if read_as_generic(store) else advice
+
+
 def fallback_hint(store: StoreResult) -> str | None:
     """The hint when no earlier rule applies: the detection hint or the stop note.
 
     A ``not_detected`` hint gets the stop note appended, since under the default
     ``auto`` it answers for every generic store with no items, so a generic store's
-    note would otherwise never show.
+    note would otherwise never show. So does the hint of a detected store read as
+    generic, which it always has.
     """
     detected = detection_hint(store)
-    if detected and store.stop_note and store.detection == "not_detected":
+    generic = store.detection == "not_detected" or read_as_generic(store)
+    if detected and store.stop_note and generic:
         return f"{detected}; {store.stop_note}"
     return detected or store.stop_note
 
@@ -254,8 +288,19 @@ def challenge_hint(store: StoreResult) -> str:
 def detection_hint(store: StoreResult) -> str | None:
     """The hint about the store's platform detection: none once a generic store has
     items and didn't fail, once a detected one has items or didn't fail, or after a
-    shutdown, which isn't the store's doing."""
+    shutdown, which isn't the store's doing. A detected store read as generic always
+    has one, since it says how the store was read rather than why it failed."""
     stopped = store.finish_reason in ("shutdown", "closed")
+    if read_as_generic(store):
+        reason = _generic_reason(store)
+        took = store.detection_seconds
+        after = "" if took is None else f" after {took:.1f}s of detection"
+        if store.finish_reason == "bail" and store.items == 0:
+            return f"{reason}{after}, then scraping found no item within bail; raise bail"
+        if store.failed and store.items == 0 and not stopped:
+            # Weak markers can take another platform's store for BigCommerce
+            return f"{reason}{after}; name the store's platform if the detection is wrong"
+        return reason
     note = f" ({store.detection_note})" if store.detection_note else ""
     bail = store.finish_reason == "bail"
     took = "" if store.detection_seconds is None else f" in {store.detection_seconds:.1f}s"
@@ -352,9 +397,9 @@ def diagnose(
     Blocking causes only count if the store never got a 2xx: a 403 recovered by a UA
     swap, or the products.json 404 that triggers the sitemap fallback, isn't why a
     store that also got a 2xx came up empty. A refusal (robots.txt, 403) wins over a
-    429, a 429 over a bot-check page under another status (which isn't a 2xx), and
-    that over a 404, which may only be a fallback's (a rate-limited products.json
-    falls back to the sitemap). 5xx errors count last. A 429 counts
+    rate limit (429 or 430), that over a bot-check page under another status (which
+    isn't a 2xx), and that over a 404, which may only be a fallback's (a rate-limited
+    products.json falls back to the sitemap). 5xx errors count last. A rate limit counts
     only if retries didn't get past it (``stats.rate_limits``, which includes
     robots.txt, probe and fallback requests): then a store that ran out of time with no
     items is rate limited too.
@@ -363,12 +408,12 @@ def diagnose(
         return StoreStatus.error
     if items > 0:
         return StoreStatus.partial if truncated else StoreStatus.ok
-    # Stopped by the caller, maybe mid-retry: a 429 or 5xx then isn't the store's last word
+    # Stopped by the caller, maybe mid-retry: a 429, 430 or 5xx then isn't the store's last word
     stopped = finish_reason in ("closed", "shutdown")
     if stats.successes == 0 and (blocked := _blocking_cause(stats, stopped)) is not None:
         return blocked
     if finish_reason == "bail":
-        # Retries and host pauses after a 429 use up --bail, even with some 2xx
+        # Retries and host pauses after a rate limit use up --bail, even with some 2xx
         return StoreStatus.rate_limited if stats.rate_limits > 0 else StoreStatus.timed_out
     if stopped:
         # Stopped by the caller (break, close(), Ctrl-C), possibly before it started
