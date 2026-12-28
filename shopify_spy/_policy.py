@@ -25,12 +25,12 @@ DEFAULT_HEADERS = {
 # (falls back to "*"); a custom user agent's group applies too (#80)
 ROBOTS_TOKEN = "shopify-spy"
 
-RETRY_STATUSES = frozenset({500, 502, 503, 504, 522, 524, 408, 429, 430, 403})
+# The statuses that are themselves a rate limit (430 is Shopify's)
+TOO_MANY_REQUESTS_STATUSES = frozenset({429, 430})
+RETRY_STATUSES = frozenset({500, 502, 503, 504, 522, 524, 408, 403}) | TOO_MANY_REQUESTS_STATUSES
 RETRY_MAX_DELAY = 60.0  # longest wait before a retry; a longer Retry-After pauses the host instead
 # Not 430: it can be a security rejection, which a new identity mustn't answer
 ROTATE_ON_STATUSES = frozenset({403, 429})
-# The statuses that are themselves a rate limit (430 is Shopify's)
-TOO_MANY_REQUESTS_STATUSES = frozenset({429, 430})
 # "Slow down" responses: they pause the host and raise its delay floor (HostSlot.pause).
 # Not 403, which usually means a block
 RATE_LIMIT_STATUSES = TOO_MANY_REQUESTS_STATUSES | {503}
@@ -336,8 +336,7 @@ class HostSlot:
             # Double the refused pace: the minimum gap can hold the spacing above the delay
             pace = max(self.delay, self._min_gap(image))
             doubled = max(pace * 2, self.throttle.start_delay, self.MIN_RATE_LIMITED_DELAY)
-            self.delay = self.floor = min(doubled, self.throttle.max_delay)
-            self._slowed_floor = self.floor
+            self.delay = self.floor = self._slowed_floor = min(doubled, self.throttle.max_delay)
             # max_delay can clamp the floor to the refused pace or below it: it then
             # holds for RECOVERY_TIME before it falls
             self._refused_pace = min(max(pace, self.MIN_REFUSED_PACE), self.floor)

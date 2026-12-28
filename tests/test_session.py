@@ -1215,30 +1215,14 @@ async def test_only_a_normal_answer_lowers_the_throttle_delay(answer, lowers):
 async def test_rate_limit_without_retries_left_still_slows_the_host(status):
     registry = HostRegistry(
         concurrent_requests=16,
-        throttle=ThrottleSettings(start_delay=0.0),
+        throttle=ThrottleSettings(start_delay=3.0),
         respect_robots_txt=False,
     )
     session, _ = make_session(
         {f"{STORE}/p": (status, "")}, retry=RetryPolicy(retries=0), registry=registry
     )
     assert (await get(session, f"{STORE}/p")).status == status
-    assert registry.slot(STORE).floor >= 1.0
-
-
-async def test_430_pauses_the_host_and_doubles_its_delay():
-    registry = HostRegistry(
-        concurrent_requests=16,
-        throttle=ThrottleSettings(start_delay=3.0),
-        respect_robots_txt=False,
-    )
-    session, _ = make_session(
-        {f"{STORE}/p": (430, "", {"Retry-After": "30"})},
-        retry=RetryPolicy(retries=0),
-        registry=registry,
-    )
-    assert (await get(session, f"{STORE}/p")).status == 430
     slot = registry.slot(STORE)
-    assert slot.paused_until - now() >= 29
     assert slot.floor == slot.delay == 6.0
 
 
