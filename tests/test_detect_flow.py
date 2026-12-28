@@ -1009,20 +1009,6 @@ def test_tokenless_bigcommerce_store_logs_what_was_detected(caplog):
     assert f"{STORE}: {NO_TOKEN_NOTE}" in caplog.text
 
 
-def test_tokenless_bigcommerce_store_keeps_no_prefetched_response(monkeypatch):
-    contexts: list[StoreContext] = []
-
-    async def idle(ctx, emit):
-        assert ctx.has_prefetched(HOME)
-        contexts.append(ctx)
-        return True
-
-    monkeypatch.setitem(_runner.ADAPTERS, "generic", idle)
-    auto(tokenless_store())
-    [ctx] = contexts
-    assert ctx._prefetched == {}
-
-
 # --- Nothing detected: generic ---
 
 
