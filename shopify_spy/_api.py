@@ -776,8 +776,9 @@ _SCRAPE_DOC = """
     store is not a failure. When part of a store's catalog couldn't be read,
     ``StoreResult.stop_note`` says why (not for a Shopify or PrestaShop store or a
     Squarespace collection page, so a partial store can have none), and the ``hint``
-    carries it when no other hint applies: a pager or listing that stopped after its
-    first page (``stopped at <url> page 2: ...``), WooCommerce variations left
+    carries it when no other hint applies, or after the reason an "auto" store was
+    read as generic: a pager or listing that stopped after its first page
+    (``stopped at <url> page 2: ...``), WooCommerce variations left
     without their prices, SKU and stock, BigCommerce products that kept only part of
     their variants, Magento products that failed to resolve, GraphQL errors that
     left product fields missing, listed product pages that gave no item, a generic

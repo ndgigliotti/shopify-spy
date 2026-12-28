@@ -403,7 +403,8 @@ def test_detected_store_read_as_generic_says_why(status, items, finish_reason):
 def test_detected_store_read_as_generic_that_timed_out_says_to_raise_bail():
     result = _tokenless_result(StoreStatus.timed_out, finish_reason="bail")
     assert result.hint == (
-        f"{READ_AS_GENERIC}, then scraping found no item within bail; raise bail"
+        f"{READ_AS_GENERIC} after 1.2s of detection, then scraping found no item within "
+        "bail; raise bail"
     )
 
 

@@ -840,7 +840,6 @@ def test_unresolved_conflict_takes_the_first_in_order():
 
 NO_TOKEN_NOTE = "BigCommerce detected, but the homepage exposes no Storefront API token"
 XML_SITEMAP = f"{STORE}/xmlsitemap.php"
-RAISE_BAIL = ", then scraping found no item within bail; raise bail"
 BC_META = '<meta name="platform" content="bigcommerce.stencil">'
 TOKENLESS_HOMES = {
     "stencil": bc_homepage(),
@@ -890,6 +889,12 @@ def tokenless_store(home=TOKENLESS_HOMES["stencil"], pages=2, **extra):
 
 def hanging_sitemaps(home):
     return {HOME: home, **{f"{STORE}{path}": hang() for path in SITEMAP_PATHS}}
+
+
+def raise_bail(run):
+    """How the hint of a tokenless store that bailed without an item ends."""
+    took = store_of(run).detection_seconds
+    return f" after {took:.1f}s of detection, then scraping found no item within bail; raise bail"
 
 
 def assert_read_as_generic(run, runs, *, lead="", tail=""):
@@ -951,7 +956,7 @@ def test_tokenless_bigcommerce_store_obeys_robots_txt(auto_runs):
 
 def test_tokenless_bigcommerce_store_gets_one_bail_after_detection(auto_runs, bail_restarts):
     run = auto(hanging_sitemaps(slow(bc_homepage(), 0.2)), bail=0.8)
-    assert_read_as_generic(run, auto_runs, tail=RAISE_BAIL)
+    assert_read_as_generic(run, auto_runs, tail=raise_bail(run))
     s = store_of(run)
     assert (s.status, s.finish_reason) == ("timed_out", "bail")
     assert s.duration >= 0.8 + 0.2
@@ -983,7 +988,7 @@ def test_recovered_homepage_refusal_isnt_blamed_on_a_tokenless_bigcommerce_store
         return hanging_sitemaps(Seq([(refusal, ""), bc_homepage()]))
 
     detected, pinned = both(routes, "generic", bail=0.8, retries=1)
-    assert_read_as_generic(detected, auto_runs, tail=RAISE_BAIL)
+    assert_read_as_generic(detected, auto_runs, tail=raise_bail(detected))
     assert store_of(detected).status == store_of(pinned).status == "timed_out"
     assert detected[2].count(HOME) == 2
     assert store_of(detected).identity_changes == (1 if refusal == 403 else 0)

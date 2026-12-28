@@ -286,7 +286,9 @@ def detection_hint(store: StoreResult) -> str | None:
     if read_as_generic(store):
         reason = _generic_reason(store)
         if store.finish_reason == "bail" and store.items == 0:
-            return f"{reason}, then scraping found no item within bail; raise bail"
+            took = store.detection_seconds
+            after = "" if took is None else f" after {took:.1f}s of detection"
+            return f"{reason}{after}, then scraping found no item within bail; raise bail"
         return reason
     stopped = store.finish_reason in ("shutdown", "closed")
     note = f" ({store.detection_note})" if store.detection_note else ""
