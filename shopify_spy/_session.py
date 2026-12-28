@@ -56,6 +56,7 @@ from shopify_spy._policy import (
     ThrottleSettings,
     challenge_kind,
     is_challenge,
+    is_normal_answer,
     now,
     parse_retry_after,
 )
@@ -1040,8 +1041,7 @@ class StoreSession:
         whether to swap the store's identity before the retry. ``proxy_took``: the
         proxy list answers this refusal (``_swap_with_proxy`` switches the profile
         along with it), so it puts no profile on trial or on the host's refused list."""
-        # A bot-check page is never a normal answer, whatever its status
-        if not challenge and (status < 400 or status == 404):
+        if is_normal_answer(status, challenge):
             self.identity.answered(sent)
             if kind.probe:
                 kind.probe.profiles.answered(
@@ -1102,7 +1102,7 @@ class StoreSession:
             # browser identity, and every transport sends Request.proxy
             refusal = status in ROTATE_ON_STATUSES and kind.may_rotate_on(status)
         if not refusal:
-            if not challenge and (status < 400 or status == 404):
+            if is_normal_answer(status, challenge):
                 proxy.answered(route)
                 if kind.probe:
                     kind.probe.routes.answered(

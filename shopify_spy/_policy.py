@@ -66,6 +66,12 @@ def is_challenge(response: Response) -> bool:
     return response.status in (403, 429, 503) or _CHALLENGE_SCRIPT in head
 
 
+def is_normal_answer(status: int, challenge: bool) -> bool:
+    """Whether the host served the request: a status below 400 or a 404, and not a
+    bot-check page (``challenge``), which isn't normal under any status."""
+    return not challenge and (status < 400 or status == 404)
+
+
 # The markers Scrapling's _detect_cloudflare checks
 # (https://github.com/D4Vinci/Scrapling, scrapling/engines/_browsers/_base.py,
 # BSD-3-Clause): the challenge script's cType option, else a Turnstile widget's script
@@ -285,7 +291,7 @@ class HostSlot:
         request's send time from wait_turn. ``challenge``: the answer is a bot-check
         page, which isn't normal under any status.
         """
-        normal = not challenge and (status < 400 or status == 404)
+        normal = is_normal_answer(status, challenge)
         self.note_outcome(normal, sent_at)
         self._refused_delay = self.delay if status in RATE_LIMIT_STATUSES else None
         if not self.throttle.enabled or status in TOO_MANY_REQUESTS_STATUSES:
