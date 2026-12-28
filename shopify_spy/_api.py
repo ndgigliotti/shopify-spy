@@ -513,12 +513,15 @@ _SCRAPE_DOC = """
             Wix's visitor-token endpoint (``/_api/v1/access-tokens``) is probed only
             when Wix's markers are among several platforms' or behind a homepage that
             refuses, fails or is slow, since an answering Wix homepage carries its
-            markers. A store with no platform detected is read as "generic".
+            markers. A store with no platform detected is read as "generic", and so
+            is a detected BigCommerce store whose homepage exposes no Storefront API
+            token (not one whose tokens have expired or are rejected).
             ``StoreResult.platform`` is the adapter that ran (``"auto"`` when detection failed) and
             ``StoreResult.detection`` is "detected", "not_detected" (read as
             generic), "failed" or None (platform given); ``detection_note`` says
             what detection saw when it reached no verdict or was cut short, or
-            read the store as generic after a refused or unanswered request, and
+            read the store as generic after a refused or unanswered request, or
+            why a detected BigCommerce store was read as generic, and
             the store's ``hint`` carries it. A homepage that is blocked
             by robots.txt, refused (403), rate limited or times out gives the store
             its usual status, and so does a ``/products.json`` request that failed
@@ -544,7 +547,9 @@ _SCRAPE_DOC = """
             read through the Storefront GraphQL API at ``/graphql`` (or the
             ``mybigcommerce.com`` endpoint a headless storefront's page names), with
             the public API token the storefront's homepage carries, in the default
-            currency; there are no BigCommerce collections. Wix stores are read
+            currency; there are no BigCommerce collections. A homepage without a
+            token is an error with "bigcommerce" given, while "auto" reads the store
+            as ``generic`` does. Wix stores are read
             through the Wix Stores storefront catalog API, with the visitor token
             the site serves its own store pages, in the site's default language and
             currency (``source="catalog_api"``). That API is undocumented; when it
@@ -752,8 +757,9 @@ _SCRAPE_DOC = """
     products but none could be read, a Magento store whose ``/graphql`` answered
     without products and whose product pages gave none, with the GraphQL message
     and the product pages' outcome in ``StoreResult.errors``, a
-    BigCommerce store without a token on its homepage, or whose ``/graphql``
-    answered without products, a generic store whose sitemaps weren't found, a
+    BigCommerce store without a token on its homepage (with "auto", only when its
+    tokens have all expired, since one without any is read as generic), or whose
+    ``/graphql`` answered without products, a generic store whose sitemaps weren't found, a
     generic or Squarespace store whose pages have no Product data (with robots.txt
     ignored, a Squarespace store whose collections gave no product either), a
     Squarespace store whose sitemap lists no product page, a PrestaShop store
