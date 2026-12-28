@@ -362,6 +362,108 @@ def test_bigcommerce_401_still_refetches_the_homepage():
     assert len(detected[0]) == 4
 
 
+# --- BigCommerce failures that aren't a missing token ---
+
+
+@pytest.fixture
+def generic_runs(monkeypatch):
+    """The stores handed to the generic adapter, which a stand-in replaces."""
+    stores: list[str] = []
+
+    async def stand_in(ctx, emit):
+        stores.append(ctx.url)
+        return True
+
+    monkeypatch.setitem(_runner.ADAPTERS, "generic", stand_in)
+    return stores
+
+
+def sitemap_requests(fetcher):
+    return [url for url in requested(fetcher) if url in {f"{STORE}{p}" for p in SITEMAP_PATHS}]
+
+
+# The body has the Stencil meta and no token, so only the refusal keeps it from being
+# a tokenless BigCommerce homepage
+@pytest.mark.parametrize(
+    ("status", "headers"),
+    [(403, {}), (403, {"cf-mitigated": "challenge"}), (200, {"cf-mitigated": "challenge"})],
+    ids=["403", "403 challenge", "200 challenge"],
+)
+def test_refused_bigcommerce_homepage_isnt_read_as_generic(generic_runs, status, headers):
+    _, result, fetcher = auto({HOME: (status, bc_homepage()[1], headers)})
+    [s] = result.stores
+    assert (s.status, s.platform, s.detection) == ("forbidden", "auto", "failed")
+    assert generic_runs == []
+    assert sitemap_requests(fetcher) == []
+
+
+def test_bigcommerce_homepage_with_only_expired_tokens_isnt_read_as_generic(generic_runs):
+    def routes():
+        return {HOME: bc_homepage(bc_token(sid=3, eat=1_000), bc_token(sid=4, eat=2_000))}
+
+    detected, pinned = both(routes, "bigcommerce")
+    assert_parity(detected, pinned, "bigcommerce")
+    s = store_of(detected)
+    assert s.status == "error"
+    assert "only expired ones" in s.errors[-1]
+    assert generic_runs == []
+    assert sitemap_requests(detected[2]) == []
+
+
+@pytest.mark.parametrize(
+    ("refreshed", "reason"),
+    [
+        (bc_homepage(FRESH), "token rejected (401)"),
+        (bc_homepage(), "gave no token (no token)"),
+    ],
+    ids=["rejected twice", "refresh finds no token"],
+)
+def test_rejected_bigcommerce_token_isnt_read_as_generic(generic_runs, refreshed, reason):
+    def routes():
+        home = Seq([bc_homepage(TOKEN), refreshed])
+        return {HOME: home, ("POST", bigcommerce_api()): GraphQL({None: REJECTED})}
+
+    detected, pinned = both(routes, "bigcommerce")
+    assert_parity(detected, pinned, "bigcommerce")
+    s = store_of(detected)
+    assert s.status == "error"
+    assert reason in s.errors[-1]
+    assert detected[2].count(HOME) == 2
+    assert generic_runs == []
+    assert sitemap_requests(detected[2]) == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        ((404, ""), "not_found"),
+        ((503, ""), "unavailable"),
+        ({"errors": [{"message": "Field 'nope' doesn't exist"}]}, "error"),
+    ],
+    ids=["404", "503", "errors only"],
+)
+def test_bigcommerce_graphql_failure_isnt_read_as_generic(generic_runs, answer, status):
+    def routes():
+        return {HOME: bc_homepage(TOKEN), ("POST", bigcommerce_api()): GraphQL({None: answer})}
+
+    detected, pinned = both(routes, "bigcommerce")
+    assert_parity(detected, pinned, "bigcommerce")
+    assert store_of(detected).status == status
+    assert generic_runs == []
+    assert sitemap_requests(detected[2]) == []
+
+
+def test_pinned_bigcommerce_store_without_a_token_requests_no_sitemap(generic_runs):
+    # The sitemap leads to a readable product, which only the generic platform may read
+    routes = {HOME: bc_homepage(), SITEMAP: urlset(f"{STORE}/p0/"), f"{STORE}/p0/": generic_page(0)}
+    items, result, fetcher = scrape(routes, platform="bigcommerce")
+    [s] = result.stores
+    assert (items, s.status, s.platform, s.detection) == ([], "error", "bigcommerce", None)
+    assert "no Storefront API token on the homepage" in s.errors[-1]
+    assert requested(fetcher) == [HOME]
+    assert generic_runs == []
+
+
 def test_squarespace_markers():
     def routes():
         return {**sq_store(), HOME: SQUARESPACE_HOME}
