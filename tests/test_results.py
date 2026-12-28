@@ -5,6 +5,7 @@ from collections import Counter
 
 import pytest
 
+from shopify_spy._bigcommerce import NO_TOKEN_NOTE
 from shopify_spy._results import NOT_DETECTED_HINT, StoreResult, StoreStatus, diagnose
 from shopify_spy._session import StoreStats
 
@@ -373,7 +374,6 @@ def test_not_detected_bail_hint_gets_the_stop_note_appended():
 
 # --- A detected store read as generic -------------------------------------------------
 
-NO_TOKEN_NOTE = "BigCommerce detected, but the homepage exposes no Storefront API token"
 READ_AS_GENERIC = f"{NO_TOKEN_NOTE}; read as a generic store"
 
 

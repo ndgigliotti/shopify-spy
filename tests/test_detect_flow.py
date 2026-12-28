@@ -11,6 +11,7 @@ import pytest
 
 import shopify_spy as spy
 from shopify_spy import _detect, _runner
+from shopify_spy._bigcommerce import NO_TOKEN_NOTE
 from shopify_spy._fetch import (
     DEFAULT_IMPERSONATE,
     IMPERSONATE_PROFILES,
@@ -43,7 +44,7 @@ from tests.flow_support import (
     urlset,
     wix_tokens,
 )
-from tests.test_bigcommerce_flow import REJECTED, GraphQL
+from tests.test_bigcommerce_flow import CATALYST, REJECTED, STENCIL, GraphQL
 from tests.test_bigcommerce_flow import homepage as bc_homepage
 from tests.test_bigcommerce_flow import page as bc_page
 from tests.test_magento_flow import page as mg_page
@@ -370,16 +371,21 @@ def test_bigcommerce_401_still_refetches_the_homepage():
 
 
 @pytest.fixture
-def generic_runs(monkeypatch):
-    """The stores handed to the generic adapter, which a stand-in replaces."""
-    stores: list[str] = []
+def auto_runs(monkeypatch):
+    """The generic and BigCommerce adapter runs that followed a detection, in order."""
+    runs: list[str] = []
 
-    async def stand_in(ctx, emit):
-        stores.append(ctx.url)
-        return True
+    def recording(name, adapter):
+        async def run(ctx, emit):
+            if ctx.detection is not None:
+                runs.append(name)
+            return await adapter(ctx, emit)
 
-    monkeypatch.setitem(_runner.ADAPTERS, "generic", stand_in)
-    return stores
+        return run
+
+    for name in ("generic", "bigcommerce"):
+        monkeypatch.setitem(_runner.ADAPTERS, name, recording(name, _runner.ADAPTERS[name]))
+    return runs
 
 
 def sitemap_requests(fetcher):
@@ -393,15 +399,14 @@ def sitemap_requests(fetcher):
     [(403, {}), (403, {"cf-mitigated": "challenge"}), (200, {"cf-mitigated": "challenge"})],
     ids=["403", "403 challenge", "200 challenge"],
 )
-def test_refused_bigcommerce_homepage_isnt_read_as_generic(generic_runs, status, headers):
-    _, result, fetcher = auto({HOME: (status, bc_homepage()[1], headers)})
+def test_refused_bigcommerce_homepage_isnt_read_as_generic(auto_runs, status, headers):
+    _, result, _ = auto({HOME: (status, bc_homepage()[1], headers)})
     [s] = result.stores
     assert (s.status, s.platform, s.detection) == ("forbidden", "auto", "failed")
-    assert generic_runs == []
-    assert sitemap_requests(fetcher) == []
+    assert auto_runs == []
 
 
-def test_bigcommerce_homepage_with_only_expired_tokens_isnt_read_as_generic(generic_runs):
+def test_bigcommerce_homepage_with_only_expired_tokens_isnt_read_as_generic(auto_runs):
     def routes():
         return {HOME: bc_homepage(bc_token(sid=3, eat=1_000), bc_token(sid=4, eat=2_000))}
 
@@ -410,8 +415,7 @@ def test_bigcommerce_homepage_with_only_expired_tokens_isnt_read_as_generic(gene
     s = store_of(detected)
     assert s.status == "error"
     assert "only expired ones" in s.errors[-1]
-    assert generic_runs == []
-    assert sitemap_requests(detected[2]) == []
+    assert auto_runs == ["bigcommerce"]
 
 
 @pytest.mark.parametrize(
@@ -422,7 +426,7 @@ def test_bigcommerce_homepage_with_only_expired_tokens_isnt_read_as_generic(gene
     ],
     ids=["rejected twice", "refresh finds no token"],
 )
-def test_rejected_bigcommerce_token_isnt_read_as_generic(generic_runs, refreshed, reason):
+def test_rejected_bigcommerce_token_isnt_read_as_generic(auto_runs, refreshed, reason):
     def routes():
         home = Seq([bc_homepage(TOKEN), refreshed])
         return {HOME: home, ("POST", bigcommerce_api()): GraphQL({None: REJECTED})}
@@ -433,8 +437,7 @@ def test_rejected_bigcommerce_token_isnt_read_as_generic(generic_runs, refreshed
     assert s.status == "error"
     assert reason in s.errors[-1]
     assert detected[2].count(HOME) == 2
-    assert generic_runs == []
-    assert sitemap_requests(detected[2]) == []
+    assert auto_runs == ["bigcommerce"]
 
 
 @pytest.mark.parametrize(
@@ -446,18 +449,17 @@ def test_rejected_bigcommerce_token_isnt_read_as_generic(generic_runs, refreshed
     ],
     ids=["404", "503", "errors only"],
 )
-def test_bigcommerce_graphql_failure_isnt_read_as_generic(generic_runs, answer, status):
+def test_bigcommerce_graphql_failure_isnt_read_as_generic(auto_runs, answer, status):
     def routes():
         return {HOME: bc_homepage(TOKEN), ("POST", bigcommerce_api()): GraphQL({None: answer})}
 
     detected, pinned = both(routes, "bigcommerce")
     assert_parity(detected, pinned, "bigcommerce")
     assert store_of(detected).status == status
-    assert generic_runs == []
-    assert sitemap_requests(detected[2]) == []
+    assert auto_runs == ["bigcommerce"]
 
 
-def test_pinned_bigcommerce_store_without_a_token_requests_no_sitemap(generic_runs):
+def test_pinned_bigcommerce_store_without_a_token_requests_no_sitemap():
     # The sitemap leads to a readable product, which only the generic platform may read
     routes = {HOME: bc_homepage(), SITEMAP: urlset(f"{STORE}/p0/"), f"{STORE}/p0/": generic_page(0)}
     items, result, fetcher = scrape(routes, platform="bigcommerce")
@@ -465,7 +467,6 @@ def test_pinned_bigcommerce_store_without_a_token_requests_no_sitemap(generic_ru
     assert (items, s.status, s.platform, s.detection) == ([], "error", "bigcommerce", None)
     assert "no Storefront API token on the homepage" in s.errors[-1]
     assert requested(fetcher) == [HOME]
-    assert generic_runs == []
 
 
 def test_squarespace_markers():
@@ -838,32 +839,12 @@ def test_unresolved_conflict_takes_the_first_in_order():
 # --- A BigCommerce homepage without a token: read as generic ---
 
 
-NO_TOKEN_NOTE = "BigCommerce detected, but the homepage exposes no Storefront API token"
 XML_SITEMAP = f"{STORE}/xmlsitemap.php"
-BC_META = '<meta name="platform" content="bigcommerce.stencil">'
 TOKENLESS_HOMES = {
     "stencil": bc_homepage(),
-    "catalyst": html("<body></body>", '<meta name="platform" content="bigcommerce.catalyst"/>'),
+    "catalyst": html("<body></body>", CATALYST),
     "weak marker": html("<body></body>", BC_CDN),
 }
-
-
-@pytest.fixture
-def auto_runs(monkeypatch):
-    """The generic and BigCommerce adapter runs that followed a detection, in order."""
-    runs: list[str] = []
-
-    def recording(name, adapter):
-        async def run(ctx, emit):
-            if ctx.detection is not None:
-                runs.append(name)
-            return await adapter(ctx, emit)
-
-        return run
-
-    for name in ("generic", "bigcommerce"):
-        monkeypatch.setitem(_runner.ADAPTERS, name, recording(name, _runner.ADAPTERS[name]))
-    return runs
 
 
 @pytest.fixture
@@ -921,7 +902,7 @@ def test_tokenless_bigcommerce_store_is_read_as_generic(auto_runs, home):
 def test_tokenless_bigcommerce_link_walk_reuses_the_homepage(auto_runs):
     goods = ["/products/a", "/products/b"]
     routes = {
-        HOME: html("".join(f'<a href="{g}">x</a>' for g in goods), BC_META),
+        HOME: html("".join(f'<a href="{g}">x</a>' for g in goods), STENCIL),
         **{f"{STORE}{g}": product_page({"@type": "Product", "name": g}) for g in goods},
     }
     run = auto(routes)

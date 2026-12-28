@@ -180,10 +180,7 @@ def _tokens(html: str, site: str, now: float) -> tuple[list[str], int]:
 
 def exposes_no_token(homepage: Response) -> bool:
     """Whether a 2xx homepage carries no BigCommerce token at all, live or expired."""
-    if not homepage.ok:
-        return False
-    tokens, expired = _tokens(homepage.text, origin(homepage.url), time.time())
-    return not tokens and not expired
+    return homepage.ok and _tokens(homepage.text, origin(homepage.url), time.time()) == ([], 0)
 
 
 def find_endpoint(html: str, token: str) -> str | None:

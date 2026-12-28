@@ -24,6 +24,7 @@ import shopify_spy._config as config_module
 import shopify_spy._runner as engine
 import shopify_spy._xlsx as xlsx_module
 from shopify_spy import cli as cli_module
+from shopify_spy._bigcommerce import NO_TOKEN_NOTE
 from shopify_spy._config import Config, Platform, load_config, validate_config
 from shopify_spy._fetch import FakeFetcher, FetchConnectionError, FetchTLSError, Seq
 from shopify_spy._flatten import COLUMNS
@@ -2006,9 +2007,6 @@ def test_auto_multi_store_summary_names_each_platform(cli):
     assert run.exit_code == 0
     assert "shop.com: 2 items (shopify)" in run.stdout
     assert "plain.com: 1 items (generic: no platform detected)" in run.stdout
-
-
-NO_TOKEN_NOTE = "BigCommerce detected, but the homepage exposes no Storefront API token"
 
 
 def tokenless_bigcommerce(host: str, n: int) -> dict:
