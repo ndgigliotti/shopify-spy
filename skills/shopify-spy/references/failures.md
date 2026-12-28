@@ -29,7 +29,7 @@ Read the hint first: it is specific to the store and usually names the fix.
 | `unavailable` | 5xx errors, often an outage. Retry later, once. |
 | `tls_error` | The certificate failed verification. Behind a company proxy, the user can point `SSL_CERT_FILE` at its CA. `--insecure` (`verify_tls=False`) turns checking off; ask the user first. |
 | `no_response` | DNS, connection or proxy failure. Check the URL resolves. If a proxy is in use, the hint says to check it; the user fixes the proxy variable or proxy file, never you. With a proxy list, every proxy having failed (bad credentials, unreachable) ends the remaining stores here; the log names each benched line. |
-| `error` | Read `errors` or the log file. Common: a Magento GraphQL answer without products whose product pages gave none, a BigCommerce GraphQL answer without products, a BigCommerce theme without a Storefront API token (try `generic`), a Wix site without the Wix Stores app (try `generic`), a generic store without schema.org Product data, which can't be read (its error counts the pages read by URL shape, and when it says the product pages may not publish Product data, a larger `--bail` won't help), or a PrestaShop store whose category listings and product pages both gave no product. |
+| `error` | Read `errors` or the log file. Common: a Magento GraphQL answer without products whose product pages gave none, a BigCommerce GraphQL answer without products, a BigCommerce homepage without a Storefront API token when `bigcommerce` was named (leave the platform out, or try `generic`) or with only expired ones, a Wix site without the Wix Stores app (try `generic`), a generic store without schema.org Product data, which can't be read (its error counts the pages read by URL shape, and when it says the product pages may not publish Product data, a larger `--bail` won't help), or a PrestaShop store whose category listings and product pages both gave no product. |
 | `stopped` | Interrupted or closed early before any item. Run it again if that wasn't intended. |
 | `invalid_url` | The status file skipped a malformed line in `--url-file`. Fix the line. |
 
@@ -44,6 +44,11 @@ Read the hint first: it is specific to the store and usually names the fix.
 - **`detection` is `not_detected`:** the store was read as `generic`, one
   request per product page, found from its sitemaps or by following links. If it runs on a platform with its own adapter,
   name it; it reads far more in far fewer requests.
+- **`detection` is `detected` but `platform` is `generic`:** a BigCommerce store
+  whose homepage exposes no Storefront API token, so its product pages were read
+  instead, one request per product. The hint (and `detection_note`) says so even
+  when the store is `ok`. The items are fine; don't name `bigcommerce`, which
+  fails on such a store. Sample a big catalog with `--limit`.
 - **Generic or Squarespace store failed with no Product data:** the pages are
   built in the browser or have no schema.org data. There is no other route;
   say so rather than reaching for another tool.

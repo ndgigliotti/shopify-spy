@@ -91,7 +91,9 @@ jq '{data_file, log_file, items_written, finish_reason}' "$status"
 [failures.md](failures.md)); `status` is the human label. `hint` says what to
 try for that store, and `suggested_platform` names the platform a store looks
 like when the one used seems wrong, or `generic` when the platform is right but
-its catalog API can't read the store (a BigCommerce Catalyst storefront). The log file has the details.
+its catalog API can't read the store (a BigCommerce Catalyst storefront run with
+`--platform bigcommerce`, or a Wix site without the Wix Stores app). The log file
+has the details.
 
 ## Exit status
 
