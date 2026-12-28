@@ -176,6 +176,12 @@ def _tokens(html: str, site: str, now: float) -> tuple[list[str], int]:
     return sorted(ranked, key=ranked.__getitem__), len(expired)
 
 
+def lacks_token(response: Response) -> bool:
+    """Whether a homepage that answered has no Storefront API token at all; expired
+    ones, which only need a fresh page, don't count as lacking one."""
+    return response.ok and _tokens(response.text, origin(response.url), time.time()) == ([], 0)
+
+
 def find_endpoint(html: str, token: str) -> str | None:
     """The ``store-<hash>.mybigcommerce.com/graphql`` endpoint a headless page names.
 

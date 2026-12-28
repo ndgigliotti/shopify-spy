@@ -1407,7 +1407,10 @@ def _print_done(
         console.print(f"[green]Done! Scraped {total} item(s).[/green]")
     if not multi and stores:
         if stores[0].detection == "detected":
-            console.print(f"  Platform: {stores[0].platform} (detected)")
+            if stores[0].detection_note:
+                console.print(f"  {escape(stores[0].detection_note)}.")
+            else:
+                console.print(f"  Platform: {stores[0].platform} (detected)")
         elif stores[0].detection == "not_detected":
             console.print("  No platform detected; read as generic.")
         if stores[0].products_from:

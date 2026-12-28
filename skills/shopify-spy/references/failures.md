@@ -41,6 +41,9 @@ Read the hint first: it is specific to the store and usually names the fix.
 - **`detection` is `failed`:** detection reached no verdict, and the status
   says why (often `forbidden` or `timed_out`). If you or the user know the
   platform, name it; `detection_note` says what detection saw.
+- **`detection` is `detected` and `platform` is `generic`:** a BigCommerce store
+  whose homepage has no Storefront API token, so its product pages were read
+  instead. Naming `bigcommerce` would only make it fail.
 - **`detection` is `not_detected`:** the store was read as `generic`, one
   request per product page, found from its sitemaps or by following links. If it runs on a platform with its own adapter,
   name it; it reads far more in far fewer requests.

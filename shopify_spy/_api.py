@@ -513,12 +513,14 @@ _SCRAPE_DOC = """
             Wix's visitor-token endpoint (``/_api/v1/access-tokens``) is probed only
             when Wix's markers are among several platforms' or behind a homepage that
             refuses, fails or is slow, since an answering Wix homepage carries its
-            markers. A store with no platform detected is read as "generic".
+            markers. A store with no platform detected is read as "generic", and so
+            is a BigCommerce store whose homepage has no Storefront API token.
             ``StoreResult.platform`` is the adapter that ran (``"auto"`` when detection failed) and
             ``StoreResult.detection`` is "detected", "not_detected" (read as
             generic), "failed" or None (platform given); ``detection_note`` says
             what detection saw when it reached no verdict or was cut short, or
-            read the store as generic after a refused or unanswered request, and
+            read the store as generic after a refused or unanswered request or for
+            want of a BigCommerce token, and
             the store's ``hint`` carries it. A homepage that is blocked
             by robots.txt, refused (403), rate limited or times out gives the store
             its usual status, and so does a ``/products.json`` request that failed

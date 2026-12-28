@@ -255,16 +255,83 @@ def test_bigcommerce_reuses_the_detection_homepage():
     assert store_of(detected).status == "ok"
 
 
-def test_detected_catalyst_store_hint_points_to_generic():
-    # www.upliftdesk.com: detection was right, and the way on is the generic platform
-    catalyst = html("<body></body>", '<meta name="platform" content="bigcommerce.catalyst"/>')
-    _, result, _ = auto({HOME: catalyst})
-    [s] = result.stores
-    assert (s.platform, s.detection, s.status) == ("bigcommerce", "detected", "error")
-    assert s.hint == (
-        "BigCommerce's catalog API can't be read on this store; use the generic platform, "
-        "which reads product pages"
+CATALYST = html("<body></body>", '<meta name="platform" content="bigcommerce.catalyst"/>')
+
+
+def tokenless_store(home):
+    """A BigCommerce store without a token on its homepage, but with product pages."""
+    return {
+        HOME: home,
+        SITEMAP: urlset(f"{STORE}/lamp/"),
+        f"{STORE}/lamp/": product_page({"@type": "Product", "name": "Lamp", "sku": "L1"}),
+    }
+
+
+@pytest.mark.parametrize("home", [bc_homepage(), CATALYST], ids=["stencil", "catalyst"])
+def test_bigcommerce_without_a_token_is_read_as_generic(home, caplog):
+    # cornerstone-light-demo.mybigcommerce.com: BigCommerce, but no token (#217)
+    with caplog.at_level(logging.WARNING, logger="shopify_spy"):
+        detected, pinned = both(lambda: tokenless_store(home), "generic")
+    assert_parity(detected, pinned, "generic")
+    s = store_of(detected)
+    assert (s.status, s.items) == ("ok", 1)
+    assert s.detection_note == (
+        "BigCommerce was detected, but its homepage has no Storefront API token; "
+        "read as a generic store"
     )
+    assert s.detection_note in caplog.text
+    assert s.suggested_platform is None
+    assert s.errors == []
+    assert detected[2].count(HOME) == 1
+    assert detected[2].count(bigcommerce_api(), "POST") == 0
+    assert s.responses_by_status == store_of(pinned).responses_by_status
+
+
+def test_bigcommerce_without_a_token_or_products_says_why_generic_was_used():
+    _, result, fetcher = auto({HOME: bc_homepage()})
+    [s] = result.stores
+    assert (s.platform, s.detection, s.items) == ("generic", "detected", 0)
+    assert s.failed
+    assert s.hint.startswith(s.detection_note)
+    assert fetcher.count(bigcommerce_api(), "POST") == 0
+
+
+def test_bigcommerce_with_only_expired_tokens_is_not_read_as_generic():
+    home = bc_homepage(bc_token(sid=3, eat=1_000))
+    detected, pinned = both(lambda: tokenless_store(home), "bigcommerce")
+    assert_parity(detected, pinned, "bigcommerce")
+    s = store_of(detected)
+    assert (s.status, s.detection_note) == ("error", None)
+    assert "only expired ones" in s.errors[-1]
+    assert detected[2].count(SITEMAP) == 0
+
+
+def test_bigcommerce_api_failure_is_not_read_as_generic():
+    def routes():
+        return {**tokenless_store(bc_homepage(TOKEN)), ("POST", bigcommerce_api()): (500, "")}
+
+    detected, pinned = both(routes, "bigcommerce")
+    assert_parity(detected, pinned, "bigcommerce")
+    assert store_of(detected).detection_note is None
+    assert detected[2].count(SITEMAP) == 0
+
+
+def test_pinned_bigcommerce_without_a_token_is_still_an_error():
+    _, result, fetcher = scrape(tokenless_store(bc_homepage()), platform="bigcommerce")
+    [s] = result.stores
+    assert (s.platform, s.status, s.items) == ("bigcommerce", "error", 0)
+    assert "no Storefront API token on the homepage" in s.errors[-1]
+    assert fetcher.count(SITEMAP) == 0
+
+
+def test_generic_fallback_obeys_robots_txt():
+    routes = {
+        **tokenless_store(bc_homepage()),
+        ROBOTS: (200, "User-agent: *\nDisallow: /lamp/\n"),
+    }
+    items, _, fetcher = auto(routes)
+    assert items == []
+    assert fetcher.count(f"{STORE}/lamp/") == 0
 
 
 def test_products_json_redirected_to_the_homepage_is_reused():
@@ -331,23 +398,23 @@ def test_bigcommerce_platform_meta_marker_needs_the_meta(meta):
     assert _detect.markers(meta) == []
 
 
-def test_catalyst_storefront_is_detected_and_says_why_it_has_no_token():
+def test_pinned_catalyst_storefront_says_why_it_has_no_token():
     # upliftdesk.com's head, as the ground-truth study saw it: no token, no endpoint
     head = (
         '<meta name="platform" content="bigcommerce.catalyst"/>'
         '<meta name="build_sha" content="9601418"/><meta name="store_hash" content="l85bzww3lo"/>'
     )
 
-    def routes():
-        return {HOME: html("<body></body>", head)}
-
-    detected, pinned = both(routes, "bigcommerce")
-    assert_parity(detected, pinned, "bigcommerce")
-    s = store_of(detected)
+    pinned = scrape({HOME: html("<body></body>", head)}, platform="bigcommerce")
+    s = store_of(pinned)
     assert s.status == "error"
     assert "a Catalyst storefront" in s.errors[-1]
     assert "generic platform" in s.errors[-1]
-    assert requested(detected[2]) == [bulk_url(1), HOME]
+    assert s.hint == (
+        "BigCommerce's catalog API can't be read on this store; use the generic platform, "
+        "which reads product pages"
+    )
+    assert requested(pinned[2]) == [HOME]
 
 
 def test_bigcommerce_401_still_refetches_the_homepage():

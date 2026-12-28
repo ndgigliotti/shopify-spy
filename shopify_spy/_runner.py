@@ -74,6 +74,12 @@ ADAPTERS: dict[str, Callable[[StoreContext, Emit], Awaitable[bool]]] = {
 _REUSES_PREFETCHED = frozenset({"shopify", "bigcommerce", "generic", "prestashop", "magento"})
 
 
+NO_TOKEN_NOTE = (
+    "BigCommerce was detected, but its homepage has no Storefront API token; "
+    "read as a generic store"
+)
+
+
 async def _auto(ctx: StoreContext, emit: Emit) -> bool:
     """Detect the store's platform, then run its adapter (as its own adapter task, so
     under --bail, shutdown and the store's error handling)."""
@@ -85,6 +91,14 @@ async def _auto(ctx: StoreContext, emit: Emit) -> bool:
         ctx.detection_seconds = now() - started
         if platform is None:
             return False  # diagnose() reports the detection requests' counts
+        if platform == "bigcommerce":
+            # Its adapter needs a token from the homepage, which detection just read.
+            # The response stays prefetched, so generic ends as a run pinned to it would
+            home = ctx.peek_prefetched(f"{ctx.url}/")
+            if home is not None and bigcommerce.lacks_token(home):
+                platform = "generic"
+                ctx.detection_note = NO_TOKEN_NOTE
+                logger.warning("%s: %s", ctx.url, NO_TOKEN_NOTE)
         ctx.platform = platform
         # Detection had its own bail-length limit; the adapter gets the full bail, as in
         # a run pinned to its platform

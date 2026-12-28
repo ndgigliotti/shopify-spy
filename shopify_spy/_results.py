@@ -143,7 +143,9 @@ class StoreResult:
     detection: str | None = None
     # With "failed", what detection saw before it ended without a verdict, such as "the
     # homepage had no platform markers; the WooCommerce probe was refused (403)"; with
-    # "not_detected", what it couldn't check (a refused or unanswered request), else None
+    # "not_detected", what it couldn't check (a refused or unanswered request); with
+    # "detected", why the store was read as generic instead of by the detected
+    # platform's adapter (a BigCommerce homepage without a token), else None
     detection_note: str | None = None
     # With platform "auto", the seconds detection took when it ended on its own (with a
     # verdict or a failure), else None. It doesn't count against the chosen adapter's
@@ -230,12 +232,15 @@ _PRODUCT_PAGES_HINTS = {
 def fallback_hint(store: StoreResult) -> str | None:
     """The hint when no earlier rule applies: the detection hint or the stop note.
 
-    A ``not_detected`` hint gets the stop note appended, since under the default
-    ``auto`` it answers for every generic store with no items, so a generic store's
-    note would otherwise never show.
+    The hint of a store ``auto`` read as generic gets the stop note appended, since
+    it answers for every such store with no items, so a generic store's note would
+    otherwise never show.
     """
     detected = detection_hint(store)
-    if detected and store.stop_note and store.detection == "not_detected":
+    read_as_generic = store.detection == "not_detected" or (
+        store.detection == "detected" and store.detection_note
+    )
+    if detected and store.stop_note and read_as_generic:
         return f"{detected}; {store.stop_note}"
     return detected or store.stop_note
 
@@ -276,6 +281,12 @@ def detection_hint(store: StoreResult) -> str | None:
             return f"{NOT_DETECTED_HINT}{note}; name its platform if you know it"
         return NOT_DETECTED_HINT
     if store.detection == "detected" and store.failed and store.items == 0 and not stopped:
+        if store.detection_note:
+            if bail:
+                return (
+                    f"{store.detection_note}, then scraping found no item within bail; raise bail"
+                )
+            return store.detection_note
         name = _PLATFORM_NAMES.get(store.platform, store.platform)
         lead = f"platform detection chose {name}{took}"
         if bail:

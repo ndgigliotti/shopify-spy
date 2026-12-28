@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- With `--platform auto`, a BigCommerce store whose homepage has no Storefront API
+  token, such as one with the default Cornerstone theme or a Catalyst storefront, is
+  read as `generic` instead of failing. The summary, the log and `detection_note` say
+  why. `--platform bigcommerce`, expired tokens and failed API requests are unchanged
+  ([BigCommerce stores](docs/troubleshooting.md#bigcommerce-stores), [#217](https://github.com/ndgigliotti/shopify-spy/issues/217)).
+
 ## 0.8.1
 
 ### Fixed

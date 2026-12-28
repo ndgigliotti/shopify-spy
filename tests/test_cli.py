@@ -1992,6 +1992,21 @@ def test_auto_run_says_no_platform_was_detected(cli):
     )
 
 
+def test_auto_run_says_why_a_bigcommerce_store_was_read_as_generic(cli):
+    home = '<html><head><meta name="platform" content="bigcommerce.stencil"></head></html>'
+    routes = {
+        **generic_store("store.com", 2),
+        "https://store.com/": (200, home, {"Content-Type": "text/html"}),
+    }
+    run = cli(routes, "--platform", "auto", "store.com")
+
+    assert run.exit_code == 0
+    note = "BigCommerce was detected, but its homepage has no Storefront API token"
+    assert note in " ".join(run.stdout.split())
+    [entry] = run.status()["urls"]
+    assert (entry["platform"], entry["detection"], entry["items"]) == ("generic", "detected", 2)
+
+
 def test_explicit_platform_prints_no_detection_line(cli):
     run = cli(shop("store.com", 3), "--platform", "shopify", "store.com")
 
