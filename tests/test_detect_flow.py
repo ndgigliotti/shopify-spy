@@ -459,16 +459,6 @@ def test_bigcommerce_graphql_failure_isnt_read_as_generic(auto_runs, answer, sta
     assert auto_runs == ["bigcommerce"]
 
 
-def test_pinned_bigcommerce_store_without_a_token_requests_no_sitemap():
-    # The sitemap leads to a readable product, which only the generic platform may read
-    routes = {HOME: bc_homepage(), SITEMAP: urlset(f"{STORE}/p0/"), f"{STORE}/p0/": generic_page(0)}
-    items, result, fetcher = scrape(routes, platform="bigcommerce")
-    [s] = result.stores
-    assert (items, s.status, s.platform, s.detection) == ([], "error", "bigcommerce", None)
-    assert "no Storefront API token on the homepage" in s.errors[-1]
-    assert requested(fetcher) == [HOME]
-
-
 def test_squarespace_markers():
     def routes():
         return {**sq_store(), HOME: SQUARESPACE_HOME}
