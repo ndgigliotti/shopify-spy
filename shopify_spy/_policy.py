@@ -137,16 +137,23 @@ class HostSlot:
     image download); it floors the spacing, not the adaptive delay. Without throttling,
     only the Crawl-delay spaces requests, unjittered.
 
-    Rate limits work like TCP congestion control: a rate limit doubles a delay floor
-    (multiplicative decrease of the rate) and each answered request lowers it a
-    little, so the host speeds up gradually until it pushes back again. Once slowed,
-    the host only doubles again after it has answered normally a request sent at the
-    slower rate: refusals before that come from requests sent at the old rate or from
-    a cooldown that refuses everything for a while, and waiting is the answer to both.
+    A rate limit doubles a delay floor (the multiplicative decrease of TCP congestion
+    control). The floor then falls geometrically with the time the host spends
+    answering normally, however many requests that takes: it is back at the refused
+    pace after ``RECOVERY_TIME`` and halves every ``RECOVERY_TIME`` after that, until
+    the host pushes back again. Once slowed, the host only doubles again after it has
+    answered normally a request sent at the slower rate: refusals before that come from
+    requests sent at the old rate or from a cooldown that refuses everything for a
+    while, and waiting is the answer to both. Recovery starts at that answer too.
     Answers to requests sent before the slowdown don't count either way.
     """
 
-    FLOOR_DECAY = 0.98  # per answered request: the floor halves in ~34 of them
+    # Seconds of normal answers before a slowed host is back at the pace it was refused
+    # at, and for each halving of the floor after that
+    RECOVERY_TIME = 180.0
+    MAX_RECOVERY_STEP = 60.0  # the most recovery one answer can credit, in seconds
+    # Stands in for a refused pace near 0, which a geometric fall never reaches
+    MIN_REFUSED_PACE = 0.05
     MIN_RATE_LIMITED_DELAY = 1.0  # a rate limit slows the host to at least this
 
     def __init__(self, concurrency: int, throttle: ThrottleSettings) -> None:
@@ -157,6 +164,11 @@ class HostSlot:
             min(max(throttle.start_delay, 0.0), throttle.max_delay) if throttle.enabled else 0.0
         )
         self.floor = 0.0  # raised by pause(); adjust() never goes below it
+        self._slowed_floor = 0.0  # the floor pause() last set
+        self._refused_pace = 0.0  # the pace that was refused then
+        self._recovered = 0.0  # seconds of recovery credited since
+        # The last answer recovery was counted to (None until recovery starts)
+        self._recovered_at: float | None = None
         self.last_seen: float | None = None
         self.paused_until = 0.0
         self.slowed_at = float("-inf")  # when pause() last doubled the delay
@@ -257,10 +269,11 @@ class HostSlot:
 
         ``sent_at`` is the request's send time from wait_turn.
         """
-        if status < 400 or status == 404:  # answered normally (403/430 are blocks)
-            self.floor *= self.FLOOR_DECAY
-            if sent_at >= self.slowed_at:
-                self.answered_since_slowdown = True
+        normal = status < 400 or status == 404  # 403/430 are blocks
+        if sent_at >= self.slowed_at:
+            self.answered_since_slowdown = self.answered_since_slowdown or normal
+            if self.floor and self.answered_since_slowdown:
+                self._recover(normal)
         if not self.throttle.enabled or status == 429:
             return  # pause() handles 429s; a quick refusal says nothing about load
         target = latency / self.throttle.target_concurrency
@@ -271,15 +284,31 @@ class HostSlot:
             return
         self.delay = new
 
+    def _recover(self, normal: bool) -> None:
+        """Ease the floor for the time since the last answer; an error earns none.
+
+        The floor is computed from the total recovery, not step by step, so it doesn't
+        depend on how answers divide the time.
+        """
+        since, self._recovered_at = self._recovered_at, now()
+        if not normal or since is None:
+            return
+        self._recovered += min(self._recovered_at - since, self.MAX_RECOVERY_STEP)
+        share = self._recovered / self.RECOVERY_TIME
+        if share < 1:
+            self.floor = self._slowed_floor * (self._refused_pace / self._slowed_floor) ** share
+        else:
+            self.floor = self._refused_pace * 0.5 ** (share - 1)
+
     def pause(self, seconds: float, image: bool = False) -> None:
         """Hold every request to this host for ``seconds`` and slow it down.
 
         For a rate limit: otherwise only the limited request waits, while the host's
         other requests keep arriving and use up their own retries. The doubled delay
         becomes the host's floor, so AutoThrottle can't jump straight back to the
-        rate that was refused (``image`` if an image download was refused). It doubles
-        again only once the host has answered at the slower rate (see the class
-        docstring).
+        rate that was refused (``image`` if an image download was refused): the floor
+        eases back to it over ``RECOVERY_TIME``. It doubles again only once the host has
+        answered at the slower rate (see the class docstring).
         """
         self.paused_until = max(self.paused_until, now() + seconds)
         if not self.answered_since_slowdown:
@@ -289,6 +318,12 @@ class HostSlot:
             pace = max(self.delay, self._min_gap(image))
             doubled = max(pace * 2, self.throttle.start_delay, self.MIN_RATE_LIMITED_DELAY)
             self.delay = self.floor = min(doubled, self.throttle.max_delay)
+            self._slowed_floor = self.floor
+            # max_delay can clamp the floor to the refused pace or below it: it then
+            # holds for RECOVERY_TIME before it falls
+            self._refused_pace = min(max(pace, self.MIN_REFUSED_PACE), self.floor)
+            self._recovered = 0.0
+            self._recovered_at = None
         self.slowed_at = now()
         self.answered_since_slowdown = False
 
