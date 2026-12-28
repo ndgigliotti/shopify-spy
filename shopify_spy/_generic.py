@@ -628,7 +628,7 @@ class _Pages:
     product, and the listing bounds the requests.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0915 - existing crawler setup (55 statements)
         self,
         ctx: StoreContext,
         emit: Emit,

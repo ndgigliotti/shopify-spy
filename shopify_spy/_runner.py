@@ -397,7 +397,7 @@ class Runner:
             proxy = pool.assign(index, rotation=self.config.rotate) if pool else None
             await self._scrape_store(state, fetcher, registry, proxy)
 
-    async def _scrape_store(
+    async def _scrape_store(  # noqa: PLR0915 - existing store lifecycle (71 statements)
         self,
         state: StoreState,
         fetcher: Any,
