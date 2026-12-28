@@ -400,7 +400,8 @@ def sitemap_requests(fetcher):
     ids=["403", "403 challenge", "200 challenge"],
 )
 def test_refused_bigcommerce_homepage_isnt_read_as_generic(auto_runs, status, headers):
-    _, result, _ = auto({HOME: (status, bc_homepage()[1], headers)})
+    _, result, fetcher = auto({HOME: (status, bc_homepage()[1], headers)})
+    assert not sitemap_requests(fetcher)
     [s] = result.stores
     assert (s.status, s.platform, s.detection) == ("forbidden", "auto", "failed")
     assert auto_runs == []
@@ -415,6 +416,7 @@ def test_bigcommerce_homepage_with_only_expired_tokens_isnt_read_as_generic(auto
     s = store_of(detected)
     assert s.status == "error"
     assert "only expired ones" in s.errors[-1]
+    assert not sitemap_requests(detected[2])
     assert auto_runs == ["bigcommerce"]
 
 
@@ -437,6 +439,7 @@ def test_rejected_bigcommerce_token_isnt_read_as_generic(auto_runs, refreshed, r
     assert s.status == "error"
     assert reason in s.errors[-1]
     assert detected[2].count(HOME) == 2
+    assert not sitemap_requests(detected[2])
     assert auto_runs == ["bigcommerce"]
 
 
@@ -456,7 +459,18 @@ def test_bigcommerce_graphql_failure_isnt_read_as_generic(auto_runs, answer, sta
     detected, pinned = both(routes, "bigcommerce")
     assert_parity(detected, pinned, "bigcommerce")
     assert store_of(detected).status == status
+    assert not sitemap_requests(detected[2])
     assert auto_runs == ["bigcommerce"]
+
+
+def test_pinned_bigcommerce_store_without_a_token_requests_no_sitemap():
+    # The sitemap leads to a readable product, which only the generic platform may read
+    routes = {HOME: bc_homepage(), SITEMAP: urlset(f"{STORE}/p0/"), f"{STORE}/p0/": generic_page(0)}
+    items, result, fetcher = scrape(routes, platform="bigcommerce")
+    [s] = result.stores
+    assert (items, s.status, s.platform, s.detection) == ([], "error", "bigcommerce", None)
+    assert "no Storefront API token on the homepage" in s.errors[-1]
+    assert requested(fetcher) == [HOME]
 
 
 def test_squarespace_markers():

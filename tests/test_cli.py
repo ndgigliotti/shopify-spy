@@ -2046,6 +2046,17 @@ def test_auto_summary_says_once_why_a_partial_store_was_read_as_generic(cli):
     assert f"store.com: {entry['stop_note']}" in run.stdout
 
 
+def test_quiet_partial_store_keeps_the_fallback_reason_and_stop_note(cli):
+    routes = {**tokenless_bigcommerce("store.com", 2), "https://store.com/p/1": (503, "")}
+    run = cli(routes, "--quiet", "--platform", "auto", "store.com")
+
+    [entry] = run.status()["urls"]
+    assert entry["stop_note"] is not None
+    warning = " ".join((run.stdout + run.stderr).split())
+    assert warning.count(NO_TOKEN_NOTE) == 1
+    assert entry["stop_note"] in warning
+
+
 def test_auto_multi_store_summary_says_why_a_store_was_read_as_generic(cli):
     routes = merge(shop("shop.com", 2), tokenless_bigcommerce("bc.com", 1))
     run = cli(routes, "--platform", "auto", "https://shop.com", "https://bc.com")

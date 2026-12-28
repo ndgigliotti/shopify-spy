@@ -175,6 +175,10 @@ class StoreResult:
     @property
     def hint(self) -> str | None:
         """Readable advice, e.g. "looks like WooCommerce; use the woocommerce platform"."""
+        return self._summary_hint(reason_shown=False)
+
+    def _summary_hint(self, *, reason_shown: bool) -> str | None:
+        """Omit the generic fallback reason only if the summary already printed it."""
         if self.suggested_platform == "generic":
             # Set by an adapter that found the platform right but its catalog API
             # unreadable, such as a BigCommerce Catalyst storefront
@@ -192,7 +196,7 @@ class StoreResult:
                 advice = "the proxy refused its credentials (407); check the proxy URL"
             else:
                 advice = "requests went through a proxy; check that it is reachable"
-            return _with_generic_reason(self, advice)
+            return advice if reason_shown else _with_generic_reason(self, advice)
         if self.query_disallowed and self.status == StoreStatus.robots_blocked:
             return (
                 "the store's robots.txt disallows URLs with query strings, which covers "
@@ -204,7 +208,10 @@ class StoreResult:
         # fail the store
         got_past = self.challenged_homepage_only and self.detection != "failed"
         if self.challenge is not None and self.failed and not got_past:
-            return _with_generic_reason(self, challenge_hint(self))
+            advice = challenge_hint(self)
+            return advice if reason_shown else _with_generic_reason(self, advice)
+        if reason_shown and read_as_generic(self):
+            return self.stop_note
         return fallback_hint(self)
 
     def _products_from_hint(self) -> str | None:

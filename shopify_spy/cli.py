@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import dataclasses
 import json
 import logging
 import re
@@ -1434,7 +1433,7 @@ def _print_store_warnings(out: Console, stores: list[StoreResult]) -> None:
             out.print(
                 f"[yellow]Warning: {escape(_host(s.input_url))}: {_display_status(s)}[/yellow]"
             )
-    for hint in _store_hints(stores):
+    for hint in _store_hints(stores, quiet=True):
         out.print(f"  {hint}")
 
 
@@ -1457,21 +1456,18 @@ def _display_status(store: StoreResult) -> str:
     return text
 
 
-def _store_hints(stores: list[StoreResult]) -> list[str]:
+def _store_hints(stores: list[StoreResult], *, quiet: bool = False) -> list[str]:
     """``StoreResult.hint`` of each store that failed, produced nothing or has a stop
     note (a partial generic store's), with its host.
 
     A Shopify store's myshopify.com host hint is left out once it has items, since
     the summary already shows where they came from, even when the store then failed.
-    So is why a detected store with items was read as generic.
+    In quiet mode a partial store with items has no status line, so its hint
+    must still explain why it was read as generic.
     """
-    hints = [
-        # Without the detection note, the hint is just the stop note or challenge advice
-        (s, dataclasses.replace(s, detection_note=None).hint)
-        if s.items > 0 and read_as_generic(s)
-        else (s, s.hint)
-        for s in stores
-    ]
+    hints = (
+        (s, s._summary_hint(reason_shown=s.items > 0 and (not quiet or s.failed))) for s in stores
+    )
     return [
         f"{escape(_host(s.input_url))}: {escape(hint)}"
         for s, hint in hints
