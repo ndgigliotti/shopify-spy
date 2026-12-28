@@ -9,10 +9,11 @@ only for public catalog fields, each checked live. A rejected token (a 401, or
 after the first page a 403 that isn't a challenge) fetches the tokens again once, as
 tokens expire.
 
-When the API fails outright, refuses with a 403 or a challenge (not a 429), or lists
-no products on its first page, the product pages that ``/store-products-sitemap.xml``
-lists are read with the ``generic`` platform's reader instead, each item the page's
-Product node with ``platform="wix"`` and ``source="product_page"``.
+When the API fails outright, refuses with a 403 or a challenge (not a 429 or 430), or
+lists no products on its first page, the product pages that
+``/store-products-sitemap.xml`` lists are read with the ``generic`` platform's reader
+instead, each item the page's Product node with ``platform="wix"`` and
+``source="product_page"``.
 
 With ``collections``, ``catalog.categories`` is paged first, and each catalog item
 gains ``categories``, the names of its ``categoryIds``.
@@ -31,7 +32,7 @@ from typing import Any
 from shopify_spy import _generic as generic
 from shopify_spy._fetch import Response
 from shopify_spy._magento import _dig, _first_error
-from shopify_spy._policy import is_challenge
+from shopify_spy._policy import TOO_MANY_REQUESTS_STATUSES, is_challenge
 from shopify_spy._session import (
     Emit,
     FieldErrors,
@@ -63,8 +64,8 @@ TOKEN = RequestKind("wix-token", dedupe=False, success=False, rotate_on=frozense
 CATALOG = RequestKind("wix-catalog", rotate_on=frozenset({429}))
 
 # How a token or first-page request failed
-_LIMITED = "rate limited"  # a 429: diagnose() reports it
-_REFUSED = "refused"  # a 403, or a challenge that isn't a 429
+_LIMITED = "rate limited"  # a 429 or 430: diagnose() reports it
+_REFUSED = "refused"  # a 403, or a challenge that isn't a 429 or 430
 _FAILED = "failed"  # the API is gone or broken: 404, 410, 5xx, robots.txt, bad answer
 _UNEXPECTED = "unexpected"
 
@@ -133,8 +134,8 @@ def looks_like_wix(data: Any) -> bool:
 async def run(ctx: StoreContext, emit: Emit) -> bool:
     """Emit every product in the store's catalog; return whether it got to the end.
 
-    A site without the Wix Stores app raises WixError. A 429 on the tokens or the
-    first catalog page returns False, so diagnose() reports it.
+    A site without the Wix Stores app raises WixError. A 429 or 430 on the tokens or
+    the first catalog page returns False, so diagnose() reports it.
     """
     try:
         site, instance = await _token(ctx, ctx.url)
@@ -180,7 +181,7 @@ async def _token(ctx: StoreContext, site: str) -> tuple[str, str]:
 def _outcome(response: Response) -> str | None:
     """How a non-2xx (or challenge) answer failed; None for a usable 2xx."""
     status = response.status
-    if status == 429:
+    if status in TOO_MANY_REQUESTS_STATUSES:
         return _LIMITED
     if status == 403 or is_challenge(response):
         return _REFUSED
@@ -195,7 +196,7 @@ def _status(response: Response) -> str:
 
 
 async def _first_failure(ctx: StoreContext, emit: Emit, failure: _Failure) -> bool:
-    """End a store whose tokens or first catalog page failed: a 429 is left to
+    """End a store whose tokens or first catalog page failed: a rate limit is left to
     diagnose(), anything else reads the product pages."""
     if failure.outcome == _LIMITED:
         logger.info("Wix %s: rate limited: %s", ctx.url, failure)
@@ -429,7 +430,7 @@ class _Pager:
         try:
             _, instance = await _token(self.ctx, self.site)
         except _Failure as failure:
-            # A 429 on the refresh is still the host asking to slow down
+            # A rate limit on the refresh is still the host asking to slow down
             outcome = _LIMITED if failure.outcome == _LIMITED else _FAILED
             raise _Failure(outcome, f"{rejected}; fetching a new one: {failure}") from None
         except WixError as exc:

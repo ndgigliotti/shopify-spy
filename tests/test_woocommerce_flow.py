@@ -443,7 +443,7 @@ def test_slow_variation_listing_does_not_use_up_bail():
     assert s.stop_note == lost_note(1, 2, "too slow before the first item")
 
 
-@pytest.mark.parametrize("status", [408, 429])
+@pytest.mark.parametrize("status", [408, 429, 430])
 def test_throttled_variation_listing_is_tried_again_later(status):
     routes = {
         woo_url(1): [variable(1, 10)],
@@ -452,8 +452,10 @@ def test_throttled_variation_listing_is_tried_again_later(status):
         variations_url(2): [variation(20, 2)],
         woo_url(3): [],
     }
-    items, _, _ = scrape_woo(routes)
+    items, result, _ = scrape_woo(routes)
+    assert items[0]["variations"] == variable(1, 10)["variations"]
     assert "prices" in items[1]["variations"][0]
+    assert result.stores[0].stop_note == lost_note(1, 2, f"status {status}")
 
 
 def test_failure_past_the_first_listing_page_is_not_a_refusal():

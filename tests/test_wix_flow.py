@@ -328,18 +328,20 @@ def test_page_one_rejected_after_a_refresh_is_an_api_failure(tokens, why):
 
 @pytest.mark.parametrize(
     "answer",
-    [(429, ""), (429, "<html></html>", CHALLENGE)],
-    ids=["429", "429-challenge"],
+    [(429, ""), (429, "<html></html>", CHALLENGE), (430, "")],
+    ids=["429", "429-challenge", "430"],
 )
-def test_token_429_is_rate_limited(answer):
+def test_rate_limited_token_doesnt_fall_back(answer):
     _, result, fetcher, _ = scrape_wix({0: page(1)}, tokens=answer, retries=0)
     assert result.stores[0].status == "rate_limited"
     assert posts(fetcher) == []
+    assert fetcher.count(PRODUCTS_SITEMAP) == fetcher.count(SITEMAP) == 0
 
 
-def test_token_refresh_429_is_rate_limited():
+@pytest.mark.parametrize("status", [429, 430])
+def test_rate_limited_token_refresh_doesnt_fall_back(status):
     catalog = Catalog({0: page(3)}, expired={"test-instance-1"})
-    tokens = Seq([wix_tokens("test-instance-1"), (429, "")])
+    tokens = Seq([wix_tokens("test-instance-1"), (status, "")])
     items, result, fetcher, _ = scrape_wix(catalog, tokens=tokens, retries=0)
     assert fetcher.count(TOKENS) == 2
     assert items == []
@@ -347,10 +349,12 @@ def test_token_refresh_429_is_rate_limited():
     assert fetcher.count(PRODUCTS_SITEMAP) == fetcher.count(SITEMAP) == 0
 
 
-def test_first_page_429_is_rate_limited():
-    _, result, fetcher, _ = scrape_wix({0: (429, "")}, retries=0)
+@pytest.mark.parametrize("status", [429, 430])
+def test_rate_limited_first_page_doesnt_fall_back(status):
+    _, result, fetcher, _ = scrape_wix({0: (status, "")}, retries=0)
     assert result.stores[0].status == "rate_limited"
     assert len(posts(fetcher)) == 1
+    assert fetcher.count(PRODUCTS_SITEMAP) == fetcher.count(SITEMAP) == 0
 
 
 REFUSALS = pytest.mark.parametrize(

@@ -783,6 +783,7 @@ def test_store_api_403_probe_doesnt_switch_the_profile():
         ({bulk_url(1): (403, ""), HOME: (403, "")}, "forbidden"),
         ({bulk_url(1): (429, ""), HOME: (429, "")}, "rate_limited"),
         ({bulk_url(1): (429, ""), HOME: (429, "", {"Retry-After": "1"})}, "rate_limited"),
+        ({bulk_url(1): (430, ""), HOME: (430, "")}, "rate_limited"),
         ({bulk_url(1): (404, ""), HOME: (503, "")}, "unavailable"),
         (
             {bulk_url(1): FetchConnectionError("down"), HOME: FetchConnectionError("down")},
@@ -795,6 +796,7 @@ def test_store_api_403_probe_doesnt_switch_the_profile():
         "403",
         "429",
         "429 retry-after",
+        "430",
         "503",
         "no response",
         "json disallowed, 503",
@@ -927,10 +929,11 @@ def test_homepage_alongside_cut_short_before_the_probe_answers_still_reads_shopi
     assert (s.platform, s.detection, s.status, s.items) == ("shopify", "detected", "ok", 2)
 
 
-def test_rate_limited_homepage_alongside_is_requested_again_without_a_verdict():
+@pytest.mark.parametrize("status", [429, 430])
+def test_rate_limited_homepage_alongside_is_requested_again_without_a_verdict(status):
     # The probe settles nothing, so the homepage refused alongside it gets its retry
     routes = woo_store(
-        home=Seq([(429, "", {"Retry-After": "0"}), WOO_HOME]),
+        home=Seq([(status, "", {"Retry-After": "0"}), WOO_HOME]),
         **{bulk_url(1): slow((404, ""), 0.5)},
     )
     _, result, fetcher = auto(routes, bail=0.6)
@@ -1131,11 +1134,28 @@ def test_homepage_403_unconfirmed_is_forbidden():
     assert fetcher.count(SITEMAP) == 0
 
 
-def test_homepage_429_ends_detection_without_probes():
-    _, result, fetcher = auto({HOME: (429, "")}, retries=0)
+@pytest.mark.parametrize("status", [429, 430])
+def test_rate_limited_homepage_ends_detection_without_probes(status):
+    _, result, fetcher = auto({HOME: (status, "")}, retries=0)
     [s] = result.stores
     assert (s.status, s.detection) == ("rate_limited", "failed")
     assert fetcher.count(STORE_API_PROBE) == 0
+
+
+def test_products_json_430_moves_on_to_the_homepage():
+    routes = woo_store(**{bulk_url(1): (430, "")})
+    _, result, fetcher = auto(routes, retries=1)
+    [s] = result.stores
+    assert (s.platform, s.detection, s.status, s.items) == ("woocommerce", "detected", "ok", 2)
+    assert fetcher.count(bulk_url(1)) == 2  # retried first
+    assert s.identity_changes == 0
+
+
+def test_products_json_430_is_noted_as_a_refusal():
+    routes = {bulk_url(1): (430, ""), HOME: html("<body></body>")}
+    _, result, _ = auto(routes, retries=0)
+    [s] = result.stores
+    assert "/products.json was refused (430)" in s.detection_note
 
 
 @pytest.mark.parametrize(

@@ -190,6 +190,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         status = 429 if "rate_limited" in self.scenario else 503
         return self._send(status, headers={"Retry-After": "0"})
 
+    def _shopify_430(self, path, count):
+        # Shopify's own rate limit or security rejection
+        if path == "/robots.txt":
+            return self._send(404)
+        return self._send(430, headers={"Retry-After": "0"})
+
     def _woo_fallback_rate_limited(self, path, count):
         if path == "/robots.txt" or path.startswith("/wp-json/wc/store/"):
             return self._send(404)
@@ -315,6 +321,7 @@ SCENARIOS = {
     "headless_myshopify": _Handler._headless_myshopify,
     "headless_product_pages": _Handler._headless_product_pages,
     "rate_limited": _Handler._rate_limited_or_unavailable,
+    "shopify_430": _Handler._shopify_430,
     "unavailable": _Handler._rate_limited_or_unavailable,
     "woo_rate_limited": _Handler._rate_limited_or_unavailable,
     "woo_unavailable": _Handler._rate_limited_or_unavailable,
@@ -401,6 +408,7 @@ EXPECTED_SHOPIFY = {
     "products_404_sitemap_hang": "timed out",
     "products_429_sitemap_hang": "rate limited (429)",  # a 2xx, then --bail
     "rate_limited": "rate limited (429)",
+    "shopify_430": "rate limited (429)",
     "rate_limited_no_retry_after": "rate limited (429)",
     "robots_rate_limited": "rate limited (429)",
     "user_agent_rate_limited": "ok",
@@ -417,6 +425,10 @@ def test_shopify_diagnosis(tmp_path, stores):
     assert actual == EXPECTED_SHOPIFY
     # The 120 s Retry-After isn't retried after 60 s, nor waited out past --bail
     assert stores.servers["long_retry_after"].RequestHandlerClass.hits["/products.json"] == 1
+    # A 430 is retried as the same browser; --bail may cut the retries short
+    shopify_430 = stores.servers["shopify_430"].RequestHandlerClass
+    assert shopify_430.hits["/products.json"] >= 2
+    assert len(shopify_430.agents) == 1
 
 
 EXPECTED_AUTO = {
@@ -424,6 +436,7 @@ EXPECTED_AUTO = {
     "robots_disallow": ("blocked by robots.txt", "auto", "failed"),
     "store_403": ("403 Forbidden", "auto", "failed"),
     "rate_limited": ("rate limited (429)", "auto", "failed"),
+    "shopify_430": ("rate limited (429)", "auto", "failed"),
     "unavailable": ("unavailable (5xx)", "auto", "failed"),
     "robots_403_hang": ("timed out", "auto", "failed"),
     # The /products.json probe switches profile on a 429, as a pinned run's page 1 does
@@ -443,6 +456,7 @@ def test_auto_diagnosis(tmp_path, stores):
     assert actual == EXPECTED_AUTO
     # Detection goes through robots.txt: neither /products.json nor / is requested
     assert stores.servers["robots_disallow"].RequestHandlerClass.hits == {"/robots.txt": 1}
+    assert stores.servers["shopify_430"].RequestHandlerClass.hits["/products.json"] >= 2
 
 
 def test_crawl_delay_spaces_requests_without_throttle(tmp_path, stores):
