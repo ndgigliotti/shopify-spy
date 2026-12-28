@@ -223,6 +223,7 @@ def unreachable_warnings(caplog):
         (FetchConnectionError("refused"), "refused"),
         (Seq([(503, "<html>down</html>")]), "HTTP 503"),
         (Seq([(429, "<html>slow down</html>")]), "HTTP 429"),
+        (Seq([(430, "<html>slow down</html>")]), "HTTP 430"),
     ],
 )
 async def test_robots_that_fails_for_good_is_recorded_once_and_allows(robots, reason, caplog):
@@ -252,8 +253,9 @@ async def test_robots_redirect_to_a_refused_destination_is_recorded(caplog):
     assert "refused" in warning
 
 
-async def test_robots_5xx_with_rules_in_its_body_is_applied_not_recorded(caplog):
-    session, _ = make_session({f"{STORE}/robots.txt": (503, "User-agent: *\nDisallow: /\n")})
+@pytest.mark.parametrize("status", [430, 503])
+async def test_robots_error_with_rules_in_its_body_is_applied_not_recorded(status, caplog):
+    session, _ = make_session({f"{STORE}/robots.txt": (status, "User-agent: *\nDisallow: /\n")})
     assert await get(session, f"{STORE}/p") is None
     assert session.stats.robots_unreachable == set()
     assert unreachable_warnings(caplog) == []
@@ -825,6 +827,19 @@ async def test_refusal_switches_to_the_next_profile(status, kind, caplog):
     assert "Switching browser profile for shop.test: chrome -> safari" in caplog.text
 
 
+async def test_430_is_retried_on_the_same_profile():
+    """A 430 slows the host down; unlike a 429 it isn't a reason to change identity."""
+    session, fetcher = make_session(
+        {f"{STORE}/p": Seq([(430, ""), (430, ""), (200, "ok")])},
+        robots=False,
+        identity=IdentityPool(profiles=PROFILES),
+    )
+    assert (await get(session, f"{STORE}/p")).status == 200
+    assert profiles_sent(fetcher) == ["chrome"] * 3
+    assert session.stats.identity_changes == 0
+    assert session.registry.refused_identities(STORE) == set()
+
+
 @pytest.mark.parametrize("status", [403, 429])
 async def test_refused_again_after_a_switch_stops_switching(status):
     session, fetcher = make_session(
@@ -1074,7 +1089,7 @@ async def test_undecodable_body_not_retried():
     assert session.stats.transport_errors == {"FetchUndecodable": 1}
 
 
-@pytest.mark.parametrize("status", [429, 503])
+@pytest.mark.parametrize("status", [429, 430, 503])
 async def test_retry_after_not_capped_by_bail_deadline(status):
     session, _ = make_session(
         {f"{STORE}/p": Seq([(status, "", {"Retry-After": "1"}), (200, "ok")])},
@@ -1180,17 +1195,54 @@ async def test_only_a_normal_answer_lowers_the_throttle_delay(answer, lowers):
     assert delay < 5.0 if lowers else delay == 5.0
 
 
-async def test_429_without_retries_left_still_slows_the_host():
+@pytest.mark.parametrize("status", [429, 430])
+async def test_rate_limit_without_retries_left_still_slows_the_host(status):
     registry = HostRegistry(
         concurrent_requests=16,
         throttle=ThrottleSettings(start_delay=0.0),
         respect_robots_txt=False,
     )
     session, _ = make_session(
-        {f"{STORE}/p": (429, "")}, retry=RetryPolicy(retries=0), registry=registry
+        {f"{STORE}/p": (status, "")}, retry=RetryPolicy(retries=0), registry=registry
     )
-    assert (await get(session, f"{STORE}/p")).status == 429
+    assert (await get(session, f"{STORE}/p")).status == status
     assert registry.slot(STORE).floor >= 1.0
+
+
+async def test_430_pauses_the_host_and_doubles_its_delay():
+    registry = HostRegistry(
+        concurrent_requests=16,
+        throttle=ThrottleSettings(start_delay=3.0),
+        respect_robots_txt=False,
+    )
+    session, _ = make_session(
+        {f"{STORE}/p": (430, "", {"Retry-After": "30"})},
+        retry=RetryPolicy(retries=0),
+        registry=registry,
+    )
+    assert (await get(session, f"{STORE}/p")).status == 430
+    slot = registry.slot(STORE)
+    assert slot.paused_until - now() >= 29
+    assert slot.floor == slot.delay == 6.0
+
+
+async def test_403_neither_pauses_nor_slows_the_host():
+    """A 403 usually means a block, which slowing down doesn't lift."""
+    registry = HostRegistry(
+        concurrent_requests=16,
+        throttle=ThrottleSettings(start_delay=0.0, min_delay=0.0),
+        respect_robots_txt=False,
+    )
+    session, fetcher = make_session(
+        {f"{STORE}/p": (403, "", {"Retry-After": "0"})},
+        registry=registry,
+        identity=IdentityPool(profiles=PROFILES),
+    )
+    assert (await get(session, f"{STORE}/p")).status == 403
+    assert profiles_sent(fetcher) == ["chrome", "safari", "safari"]
+    slot = registry.slot(STORE)
+    assert (slot.paused_until, slot.floor) == (0.0, 0.0)
+    assert session.stats.rate_limits == 0
 
 
 async def test_429_without_retries_left_honors_retry_after():
@@ -1226,14 +1278,15 @@ def long_retry_session(routes, retry=None, **kwargs):
     )
 
 
-async def test_long_retry_after_429_is_not_retried_and_pauses_the_host(caplog):
+@pytest.mark.parametrize("status", [429, 430])
+async def test_long_retry_after_rate_limit_is_not_retried_and_pauses_the_host(status, caplog):
     session, fetcher = long_retry_session(
-        {f"{STORE}/p": Seq([(429, "", {"Retry-After": "120"}), (200, "ok")])}
+        {f"{STORE}/p": Seq([(status, "", {"Retry-After": "120"}), (200, "ok")])}
     )
     deadline = session.bail_deadline = now() + 30
     caplog.set_level("INFO", logger="shopify_spy")
     response = await get(session, f"{STORE}/p")
-    assert response.status == 429
+    assert response.status == status
     assert fetcher.count(f"{STORE}/p") == 1
     assert session.stats.rate_limits == 1
     assert session.registry.slot(STORE).paused_until >= now() + 119
@@ -1619,25 +1672,27 @@ async def test_single_flight_shares_one_fetch_and_survives_owner_cancellation():
 # --- Rate limits ---------------------------------------------------------------------
 
 
-async def test_rate_limits_count_requests_that_end_on_a_429():
+@pytest.mark.parametrize("status", [429, 430])
+async def test_rate_limits_count_requests_that_end_on_one(status):
+    limited = (status, "")
     session, _ = make_session(
         {
-            f"{STORE}/limited": (429, ""),
-            f"{STORE}/recovered": Seq([(429, ""), (200, "")]),
-            f"{STORE}/then_error": Seq([(429, ""), FetchConnectionError("reset")]),
-            f"{STORE}/last_error": Seq([(429, ""), (429, ""), FetchTimeout("slow")]),
-            f"{STORE}/robots.txt": (429, ""),
+            f"{STORE}/limited": limited,
+            f"{STORE}/recovered": Seq([limited, (200, "")]),
+            f"{STORE}/then_error": Seq([limited, FetchConnectionError("reset")]),
+            f"{STORE}/last_error": Seq([limited, limited, FetchTimeout("slow")]),
+            f"{STORE}/robots.txt": limited,
         }
     )
-    assert (await get(session, f"{STORE}/limited")).status == 429
+    assert (await get(session, f"{STORE}/limited")).status == status
     assert (await get(session, f"{STORE}/recovered")).status == 200
     with pytest.raises(RequestFailed):
         await get(session, f"{STORE}/then_error")
-    with pytest.raises(RequestFailed):  # ends on its timeout, not the 429 before it
+    with pytest.raises(RequestFailed):  # ends on its timeout, not the rate limit before it
         await get(session, f"{STORE}/last_error")
-    # robots.txt's 429 counts, though it isn't in by_status; /limited's 3 attempts count once
+    # robots.txt's counts, though it isn't in by_status; /limited's 3 attempts count once
     assert session.stats.rate_limits == 2
-    assert session.stats.by_status[429] == 7  # 3 + 1 + 1 + 2
+    assert session.stats.by_status[status] == 7  # 3 + 1 + 1 + 2
 
 
 async def test_rate_limit_counted_when_its_retry_wait_is_cancelled():
@@ -2029,6 +2084,17 @@ async def test_429_switches_the_proxy_alone(caplog):
     assert (session.proxy.changes, session.stats.identity_changes) == (1, 0)
     assert "Switching proxy for shop.test: line 1 -> line 2 (http://p1.test:8001)" in caplog.text
     assert "Switching browser profile" not in caplog.text
+
+
+async def test_430_is_retried_on_the_same_proxy_and_profile():
+    session, fetcher = proxied(
+        {f"{STORE}/p": Seq([(430, ""), (200, "ok")])},
+        identity=IdentityPool(profiles=PROFILES),
+    )
+    assert (await get(session, f"{STORE}/p")).status == 200
+    assert lines_sent(fetcher) == [0, 0]
+    assert profiles_sent(fetcher) == ["chrome", "chrome"]
+    assert (session.proxy.changes, session.stats.identity_changes) == (0, 0)
 
 
 async def test_refusal_switches_the_proxy_alone_with_no_profile_left():

@@ -46,6 +46,7 @@ from shopify_spy._policy import (
     RATE_LIMIT_STATUSES,
     ROBOTS_TOKEN,
     ROTATE_ON_STATUSES,
+    TOO_MANY_REQUESTS_STATUSES,
     HostSlot,
     IdentityPool,
     IdentitySnapshot,
@@ -166,7 +167,7 @@ class RequestKind:
     dedupe: bool = True  # skip a URL this store already requested
     # A 403 or 429 may switch the store's browser profile; without it a 403 is final
     rotate: bool = True
-    # A 429 counts toward StoreStats.rate_limits: its pause holds up the store's data
+    # A 429 or 430 counts toward StoreStats.rate_limits: its pause holds up the store's data
     # (images come after the data they belong to)
     rate_limits: bool = True
     success: bool = True  # a 2xx counts toward StoreStats.successes
@@ -180,8 +181,8 @@ class RequestKind:
     # The statuses that may switch the profile, narrowing the retry policy's (None
     # keeps all of them); a 403 left out is final, as with rotate=False
     rotate_on: frozenset[int] | None = None
-    # False ends the request on a 429 or 503 it would retry, after the switch and the
-    # pause of the host that retry would have had, so the caller can send it later
+    # False ends the request on a 429, 430 or 503 it would retry, after the switch and
+    # the pause of the host that retry would have had, so the caller can send it later
     retry_rate_limits: bool = True
     # Leaves the host's turn to a rate-limit retry waiting to be sent, even one whose
     # rate limit came while this request already waited for its turn
@@ -480,7 +481,7 @@ async def _fetch_robots(
         return rules, landed
     if is_challenge(response):
         return RobotsRules(None, unreachable=f"bot-check page ({response.status})"), landed
-    if response.status >= 500 or response.status == 429:
+    if response.status >= 500 or response.status in TOO_MANY_REQUESTS_STATUSES:
         return RobotsRules(response.text, unreachable=f"HTTP {response.status}"), landed
     return rules, landed
 
@@ -527,7 +528,7 @@ class StoreStats:
     successes: int = 0  # 2xx responses, bot-check pages left out
     challenged: int = 0  # bot-check pages (_policy.is_challenge), any status
     by_status: Counter[int] = field(default_factory=Counter)
-    # Requests that ended on a 429, of any kind but images
+    # Requests that ended on a 429 or 430, of any kind but images
     rate_limits: int = 0
     robots_disallowed: int = 0
     duplicates: int = 0
@@ -1408,8 +1409,8 @@ class StoreSession:
         if not await self._cleared(url, kind, stats):
             return None
         slot = self.registry.slot(url, kind.slot)
-        # Whether a 429 is this request's last word: retries used up, or a shutdown (or
-        # --bail, for a wait without Retry-After) cut its wait short
+        # Whether a 429 or 430 is this request's last word: retries used up, or a shutdown
+        # (or --bail, for a wait without Retry-After) cut its wait short
         limited = False
         hold: RetryHold | None = None
         try:
@@ -1422,7 +1423,7 @@ class StoreSession:
                     )
                     step = self._after_send(url, kind, stats, slot, sent, attempt)
                 except RequestFailed:
-                    # The request ends on its own error, not a 429 an earlier attempt got
+                    # The request ends on its own error, not an earlier attempt's rate limit
                     limited = False
                     raise
                 # A bench resend skips backoff and keeps its retries: the store wasn't
@@ -1430,7 +1431,10 @@ class StoreSession:
                 if step is None:
                     limited = False
                     continue
-                limited = isinstance(sent.outcome, Response) and sent.outcome.status == 429
+                limited = (
+                    isinstance(sent.outcome, Response)
+                    and sent.outcome.status in TOO_MANY_REQUESTS_STATUSES
+                )
                 if isinstance(step, Response):
                     return step
                 delay, excused_until = self._retry_delay(

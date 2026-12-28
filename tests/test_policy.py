@@ -814,6 +814,7 @@ def test_should_retry_status():
     retry = RetryPolicy(retries=2)
     assert retry.should_retry_status(503, 0)
     assert retry.should_retry_status(403, 1)
+    assert retry.should_retry_status(430, 1)
     assert not retry.should_retry_status(503, 2)
     assert not retry.should_retry_status(404, 0)
 

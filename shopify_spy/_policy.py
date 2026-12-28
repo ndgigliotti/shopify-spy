@@ -25,13 +25,15 @@ DEFAULT_HEADERS = {
 # (falls back to "*"); a custom user agent's group applies too (#80)
 ROBOTS_TOKEN = "shopify-spy"
 
-RETRY_STATUSES = frozenset({500, 502, 503, 504, 522, 524, 408, 429, 403})
+RETRY_STATUSES = frozenset({500, 502, 503, 504, 522, 524, 408, 429, 430, 403})
 RETRY_MAX_DELAY = 60.0  # longest wait before a retry; a longer Retry-After pauses the host instead
+# Not 430: it can be a security rejection, which a new identity mustn't answer
 ROTATE_ON_STATUSES = frozenset({403, 429})
 # The statuses that are themselves a rate limit (430 is Shopify's)
 TOO_MANY_REQUESTS_STATUSES = frozenset({429, 430})
-# "Slow down" responses: they pause the host and raise its delay floor (HostSlot.pause)
-RATE_LIMIT_STATUSES = frozenset({429, 503})
+# "Slow down" responses: they pause the host and raise its delay floor (HostSlot.pause).
+# Not 403, which usually means a block
+RATE_LIMIT_STATUSES = TOO_MANY_REQUESTS_STATUSES | {503}
 # Cloudflare marks its challenge responses with this header; older challenge pages
 # only have the interstitial's title, which on a status other than a refusal also
 # needs the challenge script, so an ordinary page that happens to use the title isn't one
