@@ -627,11 +627,12 @@ _SCRAPE_DOC = """
             (default {request_timeout}).
         retries: Retries for 403/429/430/5xx responses and network errors (default
             {retries}). A 403 or 429 may also switch the store's identity (see
-            ``rotate``); a 430, Shopify's rate-limit or security rejection, never
-            does. A 429, 430 or 503 pauses and slows every request to that host. A
-            slowed host takes about three minutes of normal answers to return to
-            the pace it was refused at, and about three more for each further
-            halving of its delay, so several limits in a row take longer to undo.
+            ``rotate``); a 430, Shopify's rate-limit or security rejection, doesn't
+            unless it is a challenge page. A 429, 430 or 503 pauses and slows every
+            request to that host. A slowed host takes about three minutes of normal
+            answers to return to the pace it was refused at, and about three more
+            for each further halving of its delay, so several limits in a row take
+            longer to undo.
             A Retry-After up to 60s is waited out before the retry; a longer
             one isn't retried early: the host is paused for it, the request ends as
             if its retries ran out

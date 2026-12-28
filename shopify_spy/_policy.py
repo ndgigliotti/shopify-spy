@@ -29,7 +29,8 @@ ROBOTS_TOKEN = "shopify-spy"
 TOO_MANY_REQUESTS_STATUSES = frozenset({429, 430})
 RETRY_STATUSES = frozenset({500, 502, 503, 504, 522, 524, 408, 403}) | TOO_MANY_REQUESTS_STATUSES
 RETRY_MAX_DELAY = 60.0  # longest wait before a retry; a longer Retry-After pauses the host instead
-# Not 430: it can be a security rejection, which a new identity mustn't answer
+# Not 430: it can be a security rejection, which a new identity mustn't answer. A
+# bot-check page still moves the store to another proxy, whatever its status
 ROTATE_ON_STATUSES = frozenset({403, 429})
 # "Slow down" responses: they pause the host and raise its delay floor (HostSlot.pause).
 # Not 403, which usually means a block

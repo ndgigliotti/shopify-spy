@@ -12,9 +12,10 @@
 
 - A 430, Shopify's rate-limit or security rejection, counts as a rate limit: it
   pauses and slows the host, honors `Retry-After` and is retried, without
-  switching the browser profile or proxy. A store that only answers 430 now ends
-  `rate_limited`, a failure, rather than `empty`, and WooCommerce and Wix stores
-  don't fall back to product pages on one
+  switching the browser profile or proxy (a challenge page is handled as before,
+  whatever its status). A store that only answers 430 now ends `rate_limited`, a
+  failure, rather than `empty`, and WooCommerce and Wix stores don't fall back to
+  product pages on one
   ([Rate limiting](docs/troubleshooting.md#rate-limiting), [#215](https://github.com/ndgigliotti/shopify-spy/issues/215)).
 
 - Quick redirects, 304s and 404s lower the auto-throttle delay as a 200 does, so
