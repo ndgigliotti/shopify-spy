@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.8.2
 
 ### Fixed
+
+- During automatic detection, a failed or refused homepage request no longer
+  undoes a browser profile or proxy change made by a concurrent `/products.json`
+  probe ([#196](https://github.com/ndgigliotti/shopify-spy/issues/196)).
 
 - With `--platform auto`, a store detected as BigCommerce whose homepage exposes no
   Storefront API token is read as `generic`, from its product pages, instead of
