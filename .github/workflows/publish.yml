@@ -1,0 +1,75 @@
+name: Publish
+
+# A pushed vX.Y.Z tag builds the release once. The files are tested locally from
+# this run's artifact (the release skill, step 3), and the publish job, which waits
+# for approval in the pypi environment, uploads exactly those files. PyPI trusts
+# this workflow and environment (trusted publishing), so no token is stored.
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  UV_LOCKED: "1"
+
+# The build runs a backend fetched from PyPI, so its token can't write to the repo
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      # A release ships what master's CI already passed
+      - name: Check the tagged commit is on master
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/master
+
+      - name: Check the tag matches the version
+        run: |
+          version=$(uv version --short)
+          test "${GITHUB_REF_NAME}" = "v${version}" || {
+            echo "tag ${GITHUB_REF_NAME} does not match version ${version}" >&2
+            exit 1
+          }
+
+      # Without --no-config, so the project's 7-day cooldown also limits the build
+      # backend uv fetches
+      - name: Build
+        run: uv build -q && sha256sum dist/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+
+    # Pinned to commits and a fixed uv: anything in this job can mint the token PyPI
+    # accepts for shopify-spy
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist
+          path: dist/
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          version: "0.13.9"
+
+      - name: Publish
+        run: uv publish --trusted-publishing always dist/*

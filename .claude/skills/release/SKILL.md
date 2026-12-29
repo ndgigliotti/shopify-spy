@@ -1,6 +1,6 @@
 ---
 name: release
-description: Publish a shopify-spy release from master to PyPI and GitHub (version check, tag, build, smoke test, uv publish, GitHub release, nixpkgs follow-up). Use when asked to release, publish or cut a version, after the PRs going into it are merged.
+description: Publish a shopify-spy release from master to PyPI and GitHub (version check, tag, CI build, smoke test, trusted publishing, GitHub release, nixpkgs follow-up). Use when asked to release, publish or cut a version, after the PRs going into it are merged.
 ---
 
 # Release shopify-spy
@@ -38,16 +38,25 @@ If the version, the docs links or the CHANGELOG need updating, do it in a PR (ma
 the last commit of the release's PR, or a small PR of its own. Release once it's
 merged and master's CI has passed.
 
-## 2. Build and test the artifacts
+## 2. Tag
 
-Build once, from the release SHA, and publish exactly these files later; never
-rebuild after tagging.
+- **(ask)** `git tag -a vX.Y.Z -m vX.Y.Z` on master's head, then
+  `git push origin vX.Y.Z`. The tag starts the Publish workflow
+  (`.github/workflows/publish.yml`): its build job checks the tag matches
+  `pyproject.toml` and the tagged commit is on master, builds once and uploads the
+  files as the `dist` artifact (their `sha256sum` is in the Build step's log); its
+  publish job waits for approval in the `pypi` environment. Nothing is on PyPI
+  until step 4, and the tag exists before anything is.
 
-- On a clean checkout of master's head (`git status` empty, `git rev-parse HEAD` is
-  the SHA you'll tag): `rm -rf dist && uv build -q`. Don't pass `--no-config`: the
-  project's 7-day cooldown (`[tool.uv] exclude-newer`) also limits the build
-  backend uv fetches for the build. Check `git status` afterwards; `uv.lock` must
-  not have changed. Record `sha256sum dist/*`.
+## 3. Test the artifacts
+
+Test the files the workflow built; they are the ones it will publish, so never
+rebuild them.
+
+- Wait for the build job, then download its files outside the repo:
+  `gh run download <run-id> -n dist -D <dir>` (`gh run list --workflow Publish
+  --limit 1` gives the run). Record `sha256sum <dir>/*` and check it matches the
+  build log.
 - Install the wheel into a fresh venv, **with the working directory outside the
   repo** (0.1.0–0.2.2 shipped broken because a file in the checkout hid a packaging
   bug), and install the previous release from PyPI into another. Then, still outside
@@ -59,21 +68,23 @@ rebuild after tagging.
     exits 1 when the new CLI misses an expected outcome, or on a difference no
     `--allow-diff REGEX` approves. Approve only the changes the CHANGELOG lists,
     and read the report's --help diff.
-- No live store is involved in this step, so a failure here is a bad build.
-
-## 3. Tag
-
-- **(ask)** `git tag -a vX.Y.Z -m vX.Y.Z` on the SHA you built, then
-  `git push origin vX.Y.Z`. Tagging before publishing means the tag exists before
-  anything is on PyPI.
+- No live store is involved in this step, so a failure here is a bad build: reject
+  the pending deployment, delete the tag (`git push origin :vX.Y.Z` and
+  `git tag -d vX.Y.Z`), fix master and start again. If the build job itself failed
+  (a version mismatch, a commit not on master), there is no deployment to reject:
+  delete the tag, fix it and tag again.
 
 ## 4. Publish
 
-- **(ask)** `uv publish dist/*`, the files built and tested in step 2.
-  `UV_PUBLISH_TOKEN` is set in the user's environment and needs no flags; don't
-  print it.
+- **(ask)** Approve the publish job's deployment to `pypi`, on the run's page or with
+  `gh api -X POST repos/ndgigliotti/shopify-spy/actions/runs/<run-id>/pending_deployments -F 'environment_ids[]=<id>' -f state=approved -f comment=<why>`
+  (the id from `gh api repos/ndgigliotti/shopify-spy/environments --jq '.environments[] | select(.name=="pypi") | .id'`).
+  It publishes through PyPI trusted publishing; there is no token to set.
+- If the publish job fails, use **Re-run failed jobs** (`gh run rerun <run-id> --failed`),
+  which reuses the tested artifact. **Re-run all jobs** rebuilds it, and would
+  publish files step 3 never tested.
 - Check PyPI has exactly these files: the `digests.sha256` of each file in
-  `https://pypi.org/pypi/shopify-spy/X.Y.Z/json` matches `sha256sum dist/*`.
+  `https://pypi.org/pypi/shopify-spy/X.Y.Z/json` matches step 3's `sha256sum`.
   Use the version-specific URL; `/pypi/shopify-spy/json` is cached and can lag
   a minute.
 - **(ask)** GitHub release, no assets attached:
@@ -90,7 +101,7 @@ rebuild after tagging.
 - `gh release view vX.Y.Z` shows the notes.
 - Separately, check that the published release reaches a live store:
   `shopify-spy scrape --peek <a Shopify store>` prints one item. This tests store
-  reachability, not the build (step 2 did that): a 429 or other store failure
+  reachability, not the build (step 3 did that): a 429 or other store failure
   means retry later or pick another store.
 
 Report the PyPI and GitHub release links now; step 6 can take days.
